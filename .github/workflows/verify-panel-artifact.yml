@@ -1,0 +1,52 @@
+name: Verify the existing panel test download
+
+on:
+  push:
+    branches: [verify-panel-artifact-0.2.10]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download and verify the exact existing artifact
+        shell: pwsh
+        env:
+          ARTIFACT_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $uri = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/17375376341/zip"
+          $headers = @{ Authorization = "Bearer $env:ARTIFACT_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          Invoke-WebRequest -Uri $uri -Headers $headers -OutFile panel-dwell.zip
+          $digest = (Get-FileHash panel-dwell.zip -Algorithm SHA256).Hash
+          if ($digest -ne '002c668029c6ce55615702a583c864e73c8f92f23827c331fa63b6c7c4e1b754') { throw 'The archive does not match the GitHub artifact digest.' }
+          Write-Host "Artifact SHA256 verified: $digest"
+          Expand-Archive -LiteralPath panel-dwell.zip -DestinationPath scan-target
+          $manifest = Get-Content -LiteralPath scan-target/SHA256.txt
+          foreach ($name in @('norbanner.exe', 'norbanner-settings.exe')) {
+            $line = $manifest | Where-Object { ($_ -split '\s+', 2)[1] -eq $name }
+            if (@($line).Count -ne 1) { throw "Missing checksum for $name" }
+            $expected = ($line -split '\s+', 2)[0]
+            $actual = (Get-FileHash -LiteralPath "scan-target/$name" -Algorithm SHA256).Hash
+            if ($actual -ne $expected) { throw "Checksum mismatch for $name" }
+            Write-Host "$name SHA256 verified: $actual"
+          }
+      - name: Scan original ZIP and both executables without executing them
+        shell: pwsh
+        run: |
+          ./scripts/Assert-ReleaseAntivirus.ps1 -ReportDirectory antivirus-report -Path panel-dwell.zip,scan-target/norbanner.exe,scan-target/norbanner-settings.exe
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Panel-Dwell-Antivirus-Report
+          path: antivirus-report/
+          if-no-files-found: warn
+          retention-days: 14
