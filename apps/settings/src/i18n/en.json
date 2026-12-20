@@ -99,6 +99,8 @@
   "scrollBrightness": "Bottom half: brightness",
   "enabled": "On",
   "showOnHover": "Open on hover",
+  "dashboardHoverDelay": "Hover delay",
+  "experimentalManaged": "Managed outside this portable test build.",
   "dashboard": "Dashboard",
   "dashboardSections": "Dashboard sections",
   "dashboardMedia": "Media",
