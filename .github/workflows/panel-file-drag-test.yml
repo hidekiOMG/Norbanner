@@ -1,0 +1,60 @@
+name: Norbanner 0.2.10 - Panel file drag test
+
+on:
+  push:
+    branches: [panel-file-drag-0.2.10]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+      - name: Preserve normal drag-and-drop and verify files are not moved
+        run: cargo test --locked --release -p norbanner dragdrop::tests
+      - name: Test launcher dismissal
+        run: cargo test --locked --release -p norbanner launcher_outside_click
+      - name: Preserve dashboard hover tests
+        run: cargo test --locked --release -p norbanner dashboard_hover_delay
+      - name: Preserve media recovery regression
+        run: cargo test --locked --release -p norbanner recovery_polls_only_when_track_is_missing
+      - name: Build experimental shell
+        run: cargo build --locked --release -p norbanner
+      - name: Retrieve the unchanged settings executable from the tested build
+        uses: actions/download-artifact@v4
+        with:
+          name: Norbanner-0.2.10-Launcher-Dismiss-Test
+          path: previous
+          run-id: 50653004254
+          github-token: ${{ github.token }}
+      - name: Verify previous settings executable and package
+        shell: pwsh
+        run: |
+          $expected = '2538296FB73214C4ECC345F5DB47D01EB70F8A92477A68B4856910C9980964A3'
+          if ((Get-FileHash previous/norbanner-settings.exe -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Settings executable does not match the previously verified build'
+          }
+          New-Item -ItemType Directory -Force portable | Out-Null
+          Copy-Item target/release/norbanner.exe, previous/norbanner-settings.exe portable/
+          Get-ChildItem portable/*.exe | ForEach-Object {
+            (Get-FileHash $_.FullName -Algorithm SHA256).Hash + '  ' + $_.Name
+          } | Set-Content -Encoding ascii portable/SHA256.txt
+          Compress-Archive -Path portable/* -DestinationPath portable-scan.zip
+      - name: Microsoft Defender scan (no execution)
+        shell: pwsh
+        run: |
+          ./scripts/Assert-ReleaseAntivirus.ps1 -Path @('portable/norbanner.exe','portable/norbanner-settings.exe','portable-scan.zip') -ReportDirectory antivirus-report
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Norbanner-0.2.10-Panel-File-Drag-Test
+          path: portable/
+          if-no-files-found: error
+          retention-days: 14
