@@ -105,6 +105,8 @@ pub enum Action {
     /// Brings the app that is playing to the front (opens it if it has no
     /// window): a click on a song's cover.
     OpenPlayer,
+    /// Toggles the current player's window from the bar's music item.
+    TogglePlayer,
     /// Opens or closes the Bluetooth panel beside the bar's Bluetooth icon.
     ToggleBluetooth,
     /// Opens or closes the battery panel beside the bar's battery icon.
