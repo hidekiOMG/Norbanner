@@ -154,6 +154,8 @@
   "borderRounding": "Arrondi des coins",
   "borderSmoothing": "Fusion",
   "borderSmoothingHint": "La douceur avec laquelle les panneaux fondent dans le cadre.",
+  "keepDuringCapture": "Conserver le cadre et la barre pendant les captures",
+  "keepDuringCaptureHint": "Ne replie pas le cadre et la barre à l’ouverture de l’outil Capture d’écran de Windows. Les autres applications plein écran restent inchangées.",
   "scale": "Échelle",
   "scaleRounding": "Arrondi",
   "scaleSpacing": "Espacement",
