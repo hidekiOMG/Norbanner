@@ -466,6 +466,7 @@ export function App() {
     { section: "look", label: t.borderThickness, target: "border", keywords: "border thickness grosor marco" },
     { section: "look", label: t.borderRounding, target: "border", keywords: "border rounding redondeo marco" },
     { section: "look", label: t.borderSmoothing, target: "border", keywords: "border smoothing suavizado marco" },
+    { section: "look", label: t.keepDuringCapture, hint: t.keepDuringCaptureHint, target: "capture-visibility", keywords: "screenshot snipping tool capture bar frame captura recortes barra marco" },
     { section: "style", label: t.scale, target: "scale", keywords: "scale escala rounding spacing padding" },
     { section: "style", label: t.scaleRounding, target: "scale", keywords: "scale rounding escala redondeo" },
     { section: "style", label: t.scaleSpacing, target: "scale", keywords: "scale spacing escala espacio" },
@@ -707,6 +708,10 @@ export function App() {
         <Row label={t.borderSmoothing} hint={t.borderSmoothingHint}>
           <Slider label={t.borderSmoothing} min={0} max={60} value={config.border.smoothing}
             onChange={(smoothing) => change({ border: { smoothing } })} />
+        </Row>
+        <Row id="capture-visibility" label={t.keepDuringCapture} hint={t.keepDuringCaptureHint}>
+          <Toggle label={t.keepDuringCapture} checked={config.border.keepDuringCapture ?? true}
+            onChange={(keepDuringCapture) => change({ border: { keepDuringCapture } })} />
         </Row>
       </Card>
       <Card id="neon" title={t.neonFrame}>
