@@ -138,6 +138,8 @@ const TIMER_LANGUAGE: usize = 42;
 const TIMER_START: usize = 43;
 /// The Windows key held for a moment: the bar's apps show their numbers.
 const TIMER_NUMBERS: usize = 44;
+/// Rechecks the panel's activation strip when its hover delay expires.
+const TIMER_DASHBOARD_DWELL: usize = 45;
 /// Start reaches the front a little before Windows says it is open.
 const START_CHECKS: u8 = 8;
 /// How long the launcher holds on to the keyboard after taking Start's
@@ -991,6 +993,22 @@ enum BarSpot {
 /// packaged (Store) apps have none.
 fn can_run_as_admin(id: &str) -> bool {
     id.contains(":\\")
+}
+
+/// Time left to open a closed dashboard. Leaving its strip (or dragging)
+/// cancels the wait; zero means it can open now.
+fn dashboard_hover_wait(
+    since: &mut Option<Instant>,
+    eligible: bool,
+    delay: Duration,
+    now: Instant,
+) -> Option<Duration> {
+    if !eligible {
+        *since = None;
+        return None;
+    }
+    let started = *since.get_or_insert(now);
+    Some(delay.saturating_sub(now.saturating_duration_since(started)))
 }
 
 /// Whether the bar's app `app_id` (a lowercase program path, or
@@ -2392,6 +2410,11 @@ impl App {
             self.rebuild_pins(config.bar.pins.clone());
         }
         let desktop_changed = config.desktop != self.config.desktop;
+        if config.dashboard != self.config.dashboard {
+            for screen in &mut self.screens {
+                screen.dashboard_dwell = None;
+            }
+        }
         // What is on the desktop, and how the shell reads it.
         let wallpaper = |c: &Config| {
             let d = &c.desktop;
@@ -4214,6 +4237,7 @@ impl App {
         let scale = self.config.appearance.anim();
         let screen = &mut self.screens[i];
         let open = !screen.dashboard.wanted;
+        screen.dashboard_dwell = None;
         let launcher_open = screen.launcher.wanted;
         screen.dashboard.set(open, scale, now);
         screen.dashboard_pinned = open;
@@ -5829,10 +5853,10 @@ impl App {
                     self.desk_poll();
                 }
             }
-            Event::Timer(TIMER_DWELL) => {
+            Event::Timer(id @ (TIMER_DWELL | TIMER_DASHBOARD_DWELL)) => {
                 // SAFETY: One-shot: stop it.
                 unsafe {
-                    let _ = KillTimer(Some(self.control), TIMER_DWELL);
+                    let _ = KillTimer(Some(self.control), id);
                 }
                 self.poll_pointer();
             }
@@ -6899,6 +6923,7 @@ impl App {
         let mut wanted_tray = false;
         let mut wanted_session = false;
         let mut wanted_dwell = false;
+        let mut dashboard_wait: Option<Duration> = None;
         let mut wanted_keyboard = false;
         // While something is carried over the bar only the folders open, to
         // take it.
@@ -6910,6 +6935,7 @@ impl App {
             let bar_edge = Edge::from(config.bar.side);
             let p = screen.placements;
             if screen.is_fullscreen {
+                screen.dashboard_dwell = None;
                 continue;
             }
             // Dashboard: the edge it opens from, and the drawer itself.
@@ -6958,6 +6984,21 @@ impl App {
                                 && x > open.right() - shown
                         }
                     });
+                // Wait only for the initial hover. A shortcut or a click opens
+                // immediately; once open, the existing leave behaviour applies.
+                let inside = if screen.dashboard.wanted || screen.dashboard_pinned {
+                    screen.dashboard_dwell = None;
+                    inside
+                } else {
+                    let eligible = inside && !mouse_button_held() && !carrying;
+                    let delay = Duration::from_millis(u64::from(config.dashboard.hover_delay_ms));
+                    let remaining =
+                        dashboard_hover_wait(&mut screen.dashboard_dwell, eligible, delay, now);
+                    if let Some(wait) = remaining.filter(|wait| !wait.is_zero()) {
+                        dashboard_wait = Some(dashboard_wait.map_or(wait, |old| old.min(wait)));
+                    }
+                    remaining.is_some_and(|wait| wait.is_zero())
+                };
                 if screen.dashboard_pinned {
                     if inside {
                         screen.dashboard_pinned = false;
@@ -6971,6 +7012,8 @@ impl App {
                     }
                     screen.dirty = true;
                 }
+            } else {
+                screen.dashboard_dwell = None;
             }
             // OSD: the screen edge beside it, the drawer itself, or a recent
             // volume change.
@@ -7266,6 +7309,18 @@ impl App {
         }
         if wanted_keyboard {
             self.keyboard_timer(KEYBOARD_LEFT);
+        }
+        if let Some(wait) = dashboard_wait {
+            // One shot at the remaining delay, even if the pointer stops moving.
+            // SAFETY: Timer on our own window; the handler checks the live pointer.
+            unsafe {
+                SetTimer(
+                    Some(self.control),
+                    TIMER_DASHBOARD_DWELL,
+                    (wait.as_millis().min(2000) as u32).saturating_add(1),
+                    None,
+                );
+            }
         }
         if wanted_dwell {
             // SAFETY: One-shot timer on our window.
@@ -7664,6 +7719,38 @@ mod tests {
         assert!(!can_run_as_admin(
             r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
         ));
+    }
+
+    #[test]
+    fn dashboard_hover_delay_cancels_on_leave_and_restarts() {
+        let start = Instant::now();
+        let delay = Duration::from_millis(400);
+        let mut since = None;
+        assert_eq!(dashboard_hover_wait(&mut since, true, delay, start), Some(delay));
+        assert_eq!(
+            dashboard_hover_wait(&mut since, true, delay, start + Duration::from_millis(399)),
+            Some(Duration::from_millis(1)),
+        );
+        assert_eq!(
+            dashboard_hover_wait(&mut since, false, delay, start + Duration::from_millis(400)),
+            None,
+        );
+        assert!(since.is_none());
+        let reenter = start + Duration::from_millis(500);
+        assert_eq!(dashboard_hover_wait(&mut since, true, delay, reenter), Some(delay));
+        assert_eq!(
+            dashboard_hover_wait(&mut since, true, delay, reenter + delay),
+            Some(Duration::ZERO),
+        );
+    }
+
+    #[test]
+    fn dashboard_hover_delay_zero_is_immediate() {
+        let mut since = None;
+        assert_eq!(
+            dashboard_hover_wait(&mut since, true, Duration::ZERO, Instant::now()),
+            Some(Duration::ZERO),
+        );
     }
 
     #[test]
