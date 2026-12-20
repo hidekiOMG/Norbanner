@@ -2336,12 +2336,28 @@ impl App {
         if let Some(active) = &self.state.active {
             let _ = self.state.icons.get(&active.app_id);
         }
-        for screen in &mut self.screens {
-            let fullscreen = tracker::foreground_is_fullscreen(screen.rect);
-            screen.set_fullscreen(fullscreen, self.config.appearance.anim(), Instant::now());
-        }
+        self.refresh_fullscreen_state(Instant::now());
         self.see_maximized();
         self.mark_all_dirty();
+    }
+
+    /// Preserve the state from before Windows' screenshot overlay so the
+    /// capture never starts a fold/unfold animation. Games still use the
+    /// usual full-screen detection. Query the overlay process only when
+    /// foreground geometry actually looks full screen.
+    fn refresh_fullscreen_state(&mut self, now: Instant) {
+        let fullscreen: Vec<bool> = self.screens.iter()
+            .map(|screen| tracker::foreground_is_fullscreen(screen.rect))
+            .collect();
+        if self.config.border.keep_during_capture
+            && fullscreen.iter().any(|&covered| covered)
+            && tracker::foreground_is_capture_overlay()
+        {
+            return;
+        }
+        for (screen, covered) in self.screens.iter_mut().zip(fullscreen) {
+            screen.set_fullscreen(covered, self.config.appearance.anim(), now);
+        }
     }
 
     /// Which screens have a maximized window: the frame covers its square
@@ -6952,11 +6968,7 @@ impl App {
         self.repair_reservation();
         // Full-screen state also changes without a foreground change
         // (a video going full screen).
-        let now = Instant::now();
-        for screen in &mut self.screens {
-            let fullscreen = tracker::foreground_is_fullscreen(screen.rect);
-            screen.set_fullscreen(fullscreen, self.config.appearance.anim(), now);
-        }
+        self.refresh_fullscreen_state(Instant::now());
     }
 
     fn poll_pointer(&mut self) {
