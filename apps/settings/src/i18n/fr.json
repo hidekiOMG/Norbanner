@@ -56,6 +56,8 @@
   "side": "Côté",
   "barCentered": "Centrée",
   "barCenteredHint": "Regroupe les éléments de la barre au milieu sur un îlot de verre doux, comme un dock.",
+  "barFloatingDesktop": "Barre flottante sur le bureau",
+  "barFloatingDesktopHint": "Affiche une barre compacte et arrondie sur le bureau et rétablit la barre normale dans les applications.",
   "barEntries": "Éléments",
   "entryNames": {
     "logo": "Logo (ouvre le lanceur)",

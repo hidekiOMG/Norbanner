@@ -376,6 +376,9 @@ pub struct Placements {
     pub osd_open: Rect,
     pub mixer_open: Rect,
     pub bar_width: f32,
+    pub floating_bar: bool,
+    /// Geometry for drawers and notices, independent of the floating frame.
+    pub layout_inner: Rect,
     pub border: f32,
     pub size: (f32, f32),
 }
@@ -385,6 +388,11 @@ impl Screen {
     /// dragged app is pinned. A bar that slides away still takes drops on
     /// its edge.
     pub fn over_bar(&self, x: f32, y: f32, side: norbanner_config::Side) -> bool {
+        if self.placements.floating_bar {
+            if let Some(pill) = self.bar_state.floating_rect {
+                return bar::floating_bar_contains(pill, x, y);
+            }
+        }
         let (w, h) = self.placements.size;
         let depth = self.placements.bar_width.max(32.0);
         match side {
@@ -635,6 +643,8 @@ impl Screen {
         // The intro or the Game Over covers the whole screen.
         self.covered
             || owns_frame_pixel(&self.scene, self.placements.border, x, y)
+            || (self.placements.floating_bar && self.bar_state.floating_rect
+                .is_some_and(|r| bar::floating_bar_contains(r, x, y)))
             || self.hits.iter().any(|h| h.rect.contains(x, y))
     }
 
@@ -1112,6 +1122,8 @@ impl Screen {
                 mh,
             ),
             bar_width: bar_w,
+            floating_bar: false,
+            layout_inner: inner,
             border,
             size: (w, h),
         };
@@ -1134,9 +1146,25 @@ impl Screen {
         .iter()
         .filter_map(|p| p.blob)
         .collect();
+        // A bar-attached drawer keeps its usual connected frame while it
+        // opens/closes. Other panels (including top lyrics) may stay floating.
+        let connected = [
+            self.placements.session, self.placements.tray, self.placements.update,
+            self.placements.wifi, self.placements.bluetooth, self.placements.battery,
+            self.placements.keyboard, self.placements.windows, self.placements.folder,
+        ].iter().any(|p| p.blob.is_some())
+            || (config.launcher.side == config.bar.side && self.placements.launcher.blob.is_some())
+            || (config.dashboard.side == config.bar.side && self.placements.dashboard.blob.is_some());
+        self.placements.floating_bar = config.bar.floating_desktop
+            && ctx.state.desktop_foreground && !self.filled && fs <= 0.001 && !connected;
+        // The normal work-area geometry remains in placements and exclusive.
+        // The outer neon now follows the screen's thin frame independently.
+        let scene_inner = if self.placements.floating_bar {
+            Rect::new(border, border, (w - 2.0 * border).max(0.0), (h - 2.0 * border).max(0.0))
+        } else { inner };
         self.scene = Scene {
             screen: Rect::new(0.0, 0.0, w, h),
-            inner,
+            inner: scene_inner,
             // A zero-width frame must not cover the window's square corners.
             // The saved radius is restored automatically at nonzero thickness.
             inner_radius: if config.border.thickness > 0.0 {
@@ -1302,7 +1330,7 @@ impl Screen {
         // The main monitor sits at the virtual screen's origin.
         let primary = self.rect.left == 0 && self.rect.top == 0;
         // The area inside the frame, in logical pixels.
-        let scene_inner = self.scene.inner;
+        let scene_inner = placements.layout_inner;
         let dash_tokens = Tokens::for_dashboard(config, self.scale);
         let pointer = self.pointer;
         let pressed = self.pressed.is_some() || self.drag.is_some();
@@ -1344,6 +1372,7 @@ impl Screen {
                 Side::Top => Rect::new(0.0, 0.0, w, placements.bar_width),
                 Side::Bottom => Rect::new(0.0, h - placements.bar_width, w, placements.bar_width),
             };
+            bar_state.floating_rect = None;
             if placements.bar_width > config.border.thickness + 1.0 {
                 let full = bar::width(
                     tokens.bar_inner,
@@ -1362,13 +1391,13 @@ impl Screen {
                 };
                 let before = ui.p.opacity;
                 ui.p.opacity = before * reveal;
-                bar::draw(&mut ui, full_rect, bar_state, monitor);
+                bar::draw(&mut ui, full_rect, bar_state, monitor, placements.floating_bar);
                 ui.p.opacity = before;
                 ui.p.unclip();
             }
             // An app held over the bar: the bar lights up where it lands.
             if drop_hint == Some(BarDrop::Pins) {
-                let lit = bar_rect.inset(3.0);
+                let lit = bar_state.floating_rect.unwrap_or(bar_rect).inset(3.0);
                 let radius = lit.w.min(lit.h) / 2.0;
                 ui.p.glow(lit, radius, palette.primary.with_alpha(0.55), 14.0);
                 ui.p.rect(lit, radius, palette.primary.with_alpha(0.14));

@@ -73,6 +73,8 @@ export interface Config {
     side: "left" | "right" | "top" | "bottom";
     /** Items gathered in the middle on a glass island. */
     centered?: boolean;
+    /** Compact rounded dock only while the desktop is in front. */
+    floatingDesktop?: boolean;
     persistent: boolean;
     /** Image file for the logo; empty uses Norbanner's. */
     logo: string;

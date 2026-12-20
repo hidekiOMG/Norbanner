@@ -55,6 +55,8 @@ pub struct BarState {
     /// The apps there was no room for, each with its desktop: the [`MORE`]
     /// bubble shows them.
     pub hidden: Vec<(usize, DesktopApp)>,
+    /// Rounded desktop bar's actual visible and interactive bounds.
+    pub floating_rect: Option<Rect>,
 }
 
 /// The place, among the app folders', of the button that shows the apps the
@@ -80,6 +82,7 @@ impl Default for BarState {
             add_folder: None,
             folder_open: None,
             hidden: Vec::new(),
+            floating_rect: None,
         }
     }
 }
@@ -174,7 +177,31 @@ fn accents(ui: &Ui) -> (Color, Color) {
 /// the top and bottom ones.
 use layout::Axis as Along;
 
-pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize) {
+/// A capsule around the occupied slots, not the transparent edge strip.
+fn floating_bar_rect(bar: Rect, slots: &[Option<(f32, f32)>]) -> Option<Rect> {
+    let along = Along::of(bar);
+    let (start, span) = along.span(bar);
+    let (cross, thickness) = along.cross(bar);
+    let inset = (thickness * 0.065).clamp(2.0, 5.0);
+    let cap = (thickness - 2.0 * inset) / 2.0;
+    if cap <= 0.0 || span <= 2.0 * inset {
+        return None;
+    }
+    let mut occupied = slots.iter().flatten().filter(|slot| slot.1 > 0.0);
+    let first = occupied.next()?;
+    let (lo, hi) = occupied.fold((first.0, first.0 + first.1), |(lo, hi), &(pos, len)| {
+        (lo.min(pos), hi.max(pos + len))
+    });
+    let lo = (lo - cap).max(start + inset);
+    let hi = (hi + cap).min(start + span - inset);
+    (hi > lo).then(|| along.rect((lo, hi - lo), (cross + inset, thickness - 2.0 * inset)))
+}
+
+pub fn floating_bar_contains(rect: Rect, x: f32, y: f32) -> bool {
+    norbanner_core::sdf::rounded_box(x, y, &rect, rect.w.min(rect.h) / 2.0) <= 0.0
+}
+
+pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize, floating: bool) {
     let t = *ui.t;
     let inner = t.bar_inner;
     let along = Along::of(bar);
@@ -206,8 +233,14 @@ pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize) {
         0.0
     };
     let spacing = t.spacing.medium;
-    let centered = ui.config.bar.centered;
-    let v_padding = t.padding.large;
+    // Keep button positions stable while a dock-attached panel opens or closes.
+    let desktop_dock = ui.config.bar.floating_desktop && ui.state.desktop_foreground;
+    let centered = ui.config.bar.centered || desktop_dock;
+    let v_padding = if desktop_dock {
+        t.padding.large.max(cross_len / 2.0 + 5.0).min(along.span(bar).1 / 4.0)
+    } else {
+        t.padding.large
+    };
     let apps = ui.state.bar_apps(ui.config, monitor);
     let music_len = if entries.iter().any(|e| matches!(e, Entry::Music)) {
         music_length(ui, vertical)
@@ -301,8 +334,33 @@ pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize) {
         },
     );
 
+    state.floating_rect = if floating { floating_bar_rect(bar, &slots) } else { None };
+    if let Some(pill) = state.floating_rect {
+        let radius = pill.w.min(pill.h) / 2.0;
+        if !ui.p.lens(pill, radius) {
+            let alpha = if ui.config.appearance.transparency.enabled {
+                ui.config.appearance.transparency.base.clamp(0.4, 1.0)
+            } else {
+                1.0
+            };
+            ui.p.rect(pill, radius, ui.pal.surface.with_alpha(alpha));
+            ui.p.outline(pill, radius, 1.0, ui.pal.primary.with_alpha(0.45));
+        }
+    }
+
     // Scrolling: workspaces over the workspace island, volume over the
-    // first half, brightness over the second.
+    // first half, brightness over the second. Keep the two rounded ends
+    // and the transparent margins free of rectangular scroll hits.
+    let scroll_bar = if let Some(pill) = state.floating_rect {
+        let (start, span) = along.span(pill);
+        let cap = pill.w.min(pill.h) / 2.0;
+        along.rect((start + cap, (span - 2.0 * cap).max(0.0)), along.cross(pill))
+    } else if floating {
+        along.rect((0.0, 0.0), (0.0, 0.0))
+    } else {
+        bar
+    };
+    let bar = scroll_bar;
     let (first_half, second_half) = match along {
         Along::Vertical => (
             Rect::new(bar.x, bar.y, bar.w, bar.h / 2.0),
@@ -1665,5 +1723,31 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![2, 1, 0]
         );
+    }
+}
+
+#[cfg(test)]
+mod floating_bar_tests {
+    use super::*;
+
+    #[test]
+    fn floating_bar_geometry_hugs_visible_slots() {
+        let strip = Rect::new(0.0, 700.0, 1000.0, 60.0);
+        let slots = [Some((300.0, 50.0)), None, Some((370.0, 330.0))];
+        let pill = floating_bar_rect(strip, &slots).unwrap();
+        assert!(pill.x > 200.0 && pill.right() < 800.0);
+        assert!(pill.y > strip.y && pill.bottom() < strip.bottom());
+        assert!(floating_bar_contains(pill, 320.0, 730.0));
+        assert!(!floating_bar_contains(pill, pill.x + 0.5, pill.y + 0.5));
+        assert!(!floating_bar_contains(pill, 100.0, 730.0));
+    }
+
+    #[test]
+    fn floating_bar_vertical_and_empty_slots() {
+        let strip = Rect::new(0.0, 0.0, 60.0, 1000.0);
+        let pill = floating_bar_rect(strip, &[None, Some((400.0, 200.0))]).unwrap();
+        assert!(pill.x > 0.0 && pill.right() < strip.right());
+        assert!(pill.y > 300.0 && pill.bottom() < 700.0);
+        assert!(floating_bar_rect(strip, &[None, Some((0.0, 0.0))]).is_none());
     }
 }

@@ -422,6 +422,7 @@ export function App() {
     { section: "bar", label: t.barPersistent, hint: t.barPersistentHint, target: "bar-position", keywords: "bar persistent siempre visible" },
     { section: "bar", label: t.barSide, target: "bar-position", keywords: "bar side position izquierda derecha arriba abajo" },
     { section: "bar", label: t.barCentered, target: "bar-position", keywords: "bar centered centrada" },
+    { section: "bar", label: t.barFloatingDesktop, hint: t.barFloatingDesktopHint, target: "bar-position", keywords: "desktop floating rounded dock escritorio flotante redondeada circular" },
     { section: "bar", label: t.barLogo, target: "bar-logo", keywords: "logo icon imagen" },
     { section: "bar", label: t.barEntries, target: "bar-elements", keywords: "bar items elementos iconos" },
     { section: "bar", label: t.workspaces, target: "bar-workspaces", keywords: "workspaces escritorios spaces" },
@@ -849,6 +850,10 @@ export function App() {
         <Row label={t.barCentered} hint={t.barCenteredHint}>
           <Toggle label={t.barCentered} checked={config.bar.centered ?? false}
             onChange={(centered) => change({ bar: { centered } })} />
+        </Row>
+        <Row label={t.barFloatingDesktop} hint={t.barFloatingDesktopHint}>
+          <Toggle label={t.barFloatingDesktop} checked={config.bar.floatingDesktop ?? false}
+            onChange={(floatingDesktop) => change({ bar: { floatingDesktop } })} />
         </Row>
         <Row label={t.replaceTaskbar} hint={t.replaceTaskbarHint}>
           <Toggle label={t.replaceTaskbar} checked={config.general.replaceTaskbar}

@@ -457,6 +457,22 @@ fn mouse_button_held() -> bool {
         .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0)
 }
 
+/// Only the real Windows desktop may trigger the floating bar.
+fn desktop_foreground_window(hwnd: isize) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, GA_ROOT};
+    if hwnd == 0 {
+        return false;
+    }
+    // SAFETY: Read-only queries into a bounded local buffer.
+    unsafe {
+        let root = GetAncestor(HWND(hwnd as *mut _), GA_ROOT);
+        let mut name = [0u16; 64];
+        let len = GetClassNameW(root, &mut name).max(0) as usize;
+        matches!(String::from_utf16_lossy(&name[..len]).as_str(),
+            "Progman" | "WorkerW" | "SHELLDLL_DefView")
+    }
+}
+
 /// Whether the window at `point` (screen pixels) is an app's: not the
 /// shell's, the desktop or the hidden taskbar.
 fn belongs_to_an_app(point: POINT) -> bool {
@@ -2364,6 +2380,15 @@ impl App {
             || foreground == self.control.0 as isize;
         if own {
             return;
+        }
+        // Recognize the actual desktop, not every untracked tool window.
+        let desktop = self.desks.iter().any(|desk| desk.hwnd.0 as isize == foreground)
+            || desktop_foreground_window(foreground);
+        // Keep the dock shape unchanged during Windows' screen capture.
+        if desktop || !self.config.bar.floating_desktop || !self.config.border.keep_during_capture
+            || !self.state.desktop_foreground || !tracker::foreground_is_capture_overlay()
+        {
+            self.state.desktop_foreground = desktop;
         }
         // Straight from the window: one just opened may not be listed yet.
         // SAFETY: Read-only queries on the window in front.

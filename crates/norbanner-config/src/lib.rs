@@ -296,6 +296,8 @@ section!(
         /// Its items gathered in the middle on a soft glass island (as a
         /// dock) instead of spread along the edge.
         centered: bool = false,
+        /// A compact rounded bar while the Windows desktop is in front.
+        floating_desktop: bool = false,
         /// Always shown and reserved; otherwise it slides out on hover.
         persistent: bool = true,
         /// An image file for the logo at the top (PNG with transparency
@@ -1540,6 +1542,16 @@ mod tests {
         assert!(config.bar.persistent);
         let _ = fs::remove_dir_all(dir);
         Ok(())
+    }
+
+    #[test]
+    fn floating_bar_config_round_trip() {
+        let old: Config = serde_json::from_value(serde_json::json!({"bar": {"centered": true}})).unwrap();
+        assert!(!old.bar.floating_desktop);
+        assert!(old.bar.centered);
+        let enabled: Config = serde_json::from_value(serde_json::json!({"bar": {"floatingDesktop": true}})).unwrap();
+        assert!(enabled.bar.floating_desktop);
+        assert_eq!(serde_json::to_value(enabled).unwrap()["bar"]["floatingDesktop"], true);
     }
 
     #[test]

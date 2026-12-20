@@ -56,6 +56,8 @@
   "side": "Lado",
   "barCentered": "Centrada",
   "barCenteredHint": "Reúne los elementos de la barra en el centro sobre una isla de cristal suave, como un dock.",
+  "barFloatingDesktop": "Barra flotante en el escritorio",
+  "barFloatingDesktopHint": "Muestra una barra compacta y redondeada en el escritorio; recupera la barra normal al abrir una aplicación.",
   "barEntries": "Elementos",
   "entryNames": {
     "logo": "Logo (abre el lanzador)",

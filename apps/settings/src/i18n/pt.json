@@ -56,6 +56,8 @@
   "side": "Lado",
   "barCentered": "Centralizada",
   "barCenteredHint": "Reúne os itens da barra no centro sobre uma ilha de vidro suave, como um dock.",
+  "barFloatingDesktop": "Barra flutuante na área de trabalho",
+  "barFloatingDesktopHint": "Mostra uma barra compacta e arredondada na área de trabalho e restaura a barra normal nos aplicativos.",
   "barEntries": "Itens",
   "entryNames": {
     "logo": "Logo (abre o lançador)",
