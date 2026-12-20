@@ -698,7 +698,7 @@ export function App() {
     look: <>
       <Card id="border" title={t.border}>
         <Row label={t.borderThickness}>
-          <Slider label={t.borderThickness} min={2} max={40} value={config.border.thickness}
+          <Slider label={t.borderThickness} unit="px" min={0} max={40} value={config.border.thickness}
             onChange={(thickness) => change({ border: { thickness } })} />
         </Row>
         <Row label={t.borderRounding}>
