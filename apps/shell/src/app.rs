@@ -668,6 +668,11 @@ fn launcher_click_outside(
     !on_toggle && !visible.is_some_and(|clip| clip.contains(point.0, point.1))
 }
 
+/// A launcher remains in the way until its closing animation is done.
+fn launcher_blocks_bar_bubbles(launcher: &crate::modules::Drawer, now: Instant) -> bool {
+    launcher.wanted || launcher.progress(now) > 0.0
+}
+
 fn battery_click_outside(
     content: norbanner_core::geom::Rect,
     point: (f32, f32),
@@ -3682,6 +3687,9 @@ impl App {
             // would meet in the middle, so only one shows.
             screen.dashboard.set(false, scale, now);
             screen.dashboard_pinned = false;
+            screen.windows.close_now();
+            screen.folder.close_now();
+            screen.tray.close_now();
             screen.launcher.set(true, scale, now);
             self.launcher.clear();
             self.launcher.refresh(&self.state.apps, &self.config);
@@ -7218,6 +7226,7 @@ impl App {
                     screen.dirty = true;
                 }
             }
+            let launcher_blocks = launcher_blocks_bar_bubbles(&screen.launcher, now);
             // Background apps bubble: over the tray button or the bubble.
             {
                 let button = screen.bar_state.tray;
@@ -7234,7 +7243,7 @@ impl App {
                     || screen.bluetooth.wanted
                     || screen.battery.wanted
                     || screen.keyboard.wanted
-                    || screen.launcher.wanted
+                    || launcher_blocks
                     || centre_stays;
                 let want = (over_button || over_bubble) && !panel_open && !carrying;
                 if want != screen.tray.wanted {
@@ -7262,7 +7271,7 @@ impl App {
                     || screen.bluetooth.wanted
                     || screen.mixer.wanted
                     || screen.keyboard.wanted
-                    || screen.launcher.wanted;
+                    || launcher_blocks;
                 // Held by one of its sliders, wherever the pointer goes.
                 let held = screen.session.wanted && screen.drag.is_some();
                 // Closed by a click: not again until the pointer has left.
@@ -7282,19 +7291,25 @@ impl App {
                 || screen.bluetooth.wanted
                 || screen.battery.wanted
                 || screen.keyboard.wanted
+                || launcher_blocks
                 || centre_stays;
             // Windows panel: over an app tile (which one it lists follows
             // the pointer), or over the panel itself.
             {
-                let tile = pointer.and_then(|(x, y)| {
-                    screen
-                        .bar_state
-                        .app_tiles
-                        .iter()
-                        // A pinned app with no window has nothing to list.
-                        .find(|(rect, app)| rect.contains(x, y) && !app.windows.is_empty())
-                        .cloned()
-                });
+                let allowed = !panel_open && !carrying;
+                let tile = if allowed {
+                    pointer.and_then(|(x, y)| {
+                        screen
+                            .bar_state
+                            .app_tiles
+                            .iter()
+                            // A pinned app with no window has nothing to list.
+                            .find(|(rect, app)| rect.contains(x, y) && !app.windows.is_empty())
+                            .cloned()
+                    })
+                } else {
+                    None
+                };
                 let panel = p.windows.content;
                 let over_panel = screen.windows.wanted
                     && free_for(BarSpot::App)
@@ -7315,7 +7330,7 @@ impl App {
                         wanted_previews = Some(app.windows.clone());
                     }
                 }
-                let want = (tile.is_some() || over_panel) && !panel_open && !carrying;
+                let want = allowed && (tile.is_some() || over_panel);
                 if want != screen.windows.wanted {
                     screen.windows.set(want, scale, now);
                     screen.dirty = true;
@@ -7360,8 +7375,7 @@ impl App {
                     screen.bar_state.folder_open = Some(k);
                     screen.dirty = true;
                 }
-                let want =
-                    (tile.is_some() || over_bubble) && !panel_open && !screen.launcher.wanted;
+                let want = (tile.is_some() || over_bubble) && !panel_open;
                 if want != screen.folder.wanted {
                     screen.folder.set(want, scale, now);
                     screen.dirty = true;
@@ -7782,6 +7796,18 @@ fn wake(control: isize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launcher_blocks_app_preview_until_closed() {
+        let now = Instant::now();
+        let mut launcher = crate::modules::Drawer::default();
+        assert!(!launcher_blocks_bar_bubbles(&launcher, now));
+        launcher.set(true, 0.0, now);
+        assert!(launcher_blocks_bar_bubbles(&launcher, now));
+        launcher.set(false, 1.0, now);
+        assert!(launcher_blocks_bar_bubbles(&launcher, now));
+        assert!(!launcher_blocks_bar_bubbles(&launcher, now + Duration::from_secs(10)));
+    }
 
     #[test]
     fn an_app_on_its_way_is_not_started_twice() {
