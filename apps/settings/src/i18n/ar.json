@@ -154,6 +154,8 @@
   "borderRounding": "تدوير الزوايا",
   "borderSmoothing": "الانصهار",
   "borderSmoothingHint": "مدى نعومة اندماج اللوحات في الإطار.",
+  "keepDuringCapture": "إبقاء الإطار والشريط أثناء التقاط الشاشة",
+  "keepDuringCaptureHint": "لا يُطوى الإطار والشريط عند فتح أداة القص في Windows. تبقى تطبيقات ملء الشاشة الأخرى كما هي.",
   "scale": "المقياس",
   "scaleRounding": "التدوير",
   "scaleSpacing": "التباعد",
