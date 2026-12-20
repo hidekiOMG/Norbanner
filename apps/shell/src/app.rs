@@ -164,6 +164,8 @@ const POINTER_LINGER: Duration = Duration::from_millis(1500);
 static POINTER_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Raw mouse input could not be had: the pointer poll always runs.
 static NO_RAW_MOUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Read button packets only while the launcher is open (no idle overhead).
+static WATCH_LAUNCHER_CLICKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Lines show this much early, so their slide is under way as they are
 /// sung (the word sweep itself follows the exact position).
 const LYRICS_LEAD: Duration = Duration::from_millis(80);
@@ -265,8 +267,17 @@ unsafe extern "system" fn control_proc(
             events::push(Event::CheckGpu);
             LRESULT(1)
         }
-        // The mouse moved, anywhere (raw input, see `listen_to_mouse`).
+        // The mouse moved or was pressed, anywhere (raw input).
         windows::Win32::UI::WindowsAndMessaging::WM_INPUT => {
+            if WATCH_LAUNCHER_CLICKS.load(Ordering::Relaxed) && !crate::popup::active() {
+                if let Some(primary) = raw_mouse_press(lparam) {
+                    let mut point = POINT::default();
+                    // SAFETY: The out-pointer is a valid local.
+                    if unsafe { GetCursorPos(&mut point) }.is_ok() {
+                        events::push(Event::PointerPressed { x: point.x, y: point.y, primary });
+                    }
+                }
+            }
             if !POINTER_PENDING.swap(true, Ordering::AcqRel) {
                 events::push(Event::PointerMoved);
             }
@@ -406,6 +417,35 @@ fn starting(last: Option<&(String, Instant)>, app_id: &str, now: Instant) -> boo
     last.is_some_and(|(id, at)| {
         id == app_id && now.saturating_duration_since(*at) < APP_KEY_STARTING
     })
+}
+
+/// Decode only button-down packets from the already registered raw mouse.
+/// Read-only observation; Windows still delivers its normal click.
+fn raw_mouse_press(lparam: LPARAM) -> Option<bool> {
+    use windows::Win32::UI::{
+        Input::{GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTHEADER, RAWMOUSE, RID_INPUT, RIM_TYPEMOUSE},
+        WindowsAndMessaging::{RI_MOUSE_BUTTON_1_DOWN, RI_MOUSE_BUTTON_2_DOWN, RI_MOUSE_BUTTON_3_DOWN},
+    };
+    let mut packet = RAWINPUT::default();
+    let mut size = size_of::<RAWINPUT>() as u32;
+    // SAFETY: WM_INPUT supplies the handle; the aligned packet is writable.
+    // The returned length and type are checked before accessing the union.
+    let read = unsafe {
+        GetRawInputData(
+            HRAWINPUT(lparam.0 as *mut _), RID_INPUT,
+            Some((&mut packet as *mut RAWINPUT).cast()), &mut size,
+            size_of::<RAWINPUTHEADER>() as u32,
+        )
+    };
+    if read == u32::MAX || read < (size_of::<RAWINPUTHEADER>() + size_of::<RAWMOUSE>()) as u32
+        || packet.header.dwType != RIM_TYPEMOUSE.0 {
+        return None;
+    }
+    // SAFETY: A complete mouse packet, as checked above.
+    let flags = unsafe { packet.data.mouse.Anonymous.Anonymous.usButtonFlags } as u32;
+    let primary = flags & RI_MOUSE_BUTTON_1_DOWN != 0;
+    let other = flags & (RI_MOUSE_BUTTON_2_DOWN | RI_MOUSE_BUTTON_3_DOWN) != 0;
+    (primary || other).then_some(primary)
 }
 
 /// Whether a mouse button is down (its real state).
@@ -616,6 +656,16 @@ fn start_menu_open() -> bool {
             .and_then(|apps| apps.IsLauncherVisible())
             .is_ok_and(|shown| shown.as_bool())
     }
+}
+
+/// Keep the visible launcher and its toggle interactive. Its logo's left
+/// click must go through to the existing toggle, not close and reopen it.
+fn launcher_click_outside(
+    visible: Option<norbanner_core::geom::Rect>,
+    point: (f32, f32),
+    on_toggle: bool,
+) -> bool {
+    !on_toggle && !visible.is_some_and(|clip| clip.contains(point.0, point.1))
 }
 
 fn battery_click_outside(
@@ -3590,6 +3640,7 @@ impl App {
 
     fn open_keyboard_drawer(&mut self, index: usize, launcher: bool) {
         self.close_keyboard_languages();
+        WATCH_LAUNCHER_CLICKS.store(launcher, Ordering::Relaxed);
         let now = Instant::now();
         let scale = self.config.appearance.anim();
         for (i, screen) in self.screens.iter_mut().enumerate() {
@@ -3650,6 +3701,7 @@ impl App {
     }
 
     fn close_keyboard_drawers(&mut self) {
+        WATCH_LAUNCHER_CLICKS.store(false, Ordering::Relaxed);
         let now = Instant::now();
         let scale = self.config.appearance.anim();
         self.close_keyboard_languages();
@@ -4146,6 +4198,30 @@ impl App {
         }
         self.mark_all_dirty();
         true
+    }
+
+    /// Dismiss on a click beyond the visible drawer, not just on a focus
+    /// change. In particular the custom desktop and bar do not always take
+    /// the keyboard. Never restore the old app's focus over the clicked one.
+    fn dismiss_launcher_at(&mut self, x: i32, y: i32, primary: bool) {
+        if !self.screens.iter().any(|s| s.launcher.wanted) {
+            return;
+        }
+        for screen in &self.screens {
+            if x < screen.rect.left || x >= screen.rect.right
+                || y < screen.rect.top || y >= screen.rect.bottom {
+                continue;
+            }
+            let point = screen.to_logical(x - screen.rect.left, y - screen.rect.top);
+            let on_toggle = primary && screen.hit_at(point.0, point.1, |k| matches!(k, HitKind::Click(_)))
+                .is_some_and(|hit| matches!(&hit.kind, HitKind::Click(Action::ToggleLauncher)));
+            let visible = screen.launcher.wanted.then_some(screen.placements.launcher.clip);
+            if !launcher_click_outside(visible, point, on_toggle) {
+                return;
+            }
+        }
+        self.start_replaced = None;
+        self.close_keyboard_drawers();
     }
 
     fn toggle_launcher(&mut self) {
@@ -5533,6 +5609,8 @@ impl App {
                 return self.desk_mouse_move(i, x, y);
             }
             Event::MouseDown { hwnd, x, y, right } if let Some(i) = self.desk_index(hwnd) => {
+                let rect = self.desks[i].rect;
+                self.dismiss_launcher_at(rect.left + x, rect.top + y, !right);
                 return self.desk_mouse_down(i, x, y, right);
             }
             Event::MouseUp { hwnd, x, y, right } if let Some(i) = self.desk_index(hwnd) => {
@@ -5566,6 +5644,8 @@ impl App {
                 let Some(i) = self.screen_index(hwnd) else {
                     return;
                 };
+                let rect = self.screens[i].rect;
+                self.dismiss_launcher_at(rect.left + x, rect.top + y, !right);
                 let (lx, ly) = self.screens[i].to_logical(x, y);
                 let screen = &mut self.screens[i];
                 screen.pointer = Some((lx, ly));
@@ -5825,6 +5905,7 @@ impl App {
                 self.request_shelf_thumbs();
                 self.mark_all_dirty();
             }
+            Event::PointerPressed { x, y, primary } => self.dismiss_launcher_at(x, y, primary),
             Event::PointerMoved => {
                 POINTER_PENDING.store(false, Ordering::Release);
                 let now = Instant::now();
@@ -7814,6 +7895,19 @@ mod tests {
         assert!(!is_known_command("drawers toggle unknown"));
         assert!(!is_known_command("drawers toggle launcher extra"));
         assert!(!is_known_command("drawers toggle unknown extra"));
+    }
+
+    #[test]
+    fn launcher_outside_click_preserves_contents_and_logo_toggle() {
+        let clip = norbanner_core::geom::Rect::new(100.0, 100.0, 200.0, 80.0);
+        // Inside, including blank space, or on the logo: stay open here.
+        assert!(!launcher_click_outside(Some(clip), (150.0, 150.0), false));
+        assert!(!launcher_click_outside(Some(clip), (20.0, 20.0), true));
+        // Outside, on a different monitor, or on an as-yet-hidden part.
+        assert!(launcher_click_outside(Some(clip), (50.0, 50.0), false));
+        assert!(launcher_click_outside(None, (150.0, 150.0), false));
+        assert!(launcher_click_outside(Some(clip), (150.0, 200.0), false));
+        assert!(!launcher_click_outside(None, (20.0, 20.0), true));
     }
 
     #[test]
