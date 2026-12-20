@@ -99,6 +99,8 @@
   "scrollBrightness": "下半部分：亮度",
   "enabled": "启用",
   "showOnHover": "悬停时打开",
+  "dashboardHoverDelay": "悬停打开延迟",
+  "experimentalManaged": "在此便携测试版之外管理。",
   "dashboard": "仪表板",
   "dashboardSections": "仪表板分区",
   "dashboardMedia": "媒体",
