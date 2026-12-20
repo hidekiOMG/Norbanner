@@ -154,6 +154,8 @@
   "borderRounding": "कोने की गोलाई",
   "borderSmoothing": "घुलना",
   "borderSmoothingHint": "पैनल फ़्रेम में कितनी नरमी से घुलते हैं।",
+  "keepDuringCapture": "स्क्रीनशॉट के दौरान फ़्रेम और बार बनाए रखें",
+  "keepDuringCaptureHint": "Windows स्निपिंग टूल खुलने पर फ़्रेम और बार नहीं छिपते। अन्य फ़ुलस्क्रीन ऐप्स पहले जैसे काम करते हैं।",
   "scale": "पैमाना",
   "scaleRounding": "गोलाई",
   "scaleSpacing": "अंतराल",
