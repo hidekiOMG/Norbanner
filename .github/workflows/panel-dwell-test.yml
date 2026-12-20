@@ -1,0 +1,55 @@
+name: Norbanner 0.2.10 - Panel hover test
+
+on:
+  push:
+    branches: [ux-panel-dwell-0.2.10]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/settings/pnpm-lock.yaml
+      - uses: Swatinem/rust-cache@v2
+      - name: Test and build the settings interface
+        working-directory: apps/settings
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test
+          pnpm build
+      - name: Test dashboard configuration defaults and bounds
+        run: cargo test --locked --release -p norbanner-config dashboard_hover_delay
+      - name: Test dashboard hover timing
+        run: cargo test --locked --release -p norbanner dashboard_hover_delay
+      - name: Preserve the media recovery regression test
+        run: cargo test --locked --release -p norbanner recovery_polls_only_when_track_is_missing
+      - name: Build portable experimental shell and settings (no installer)
+        run: cargo build --locked --release -p norbanner -p norbanner-settings
+      - name: Record executable checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force portable | Out-Null
+          Copy-Item target/release/norbanner.exe, target/release/norbanner-settings.exe portable/
+          Get-ChildItem portable/*.exe | ForEach-Object {
+            (Get-FileHash $_.FullName -Algorithm SHA256).Hash + '  ' + $_.Name
+          } | Set-Content -Encoding ascii portable/SHA256.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Norbanner-0.2.10-Panel-Dwell-Test
+          path: portable/
+          if-no-files-found: error
+          retention-days: 14
