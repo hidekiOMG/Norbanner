@@ -97,13 +97,14 @@ interface SliderProps {
   max: number;
   label: string;
   unit?: string;
+  step?: number;
   /** Shows the value its own way (overrides `unit`). */
   format?: (value: number) => string;
   disabled?: boolean;
   onChange: (value: number) => void;
 }
 
-export function Slider({ value, min, max, label, unit = "px", format, disabled, onChange }: SliderProps) {
+export function Slider({ value, min, max, label, unit = "px", step = 1, format, disabled, onChange }: SliderProps) {
   const filled = ((value - min) / (max - min)) * 100;
   const text = format ? format(value) : `${value} ${unit}`;
   return (
@@ -113,6 +114,7 @@ export function Slider({ value, min, max, label, unit = "px", format, disabled, 
         aria-label={label}
         min={min}
         max={max}
+        step={step}
         value={value}
         aria-valuetext={text}
         disabled={disabled}
