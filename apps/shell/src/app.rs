@@ -1105,6 +1105,18 @@ pub(crate) fn plays_from(app_id: &str, source: &str) -> bool {
     !leaf.is_empty() && stem(leaf) == stem(&source)
 }
 
+/// Minimize only the matched, visible foreground player window. A grouped
+/// browser may have other windows; never put those away as a side effect.
+fn player_window_to_minimize(
+    toggle: bool,
+    windows: &[isize],
+    foreground: isize,
+    minimized: bool,
+) -> Option<isize> {
+    (toggle && !minimized && foreground != 0 && windows.contains(&foreground))
+        .then_some(foreground)
+}
+
 /// The text on the clipboard, if any.
 fn clipboard_text(owner: HWND) -> Option<String> {
     use windows::Win32::System::DataExchange::GetClipboardData;
@@ -5050,7 +5062,8 @@ impl App {
                 self.close_keyboard_drawers();
                 open_uri("ms-settings:privacy-location");
             }
-            Action::OpenPlayer => self.open_player(),
+            Action::OpenPlayer => self.open_player(false),
+            Action::TogglePlayer => self.open_player(true),
             Action::ToggleBluetooth => self.toggle_bluetooth(),
             Action::ToggleBattery => self.toggle_battery(),
             Action::ToggleKeyboard => self.toggle_keyboard(),
@@ -5367,8 +5380,9 @@ impl App {
     }
 
     /// Brings the app that is playing to the front, on whatever desktop it
-    /// is; opens it when it has no window.
-    fn open_player(&mut self) {
+    /// is; opens it when it has no window. Only the bar's music item
+    /// toggles it away when its window is already in front.
+    fn open_player(&mut self, toggle: bool) {
         let Some(source) = self.state.media.as_ref().map(|t| t.app.clone()) else {
             return;
         };
@@ -5389,7 +5403,16 @@ impl App {
         match found {
             Some((desktop, windows)) if !windows.is_empty() => {
                 if desktop == self.state.desktops.current {
-                    shell_launcher::activate(&windows);
+                    let front = tracker::foreground_window();
+                    // SAFETY: A read-only query; a missing handle reads false.
+                    let minimized = unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::IsIconic(HWND(front as *mut _))
+                    }.as_bool();
+                    if let Some(window) = player_window_to_minimize(toggle, &windows, front, minimized) {
+                        shell_launcher::minimize(&[window]);
+                    } else {
+                        shell_launcher::activate(&windows);
+                    }
                 } else {
                     self.pending_activation = Some((desktop, windows));
                     desktops::go_to(desktop);
@@ -7873,6 +7896,18 @@ mod tests {
             dashboard_hover_wait(&mut since, true, Duration::ZERO, Instant::now()),
             Some(Duration::ZERO),
         );
+    }
+
+    #[test]
+    fn music_widget_toggle_only_minimizes_the_visible_foreground_player() {
+        let group = [11, 22];
+        assert_eq!(player_window_to_minimize(true, &group, 11, false), Some(11));
+        assert_eq!(player_window_to_minimize(true, &group, 22, false), Some(22));
+        assert_eq!(player_window_to_minimize(true, &group, 22, true), None);
+        assert_eq!(player_window_to_minimize(false, &group, 22, false), None);
+        assert_eq!(player_window_to_minimize(true, &group, 33, false), None);
+        assert_eq!(player_window_to_minimize(true, &[], 11, false), None);
+        assert_eq!(player_window_to_minimize(true, &[0], 0, false), None);
     }
 
     #[test]
