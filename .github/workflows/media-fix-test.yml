@@ -1,0 +1,37 @@
+name: Norbanner 0.2.10 - Media recovery test
+
+on:
+  push:
+    branches: [media-fix-0.2.10]
+    paths:
+      - 'apps/shell/src/media.rs'
+      - '.github/workflows/media-fix-test.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run targeted recovery test
+        run: cargo test --locked --release -p norbanner recovery_polls_only_when_track_is_missing
+      - name: Build experimental shell (no installer)
+        run: cargo build --locked --release -p norbanner
+      - name: Record executable checksum
+        shell: pwsh
+        run: |
+          (Get-FileHash target/release/norbanner.exe -Algorithm SHA256).Hash + '  norbanner.exe' | Set-Content -Encoding ascii target/release/SHA256.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Norbanner-0.2.10-Media-Test
+          path: |
+            target/release/norbanner.exe
+            target/release/SHA256.txt
+          if-no-files-found: error
+          retention-days: 7
