@@ -6,7 +6,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering},
-        mpsc::{self, Receiver, SyncSender},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -34,6 +34,8 @@ const TRACK: u8 = 2;
 const PLAYBACK: u8 = 4;
 const TIMELINE: u8 = 8;
 const TIMEOUT: Duration = Duration::from_secs(3);
+const CONNECT_RETRY: Duration = Duration::from_secs(1);
+const RECOVERY_POLL: Duration = Duration::from_secs(3);
 
 /// A local monotonic anchor, advanced without querying the player on each tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -648,6 +650,39 @@ struct Worker<'a> {
     seek: &'a Mutex<Option<(u64, u64)>>,
 }
 
+/// Windows' media service may not be ready when the shell starts at logon.
+/// Retry on this worker rather than permanently giving up or delaying the UI.
+fn connect_manager(window: &AtomicIsize, inbox: &Receiver<()>) -> Option<Manager> {
+    let mut retrying = false;
+    while window.load(Ordering::Acquire) != 0 {
+        if let Some(manager) = Manager::RequestAsync().ok().and_then(complete) {
+            if retrying {
+                norbanner_shell::log::line(
+                    "media: Windows media session manager connected after retry",
+                );
+            }
+            return Some(manager);
+        }
+        if !retrying {
+            norbanner_shell::log::line(
+                "media: Windows media session manager unavailable; retrying",
+            );
+            retrying = true;
+        }
+        if matches!(
+            inbox.recv_timeout(CONNECT_RETRY),
+            Err(RecvTimeoutError::Disconnected)
+        ) {
+            break;
+        }
+    }
+    None
+}
+
+fn missing_track(track: Option<&Track>) -> bool {
+    track.is_none_or(|track| track.title.is_empty())
+}
+
 impl Worker<'_> {
     fn run(self) {
         let Self {
@@ -660,7 +695,7 @@ impl Worker<'_> {
             progress,
             seek,
         } = self;
-        let Some(manager) = Manager::RequestAsync().ok().and_then(complete) else {
+        let Some(manager) = connect_manager(window, inbox) else {
             return;
         };
         let sessions = events.clone();
@@ -683,8 +718,29 @@ impl Worker<'_> {
         // followed even when Windows' pick does not change.
         let mut watched: Vec<(Session, i64)> = Vec::new();
         events.mark(SESSION);
-        while inbox.recv().is_ok() && window.load(Ordering::Acquire) != 0 {
+        loop {
+            let timed_out = match inbox.recv_timeout(RECOVERY_POLL) {
+                Ok(()) => false,
+                Err(RecvTimeoutError::Timeout) => true,
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+            if window.load(Ordering::Acquire) == 0 {
+                break;
+            }
             let mut dirty = events.dirty.swap(0, Ordering::AcqRel);
+            // A missed SessionsChanged event can otherwise leave the bar and
+            // desktop empty forever. Poll only while the track is missing;
+            // normal playback remains driven by events, as before.
+            if timed_out
+                && state
+                    .lock()
+                    .is_ok_and(|snapshot| missing_track(snapshot.as_ref()))
+            {
+                dirty |= SESSION | TRACK;
+            }
+            if timed_out && dirty == 0 {
+                continue;
+            }
             if dirty & (SESSION | PLAYBACK) != 0 {
                 if dirty & SESSION != 0 {
                     for (session, token) in watched.drain(..) {
@@ -775,6 +831,15 @@ impl Worker<'_> {
 mod native_probe {
     use super::*;
     use anyhow::Context;
+
+    #[test]
+    fn recovery_polls_only_when_track_is_missing() {
+        assert!(missing_track(None));
+        let mut track = Track::default();
+        assert!(missing_track(Some(&track)));
+        track.title = "A detected song".to_owned();
+        assert!(!missing_track(Some(&track)));
+    }
 
     #[test]
     fn progress_uses_source_age_and_playback_rate_then_clamps_at_both_ends() -> anyhow::Result<()> {
