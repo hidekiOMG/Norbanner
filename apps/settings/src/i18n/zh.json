@@ -175,6 +175,8 @@
   "googleFontsUse": "使用",
   "googleFontsOffline": "无法连接 Google Fonts，请检查网络。",
   "navPlugins": "插件",
+  "musicPalette": "随音乐变化的主题",
+  "musicPaletteHint": "播放音乐时根据封面暂时调整界面颜色，暂停时恢复所选主题。",
   "liquidGlass": "液态玻璃",
   "liquidGlassHint": "整个 Norbanner 变成通透的玻璃，并折射其后的画面。浅色和深色模式均可使用。",
   "glassTint": "玻璃着色",

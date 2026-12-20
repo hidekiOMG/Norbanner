@@ -175,6 +175,8 @@
   "googleFontsUse": "استخدام",
   "googleFontsOffline": "تعذّر الوصول إلى Google Fonts. تحقّق من الاتصال.",
   "navPlugins": "الإضافات",
+  "musicPalette": "سمة حسب الموسيقى",
+  "musicPaletteHint": "تتغير ألوان الواجهة حسب غلاف الأغنية مؤقتًا وتعود إلى السمة المختارة عند الإيقاف المؤقت.",
   "liquidGlass": "الزجاج السائل",
   "liquidGlassHint": "يتحول Norbanner كله إلى زجاج شفاف يثني ما خلفه. يعمل مع الوضعين الفاتح والداكن.",
   "glassTint": "لون الزجاج",

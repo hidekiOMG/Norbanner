@@ -408,6 +408,7 @@ export function App() {
   const searchEntries: SearchEntry[] = [
     { section: "style", label: t.quickActions, target: "quick-actions", keywords: "quick actions accesos rapidos atajos" },
     { section: "style", label: t.colourSource, hint: t.colourSourceHint, target: "theme-colour", keywords: "theme colour color palette tema color principal" },
+    { section: "style", label: t.musicPalette, hint: t.musicPaletteHint, target: "theme-colour", keywords: "music musical song theme neon color palette cancion tema dinamico portada" },
     { section: "style", label: t.mode, target: "theme-colour", keywords: "dark light system oscuro claro sistema" },
     { section: "style", label: t.liquidGlass, hint: t.liquidGlassHint, target: "liquid-glass", keywords: "liquid glass cristal liquido vidrio transparente apple ios" },
     { section: "style", label: t.glassFrame, target: "liquid-glass", keywords: "glass frame edge border clear borde marco fondo barra transparente borroso" },
@@ -587,6 +588,10 @@ export function App() {
               { value: "custom", label: t.sourceCustom },
             ]}
             onChange={(source) => change({ theme: { source } })} />
+        </Row>
+        <Row label={t.musicPalette} hint={t.musicPaletteHint}>
+          <Toggle label={t.musicPalette} checked={config.theme.musicPalette ?? false}
+            onChange={(musicPalette) => change({ theme: { musicPalette } })} />
         </Row>
         <Row label={t.mainColours} hint={t.mainColoursHint} stacked>
           <div className="colour-choices" role="radiogroup" aria-label={t.mainColours}>

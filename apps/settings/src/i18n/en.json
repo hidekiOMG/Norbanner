@@ -175,6 +175,8 @@
   "googleFontsUse": "Use",
   "googleFontsOffline": "Google Fonts could not be reached. Check the connection.",
   "navPlugins": "Plugins",
+  "musicPalette": "Music-based theme",
+  "musicPaletteHint": "Temporarily matches the shell's colours to the playing song's cover; falls back to your selected theme when paused.",
   "liquidGlass": "Liquid glass",
   "liquidGlassHint": "The whole shell as clear glass that bends what is behind it. Works with the light and the dark mode.",
   "glassTint": "Glass tint",

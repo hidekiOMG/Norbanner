@@ -175,6 +175,8 @@
   "googleFontsUse": "ব্যবহার করুন",
   "googleFontsOffline": "Google Fonts-এ পৌঁছানো যায়নি। সংযোগ দেখুন।",
   "navPlugins": "প্লাগইন",
+  "musicPalette": "সংগীত অনুযায়ী থিম",
+  "musicPaletteHint": "গানের প্রচ্ছদের সঙ্গে সাময়িকভাবে শেলের রং মিলিয়ে বিরতির সময় নির্বাচিত থিম ফিরিয়ে আনে।",
   "liquidGlass": "লিকুইড গ্লাস",
   "liquidGlassHint": "পুরো Norbanner স্বচ্ছ কাচের মতো, যা পেছনের দৃশ্য বাঁকায়। হালকা ও গাঢ় দুই মোডেই চলে।",
   "glassTint": "কাচের রং",

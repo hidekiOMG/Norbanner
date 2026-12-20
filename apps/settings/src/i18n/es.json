@@ -175,6 +175,8 @@
   "googleFontsUse": "Usar",
   "googleFontsOffline": "No se pudo conectar con Google Fonts. Revisa la conexión.",
   "navPlugins": "Plugins",
+  "musicPalette": "Tema según la música",
+  "musicPaletteHint": "Adapta temporalmente los colores de la shell a la portada de la canción; recupera tu tema elegido al pausar.",
   "liquidGlass": "Cristal líquido",
   "liquidGlassHint": "Todo Norbanner como un cristal transparente que dobla lo que tiene detrás. Funciona con el tema claro y con el oscuro.",
   "glassTint": "Tinte del cristal",

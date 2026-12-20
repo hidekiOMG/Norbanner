@@ -140,6 +140,9 @@ pub struct Track {
     pub artist: String,
     pub album: String,
     pub playing: bool,
+    /// Whether the player explicitly identifies the media as music (or not).
+    /// None means the player did not publish the content type.
+    pub music_kind: Option<bool>,
     pub previous: bool,
     pub toggle: bool,
     pub next: bool,
@@ -479,6 +482,11 @@ impl Current {
             album: self.album.clone(),
             artwork: self.artwork.clone(),
             playing,
+            music_kind: match info.PlaybackType().ok().and_then(|kind| kind.Value().ok()) {
+                Some(windows::Media::MediaPlaybackType::Music) => Some(true),
+                Some(windows::Media::MediaPlaybackType::Video | windows::Media::MediaPlaybackType::Image) => Some(false),
+                _ => None,
+            },
             timeline,
             previous: controls.IsPreviousEnabled().unwrap_or(false),
             next: controls.IsNextEnabled().unwrap_or(false),

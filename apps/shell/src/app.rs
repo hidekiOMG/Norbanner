@@ -1117,6 +1117,23 @@ fn player_window_to_minimize(
         .then_some(foreground)
 }
 
+/// Use the same cover colour as the neon, only while music is playing.
+fn music_palette_source(
+    enabled: bool,
+    track: Option<&media::Track>,
+    cover: Option<norbanner_theme::Color>,
+) -> Option<u32> {
+    let track = track.filter(|t| enabled && t.playing)?;
+    // Some browsers omit the type; require a title and an artist in that
+    // case, and never treat an explicitly reported video or image as music.
+    if !track.music_kind.unwrap_or(!track.title.trim().is_empty() && !track.artist.trim().is_empty()) {
+        return None;
+    }
+    let c = cover?;
+    let byte = |n: f32| (n.clamp(0.0, 1.0) * 255.0).round() as u32;
+    Some((byte(c.r) << 16) | (byte(c.g) << 8) | byte(c.b))
+}
+
 /// The text on the clipboard, if any.
 fn clipboard_text(owner: HWND) -> Option<String> {
     use windows::Win32::System::DataExchange::GetClipboardData;
@@ -1217,6 +1234,9 @@ pub struct App {
     config_stamp: Option<SystemTime>,
     tokens: Tokens,
     theme: Theme,
+    /// Current temporary music override, cached so progress events do not
+    /// rebuild the material palette when the cover and playing state agree.
+    music_source: Option<u32>,
     wallpaper_source: Option<u32>,
     /// Rejects wallpaper results from an older file change.
     wallpaper_generation: u64,
@@ -1444,6 +1464,7 @@ impl App {
             claude_busy: Arc::default(),
             tokens,
             theme: Theme::default(),
+            music_source: None,
             wallpaper_source: None,
             wallpaper_generation: 0,
             subject_wanted: None,
@@ -1876,20 +1897,34 @@ impl App {
             });
     }
 
-    /// Rebuilds the colour scheme from the configured source.
+    fn desired_music_source(&self) -> Option<u32> {
+        music_palette_source(self.config.theme.music_palette, self.state.media.as_ref(), self.state.cover_color)
+    }
+
+    /// Pause/resume, track and cover changes arrive on media notifications.
+    /// A repeated progress update with the same colour does no extra work.
+    fn sync_music_palette(&mut self) {
+        if self.desired_music_source() != self.music_source {
+            self.recompute_theme();
+        }
+    }
+
+    /// Rebuilds the colour scheme from the temporary music override or
+    /// the configured source. The override is never saved to shell.json.
     fn recompute_theme(&mut self) {
         let dark = self.is_dark();
         let variant = Variant::ALL
             .into_iter()
             .find(|v| v.id() == self.config.theme.variant)
             .unwrap_or_default();
-        let source = match self.config.theme.source {
+        self.music_source = self.desired_music_source();
+        let source = self.music_source.or_else(|| match self.config.theme.source {
             // Read with the wallpaper's picture, whatever the source is.
             SchemeSource::Wallpaper => self.wallpaper_source,
             SchemeSource::Accent => system::accent_color()
                 .map(|[r, g, b]| (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)),
             SchemeSource::Custom => norbanner_config::parse_hex(&self.config.theme.source_color),
-        }
+        })
         .unwrap_or(norbanner_theme::DEFAULT_SOURCE);
         self.theme = Theme::from_source(source, dark, variant);
         self.theme_other = Theme::from_source(source, !dark, variant);
@@ -2035,6 +2070,7 @@ impl App {
         self.state.volume = self.audio.as_mut().and_then(AudioWatch::volume);
         self.state.media = self.media.as_ref().and_then(media::Watch::snapshot);
         self.update_ambient();
+        self.sync_music_palette();
         self.refresh_keyboard();
         self.refresh_lock_keys();
         self.refresh_desktops();
@@ -6390,6 +6426,7 @@ impl App {
             WM_MEDIA => {
                 self.state.media = self.media.as_ref().and_then(media::Watch::snapshot);
                 self.update_ambient();
+                self.sync_music_palette();
                 self.sync_lyrics();
             }
             WM_LYRICS => {
@@ -7896,6 +7933,29 @@ mod tests {
             dashboard_hover_wait(&mut since, true, Duration::ZERO, Instant::now()),
             Some(Duration::ZERO),
         );
+    }
+
+    #[test]
+    fn music_palette_only_uses_active_music_with_a_cover() {
+        let pink = norbanner_theme::Color::from_u32(0xff6699);
+        let mut song = media::Track::default();
+        song.playing = true;
+        song.music_kind = Some(true);
+        assert_eq!(music_palette_source(true, Some(&song), Some(pink)), Some(0xff6699));
+        assert_eq!(music_palette_source(false, Some(&song), Some(pink)), None);
+        assert_eq!(music_palette_source(true, Some(&song), None), None);
+        assert_eq!(music_palette_source(true, None, Some(pink)), None);
+        song.playing = false;
+        assert_eq!(music_palette_source(true, Some(&song), Some(pink)), None);
+        song.playing = true;
+        song.music_kind = Some(false);
+        song.title = "Video".into();
+        song.artist = "Channel".into();
+        assert_eq!(music_palette_source(true, Some(&song), Some(pink)), None);
+        song.music_kind = None;
+        assert_eq!(music_palette_source(true, Some(&song), Some(pink)), Some(0xff6699));
+        song.artist.clear();
+        assert_eq!(music_palette_source(true, Some(&song), Some(pink)), None);
     }
 
     #[test]

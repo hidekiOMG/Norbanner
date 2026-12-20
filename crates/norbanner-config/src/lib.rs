@@ -156,6 +156,8 @@ section!(
     /// Colours.
     ThemeConfig {
         source: SchemeSource = SchemeSource::Wallpaper,
+        /// Temporarily use the active song's neon/cover colour, without changing source.
+        music_palette: bool = false,
         /// `#rrggbb`, used when `source` is `custom`.
         source_color: String = "#9ccbfb".into(),
         mode: Mode = Mode::Dark,
@@ -1418,6 +1420,19 @@ mod tests {
         let loaded: Config = serde_json::from_value(saved)?;
         assert_eq!(loaded.desktop, config.desktop);
         Ok(())
+    }
+
+    #[test]
+    fn music_palette_is_opt_in_and_preserves_the_base_source() {
+        let mut theme: ThemeConfig = serde_json::from_str("{}").unwrap();
+        assert!(!theme.music_palette);
+        theme.music_palette = true;
+        theme.source = SchemeSource::Custom;
+        theme.source_color = "#ff7799".into();
+        let restored: ThemeConfig = serde_json::from_value(serde_json::to_value(&theme).unwrap()).unwrap();
+        assert!(restored.music_palette);
+        assert_eq!(restored.source, SchemeSource::Custom);
+        assert_eq!(restored.source_color, "#ff7799");
     }
 
     #[test]
