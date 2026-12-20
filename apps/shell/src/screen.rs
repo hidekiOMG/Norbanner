@@ -633,7 +633,9 @@ impl Screen {
     /// Whether the pointer at logical `(x, y)` belongs to the shell.
     pub fn owns(&self, x: f32, y: f32) -> bool {
         // The intro or the Game Over covers the whole screen.
-        self.covered || self.scene.contains(x, y) || self.hits.iter().any(|h| h.rect.contains(x, y))
+        self.covered
+            || owns_frame_pixel(&self.scene, self.placements.border, x, y)
+            || self.hits.iter().any(|h| h.rect.contains(x, y))
     }
 
     /// Lets the mouse through everywhere except where the shell is.
@@ -1135,7 +1137,13 @@ impl Screen {
         self.scene = Scene {
             screen: Rect::new(0.0, 0.0, w, h),
             inner,
-            inner_radius: config.border.rounding * (1.0 - fs),
+            // A zero-width frame must not cover the window's square corners.
+            // The saved radius is restored automatically at nonzero thickness.
+            inner_radius: if config.border.thickness > 0.0 {
+                config.border.rounding * (1.0 - fs)
+            } else {
+                0.0
+            },
             smoothing: k,
             blobs,
         };
@@ -1240,7 +1248,9 @@ impl Screen {
             color: surface,
             shadow: palette.shadow,
             shadow_size: 14.0 * s,
-            shadow_alpha: 0.55 * (1.0 - fs),
+            // With no physical frame, avoid casting a dark frame-shaped
+            // shadow into applications. Neon remains an optional visual glow.
+            shadow_alpha: if config.border.thickness > 0.0 { 0.55 * (1.0 - fs) } else { 0.0 },
             // Frosted glass: the blurred wallpaper under the theme's surface.
             glass: if config.appearance.glass() {
                 state.backdrop.clone()
@@ -1644,6 +1654,15 @@ impl Screen {
     }
 }
 
+/// The anti-alias fringe of a zero-width edge has no interactive surface.
+fn owns_frame_pixel(scene: &Scene, border: f32, x: f32, y: f32) -> bool {
+    if border <= 0.0 {
+        scene.screen.contains(x, y) && scene.distance(x, y) < 0.0
+    } else {
+        scene.contains(x, y)
+    }
+}
+
 /// Whether the theme is dark (its surface is), however the mode was chosen.
 fn is_dark(palette: &Palette) -> bool {
     let s = palette.surface;
@@ -1735,6 +1754,24 @@ mod preview;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn borderless_mode_releases_corners_but_not_the_bar_or_drawers() {
+        let mut scene = Scene {
+            screen: Rect::new(0.0, 0.0, 1366.0, 768.0),
+            inner: Rect::new(0.0, 0.0, 1366.0, 708.0),
+            inner_radius: 0.0,
+            smoothing: 20.0,
+            blobs: Vec::new(),
+        };
+        assert!(!owns_frame_pixel(&scene, 0.0, 0.0, 0.0));
+        assert!(!owns_frame_pixel(&scene, 0.0, 1365.0, 0.0));
+        assert!(!owns_frame_pixel(&scene, 0.0, 0.0, 300.0));
+        assert!(owns_frame_pixel(&scene, 0.0, 683.0, 740.0));
+        scene.blobs.push(Blob { rect: Rect::new(480.0, 0.0, 400.0, 250.0), radius: 20.0 });
+        assert!(owns_frame_pixel(&scene, 0.0, 683.0, 50.0));
+        assert!(!owns_frame_pixel(&scene, 0.0, 1365.0, 0.0));
+    }
 
     #[test]
     fn a_bubble_hugs_the_edges_of_its_axis() {
