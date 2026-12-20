@@ -201,7 +201,22 @@ pub fn floating_bar_contains(rect: Rect, x: f32, y: f32) -> bool {
     norbanner_core::sdf::rounded_box(x, y, &rect, rect.w.min(rect.h) / 2.0) <= 0.0
 }
 
-pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize, desktop_dock: bool, floating: bool) {
+/// Keep each visible item tied to the same animated slot while alignment changes.
+fn floating_bar_interpolate_slots(
+    normal: &[Option<(f32, f32)>],
+    dock: &[Option<(f32, f32)>],
+    progress: f32,
+) -> Vec<Option<(f32, f32)>> {
+    let t = progress.clamp(0.0, 1.0);
+    normal.iter().zip(dock).map(|(a, b)| match (*a, *b) {
+        (Some((x, l)), Some((y, r))) => Some((x + (y - x) * t, l + (r - l) * t)),
+        // Fit chooses the corresponding endpoint when a narrow screen cannot
+        // display an optional item in both layouts.
+        (a, b) => if t < 0.5 { a } else { b },
+    }).collect()
+}
+
+pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize, dock_progress: f32) {
     let t = *ui.t;
     let inner = t.bar_inner;
     let along = Along::of(bar);
@@ -233,109 +248,132 @@ pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize, deskto
         0.0
     };
     let spacing = t.spacing.medium;
-    // Keep button positions stable while a dock-attached panel opens or closes.
-    let centered = ui.config.bar.centered || desktop_dock;
-    let v_padding = if desktop_dock {
-        t.padding.large.max(cross_len / 2.0 + 5.0).min(along.span(bar).1 / 4.0)
-    } else {
-        t.padding.large
-    };
+    let normal_padding = t.padding.large;
+    let dock_padding = normal_padding.max(cross_len / 2.0 + 5.0).min(along.span(bar).1 / 4.0);
+    let progress = dock_progress.clamp(0.0, 1.0);
     let apps = ui.state.bar_apps(ui.config, monitor);
     let music_len = if entries.iter().any(|e| matches!(e, Entry::Music)) {
         music_length(ui, vertical)
     } else {
         0.0
     };
-    let heights_for = |fit: Fit| -> Vec<Option<f32>> {
-        entries
-            .iter()
-            .map(|e| match e {
-                // Gathered in the middle: no room between the items.
-                Entry::Spacer if centered => Some(0.0),
-                Entry::Spacer | Entry::ActiveWindow => None,
-                Entry::Music => Some(music_len),
-                Entry::Logo => Some(inner),
-                Entry::Workspaces => Some(workspaces_height(ui, &apps, fit)),
-                Entry::Tray => Some(if fit.no_tray { 0.0 } else { inner * 0.6 }),
-                Entry::Weather => Some(weather_len),
-                Entry::Clock => Some(clock_height(ui, fit)),
-                Entry::StatusIcons => Some(status_height(ui, along)),
-                Entry::Power => Some(inner),
-            })
-            .collect()
-    };
-    // The app's name at an end of the bar with a spacer beside it (the
-    // icons and the name swapped): the name takes that spacer's room and
-    // sits in the middle of the gap, not against the edge.
-    let last = entries.len().saturating_sub(1);
-    let absorbed = if centered || entries.len() < 2 {
-        None
-    } else if matches!(entries[0], Entry::ActiveWindow) && matches!(entries[1], Entry::Spacer) {
-        Some(1)
-    } else if matches!(entries[last], Entry::ActiveWindow)
-        && matches!(entries[last - 1], Entry::Spacer)
-    {
-        Some(last - 1)
-    } else {
-        None
-    };
-    // Each entry as a flex item: a fixed length, or a share of the rest.
-    let items_for = |heights: &[Option<f32>], active_h: f32| -> Vec<Item> {
-        entries
-            .iter()
-            .zip(heights)
-            .enumerate()
-            .map(|(n, (entry, height))| match (entry, height) {
-                _ if absorbed == Some(n) => Item::fixed(0.0),
-                (_, Some(h)) => Item::fixed(*h),
-                (Entry::ActiveWindow, None) if absorbed.is_some() => Item::grow(1.0),
-                (Entry::ActiveWindow, None) => Item::fixed(active_h),
-                _ => Item::grow(1.0),
-            })
-            .collect()
-    };
-    let fixed_for = |heights: &[Option<f32>]| layout::needed(&items_for(heights, 0.0), spacing);
-    // The app's name counts when choosing what to leave out (up to a
-    // reasonable length), so it is not the first thing squeezed.
-    let wanted_name = if has_active {
-        active_natural.min(t.bar_inner * 4.0) + spacing
-    } else {
-        0.0
-    };
-    // The roomiest layout that fits.
-    let available = along.span(bar).1 - v_padding * 2.0;
-    let levels = Fit::levels(ui.config.bar.workspaces.max_window_icons as usize);
-    let (fit, heights) = levels
-        .iter()
-        .map(|&fit| (fit, heights_for(fit)))
-        .find(|(_, heights)| fixed_for(heights) + wanted_name <= available)
-        .unwrap_or_else(|| {
-            let fit = levels[levels.len() - 1];
-            (fit, heights_for(fit))
-        });
-    let fixed = fixed_for(&heights);
-    let left = (available - fixed).max(0.0);
-    let active_h = if has_active {
-        active_natural.min(left)
-    } else {
-        0.0
-    };
-    let items = items_for(&heights, active_h);
-    let slots = layout::flex(
-        &items,
-        along.span(bar).0 + v_padding,
-        available,
-        spacing,
-        if centered {
-            Justify::Center
+    let calculate_slots = |centered: bool, v_padding: f32| {
+        let heights_for = |fit: Fit| -> Vec<Option<f32>> {
+            entries
+                .iter()
+                .map(|e| match e {
+                    // Gathered in the middle: no room between the items.
+                    Entry::Spacer if centered => Some(0.0),
+                    Entry::Spacer | Entry::ActiveWindow => None,
+                    Entry::Music => Some(music_len),
+                    Entry::Logo => Some(inner),
+                    Entry::Workspaces => Some(workspaces_height(ui, &apps, fit)),
+                    Entry::Tray => Some(if fit.no_tray { 0.0 } else { inner * 0.6 }),
+                    Entry::Weather => Some(weather_len),
+                    Entry::Clock => Some(clock_height(ui, fit)),
+                    Entry::StatusIcons => Some(status_height(ui, along)),
+                    Entry::Power => Some(inner),
+                })
+                .collect()
+        };
+        // The app's name at an end of the bar with a spacer beside it (the
+        // icons and the name swapped): the name takes that spacer's room and
+        // sits in the middle of the gap, not against the edge.
+        let last = entries.len().saturating_sub(1);
+        let absorbed = if centered || entries.len() < 2 {
+            None
+        } else if matches!(entries[0], Entry::ActiveWindow) && matches!(entries[1], Entry::Spacer) {
+            Some(1)
+        } else if matches!(entries[last], Entry::ActiveWindow)
+            && matches!(entries[last - 1], Entry::Spacer)
+        {
+            Some(last - 1)
         } else {
-            Justify::Start
-        },
-    );
+            None
+        };
+        // Each entry as a flex item: a fixed length, or a share of the rest.
+        let items_for = |heights: &[Option<f32>], active_h: f32| -> Vec<Item> {
+            entries
+                .iter()
+                .zip(heights)
+                .enumerate()
+                .map(|(n, (entry, height))| match (entry, height) {
+                    _ if absorbed == Some(n) => Item::fixed(0.0),
+                    (_, Some(h)) => Item::fixed(*h),
+                    (Entry::ActiveWindow, None) if absorbed.is_some() => Item::grow(1.0),
+                    (Entry::ActiveWindow, None) => Item::fixed(active_h),
+                    _ => Item::grow(1.0),
+                })
+                .collect()
+        };
+        let fixed_for = |heights: &[Option<f32>]| layout::needed(&items_for(heights, 0.0), spacing);
+        // The app's name counts when choosing what to leave out (up to a
+        // reasonable length), so it is not the first thing squeezed.
+        let wanted_name = if has_active {
+            active_natural.min(t.bar_inner * 4.0) + spacing
+        } else {
+            0.0
+        };
+        // The roomiest layout that fits.
+        let available = along.span(bar).1 - v_padding * 2.0;
+        let levels = Fit::levels(ui.config.bar.workspaces.max_window_icons as usize);
+        let (fit, heights) = levels
+            .iter()
+            .map(|&fit| (fit, heights_for(fit)))
+            .find(|(_, heights)| fixed_for(heights) + wanted_name <= available)
+            .unwrap_or_else(|| {
+                let fit = levels[levels.len() - 1];
+                (fit, heights_for(fit))
+            });
+        let fixed = fixed_for(&heights);
+        let left = (available - fixed).max(0.0);
+        let active_h = if has_active {
+            active_natural.min(left)
+        } else {
+            0.0
+        };
+        let items = items_for(&heights, active_h);
+        let slots = layout::flex(
+            &items,
+            along.span(bar).0 + v_padding,
+            available,
+            spacing,
+            if centered {
+                Justify::Center
+            } else {
+                Justify::Start
+            },
+        );
 
-    state.floating_rect = if floating { floating_bar_rect(bar, &slots) } else { None };
+        (fit, slots)
+    };
+    // One shared progress moves the items too when the normal alignment
+    // is spread out. With a centered bar only the endpoint padding changes.
+    let (fit, slots) = if progress <= 0.0 {
+        calculate_slots(ui.config.bar.centered, normal_padding)
+    } else if progress >= 1.0 {
+        calculate_slots(true, dock_padding)
+    } else if ui.config.bar.centered {
+        calculate_slots(true, normal_padding + (dock_padding - normal_padding) * progress)
+    } else {
+        let (normal_fit, normal) = calculate_slots(false, normal_padding);
+        let (dock_fit, dock) = calculate_slots(true, dock_padding);
+        let fit = if progress < 0.5 { normal_fit } else { dock_fit };
+        (fit, floating_bar_interpolate_slots(&normal, &dock, progress))
+    };
+    // An unoccupied flexible spacer is never part of the capsule outline.
+    state.floating_rect = if progress > 0.0 {
+        let occupied: Vec<_> = entries.iter().zip(&slots)
+            .map(|(entry, slot)| if matches!(entry, Entry::Spacer) { None } else { *slot })
+            .collect();
+        floating_bar_rect(bar, &occupied)
+    } else {
+        None
+    };
     if let Some(pill) = state.floating_rect {
         let radius = pill.w.min(pill.h) / 2.0;
+        let opacity = ui.p.opacity;
+        ui.p.opacity *= progress;
         if !ui.p.lens(pill, radius) {
             let alpha = if ui.config.appearance.transparency.enabled {
                 ui.config.appearance.transparency.base.clamp(0.4, 1.0)
@@ -345,6 +383,7 @@ pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize, deskto
             ui.p.rect(pill, radius, ui.pal.surface.with_alpha(alpha));
             ui.p.outline(pill, radius, 1.0, ui.pal.primary.with_alpha(0.45));
         }
+        ui.p.opacity = opacity;
     }
 
     // Scrolling: workspaces over the workspace island, volume over the
@@ -353,8 +392,14 @@ pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize, deskto
     let scroll_bar = if let Some(pill) = state.floating_rect {
         let (start, span) = along.span(pill);
         let cap = pill.w.min(pill.h) / 2.0;
-        along.rect((start + cap, (span - 2.0 * cap).max(0.0)), along.cross(pill))
-    } else if floating {
+        let (normal_start, normal_span) = along.span(bar);
+        let (pill_cross, pill_thickness) = along.cross(pill);
+        let lerp = |a: f32, b: f32| a + (b - a) * progress;
+        along.rect(
+            (lerp(normal_start, start + cap), lerp(normal_span, (span - 2.0 * cap).max(0.0))),
+            (lerp(cross_start, pill_cross), lerp(cross_len, pill_thickness)),
+        )
+    } else if progress > 0.0 {
         along.rect((0.0, 0.0), (0.0, 0.0))
     } else {
         bar
@@ -1748,5 +1793,20 @@ mod floating_bar_tests {
         assert!(pill.x > 0.0 && pill.right() < strip.right());
         assert!(pill.y > 300.0 && pill.bottom() < 700.0);
         assert!(floating_bar_rect(strip, &[None, Some((0.0, 0.0))]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod floating_bar_motion_tests {
+    use super::*;
+
+    #[test]
+    fn floating_bar_items_move_between_normal_and_compact_slots() {
+        let normal = [Some((20.0, 40.0)), Some((900.0, 40.0))];
+        let compact = [Some((400.0, 40.0)), Some((460.0, 40.0))];
+        assert_eq!(floating_bar_interpolate_slots(&normal, &compact, 0.0), normal);
+        assert_eq!(floating_bar_interpolate_slots(&normal, &compact, 1.0), compact);
+        assert_eq!(floating_bar_interpolate_slots(&normal, &compact, 0.5),
+            vec![Some((210.0, 40.0)), Some((680.0, 40.0))]);
     }
 }

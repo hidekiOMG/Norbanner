@@ -67,7 +67,8 @@ pub fn take_over() -> bool {
 
 /// Whether Explorer has restored the visibility of a taskbar window.
 pub fn needs_visibility_repair() -> bool {
-    taskbars().into_iter().any(|hwnd| !is_ghosted(hwnd))
+    let bars = taskbars();
+    !bars.is_empty() && (bars.into_iter().any(|hwnd| !is_ghosted(hwnd)) || !autohide_enabled())
 }
 
 fn take_over_taskbars(bars: &[HWND], file: &std::path::Path) -> bool {

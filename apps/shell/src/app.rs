@@ -2534,12 +2534,36 @@ impl App {
             });
     }
 
+    /// Reassert Explorer's existing replacement preference, independently of
+    /// any visual bar setting. Never hide the native bar when the user has
+    /// explicitly chosen to keep it.
+    fn repair_taskbar_visibility(&self) {
+        if self.config.general.replace_taskbar && taskbar::needs_visibility_repair() {
+            taskbar::take_over();
+        }
+    }
+
     fn reload_config(&mut self) {
         let (config, error) = norbanner_config::load_or_default(&self.config_path);
         if let Some(error) = error {
             norbanner_shell::log::line(&format!("{error}; keeping the previous configuration"));
             return;
         }
+        // The floating option is visual only. Do not reconfigure Explorer,
+        // hotkeys or the reserved work area just to change the bar's shape.
+        let mut prior = self.config.clone();
+        let dock_changed = prior.bar.floating_desktop != config.bar.floating_desktop;
+        prior.bar.floating_desktop = config.bar.floating_desktop;
+        if dock_changed && prior == config {
+            self.config = config;
+            self.config_stamp = std::fs::metadata(&self.config_path)
+                .and_then(|m| m.modified()).ok();
+            self.refresh_desktop_dock();
+            self.repair_taskbar_visibility();
+            self.mark_all_dirty();
+            return;
+        }
+        let replace_changed = config.general.replace_taskbar != self.config.general.replace_taskbar;
         let theme_changed = config.theme != self.config.theme;
         if config.bar.logo != self.config.bar.logo {
             let tx = self.work_tx.clone();
@@ -2606,11 +2630,13 @@ impl App {
         hotkeys::set_volume_keys(self.config.osd.enabled && self.audio.is_some());
         self.update_language_key();
         if self.config.general.replace_taskbar {
-            taskbar::take_over();
+            if replace_changed {
+                taskbar::take_over();
+            }
             if self.tray_host.is_none() {
                 self.tray_host = crate::tray_host::TrayHost::start();
             }
-        } else {
+        } else if replace_changed {
             self.tray_host = None;
             taskbar::give_back();
         }
@@ -2619,6 +2645,7 @@ impl App {
         }
         self.launcher.refresh(&self.state.apps, &self.config);
         self.reserve_space();
+        self.repair_taskbar_visibility();
         self.refresh_desktop_dock();
         self.mark_all_dirty();
     }
@@ -6220,6 +6247,7 @@ impl App {
                 self.refresh_desktops();
                 self.see_maximized();
                 self.keep_desks_low();
+                self.repair_taskbar_visibility();
                 self.refresh_desktop_dock();
                 for desk in &mut self.desks {
                     desk.check_covered();
@@ -6331,6 +6359,7 @@ impl App {
             // Explorer may forget the AppBars on hearing it.
             Event::TaskbarCreated if crate::tray_host::announced_recently() => {
                 self.reserve_space_with(true);
+                self.repair_taskbar_visibility();
             }
             Event::TaskbarCreated => {
                 if self.config.general.replace_taskbar {
@@ -6338,6 +6367,7 @@ impl App {
                 }
                 // Explorer restarted and forgot every AppBar.
                 self.reserve_space_with(true);
+                self.repair_taskbar_visibility();
                 // Apps showed their icons to the new Explorer: ahead of it
                 // again, the shell asks them once more.
                 if let Some(host) = &self.tray_host {
@@ -7053,9 +7083,7 @@ impl App {
             self.config_stamp = stamp;
             self.reload_config();
         }
-        if self.config.general.replace_taskbar && taskbar::needs_visibility_repair() {
-            taskbar::take_over();
-        }
+        self.repair_taskbar_visibility();
         if let Some(host) = &self.tray_host {
             host.keep_first();
         }

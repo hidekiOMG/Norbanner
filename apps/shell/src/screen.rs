@@ -327,6 +327,8 @@ pub struct Screen {
     pub top_shared: bool,
     /// The bar's width while it slides in and out (non-persistent bar).
     bar_width: Anim,
+    /// Single transition for the frame, capsule, panel shapes and bar layout.
+    dock_morph: Anim,
     pub bar_hovered: bool,
     /// 1 while a full-screen app is in front: the frame folds away.
     fullscreen: Anim,
@@ -380,7 +382,8 @@ pub struct Placements {
     pub mixer_open: Rect,
     pub bar_width: f32,
     pub floating_bar: bool,
-    pub desktop_dock: bool,
+    /// 0 is the normal frame bar, 1 is the desktop capsule.
+    pub dock_progress: f32,
     /// Geometry for drawers and notices, independent of the floating frame.
     pub layout_inner: Rect,
     pub border: f32,
@@ -392,7 +395,7 @@ impl Screen {
     /// dragged app is pinned. A bar that slides away still takes drops on
     /// its edge.
     pub fn over_bar(&self, x: f32, y: f32, side: norbanner_config::Side) -> bool {
-        if self.placements.floating_bar {
+        if self.placements.dock_progress >= 0.999 {
             if let Some(pill) = self.bar_state.floating_rect {
                 return bar::floating_bar_contains(pill, x, y);
             }
@@ -510,6 +513,7 @@ impl Screen {
             osd_dwell: None,
             top_shared: false,
             bar_width: Anim::new(-1.0),
+            dock_morph: Anim::new(-1.0),
             bar_hovered: false,
             fullscreen: Anim::new(0.0),
             is_fullscreen: false,
@@ -626,6 +630,9 @@ impl Screen {
             || self.folder.animating(now)
             || self.dash_state.animating(now)
             || self.bar_width.animating(now)
+            || self.dock_morph.animating(now)
+            || (self.dock_morph.target() >= 0.0
+                && (self.dock_morph.value(now) - self.placements.dock_progress).abs() > 0.0001)
             || self.fullscreen.animating(now)
             || self.bar_state.animating(now)
     }
@@ -718,6 +725,22 @@ impl Screen {
                 .set(bar_target, curve, config.appearance.anim(), now);
         }
         let bar_w = self.bar_width.value(now).max(border);
+        // Panels never affect the target. Only desktop visibility, full
+        // screen and the explicit option can change the shape of the bar.
+        let dock_target = if config.bar.floating_desktop
+            && self.desktop_bar_blocker.is_none() && !self.is_fullscreen {
+            1.0
+        } else {
+            0.0
+        };
+        if self.dock_morph.target() < 0.0 || config.appearance.anim() == 0.0
+            || self.is_fullscreen
+        {
+            self.dock_morph.snap(dock_target);
+        } else {
+            self.dock_morph.set(dock_target, Curve::Standard, config.appearance.anim() * 0.65, now);
+        }
+        let dock_progress = self.dock_morph.value(now).clamp(0.0, 1.0);
         let inner = match config.bar.side {
             Side::Left => Rect::new(
                 bar_w,
@@ -1127,12 +1150,43 @@ impl Screen {
                 mh,
             ),
             bar_width: bar_w,
-            floating_bar: false,
-            desktop_dock: false,
+            floating_bar: dock_progress > 0.0,
+            dock_progress,
             layout_inner: inner,
             border,
             size: (w, h),
         };
+        // A bar-facing panel ends at its own visible clip instead of
+        // extending through the dock to the outer screen edge. Its contents,
+        // animation, hover corridor and hit regions are unchanged.
+        for p in [
+            &mut self.placements.tray, &mut self.placements.update,
+            &mut self.placements.wifi, &mut self.placements.bluetooth,
+            &mut self.placements.battery, &mut self.placements.keyboard,
+            &mut self.placements.windows, &mut self.placements.folder,
+        ] {
+            detach_dock_panel(p, dock_progress);
+        }
+        if self.bar_state.power.is_some() {
+            detach_dock_panel(&mut self.placements.session, dock_progress);
+        }
+        if config.launcher.side == config.bar.side {
+            detach_dock_panel(&mut self.placements.launcher, dock_progress);
+        }
+        if config.dashboard.side == config.bar.side {
+            detach_dock_panel(&mut self.placements.dashboard, dock_progress);
+        }
+        if config.bar.side == Side::Top {
+            detach_dock_panel(&mut self.placements.lyrics, dock_progress);
+        }
+        // The indicator edge can coincide with a vertical bar.
+        if side_edge == bar_edge {
+            detach_dock_panel(&mut self.placements.osd, dock_progress);
+            detach_dock_panel(&mut self.placements.mixer, dock_progress);
+            if self.bar_state.power.is_none() {
+                detach_dock_panel(&mut self.placements.session, dock_progress);
+            }
+        }
         let blobs: Vec<Blob> = [
             self.placements.dashboard,
             self.placements.launcher,
@@ -1152,23 +1206,12 @@ impl Screen {
         .iter()
         .filter_map(|p| p.blob)
         .collect();
-        // A bar-attached drawer keeps its usual connected frame while it
-        // opens/closes. Other panels (including top lyrics) may stay floating.
-        let connected = [
-            self.placements.session, self.placements.tray, self.placements.update,
-            self.placements.wifi, self.placements.bluetooth, self.placements.battery,
-            self.placements.keyboard, self.placements.windows, self.placements.folder,
-        ].iter().any(|p| p.blob.is_some())
-            || (config.launcher.side == config.bar.side && self.placements.launcher.blob.is_some())
-            || (config.dashboard.side == config.bar.side && self.placements.dashboard.blob.is_some());
-        self.placements.desktop_dock = config.bar.floating_desktop
-            && self.desktop_bar_blocker.is_none() && fs <= 0.001;
-        self.placements.floating_bar = self.placements.desktop_dock && !connected;
-        // The normal work-area geometry remains in placements and exclusive.
-        // The outer neon now follows the screen's thin frame independently.
-        let scene_inner = if self.placements.floating_bar {
-            Rect::new(border, border, (w - 2.0 * border).max(0.0), (h - 2.0 * border).max(0.0))
-        } else { inner };
+        // Only the rendered surface morphs. Layout anchors and Windows'
+        // reserved work area remain exactly the same throughout.
+        let scene_inner = interpolate_dock_rect(
+            inner, Rect::new(border, border, (w - 2.0 * border).max(0.0), (h - 2.0 * border).max(0.0)),
+            dock_progress,
+        );
         self.scene = Scene {
             screen: Rect::new(0.0, 0.0, w, h),
             inner: scene_inner,
@@ -1304,7 +1347,7 @@ impl Screen {
             neon: norbanner_theme::Color::rgba(0.0, 0.0, 0.0, 0.0),
             neon_width: 0.0,
             neon_reach: 0.0,
-            filled: self.filled && !self.placements.floating_bar,
+            filled: self.filled && self.placements.dock_progress < 0.999,
             corners: self.corners,
             liquid: glass.as_ref().map(|(look, _)| Liquid {
                 behind: self.behind.clone(),
@@ -1398,7 +1441,7 @@ impl Screen {
                 };
                 let before = ui.p.opacity;
                 ui.p.opacity = before * reveal;
-                bar::draw(&mut ui, full_rect, bar_state, monitor, placements.desktop_dock, placements.floating_bar);
+                bar::draw(&mut ui, full_rect, bar_state, monitor, placements.dock_progress);
                 ui.p.opacity = before;
                 ui.p.unclip();
             }
@@ -1427,7 +1470,13 @@ impl Screen {
                 dashboard::draw(&mut dash, r, dash_state);
             });
             if let Some(blob) = placements.launcher.blob {
-                launcher::backdrop(&mut ui, blob, placements.launcher.content);
+                if placements.dock_progress > 0.0 && config.launcher.side == config.bar.side {
+                    ui.p.clip(placements.launcher.clip);
+                    launcher::backdrop(&mut ui, blob, placements.launcher.content);
+                    ui.p.unclip();
+                } else {
+                    launcher::backdrop(&mut ui, blob, placements.launcher.content);
+                }
             }
             drawer(&mut ui, &placements.launcher, |ui, r| {
                 launcher::draw(ui, r, launcher_state)
@@ -1746,6 +1795,25 @@ fn melt_into_frame(mut placement: Placement, inner: Rect) -> Placement {
     placement
 }
 
+/// Shared, monotonic geometry interpolation. Exact endpoints preserve the
+/// original non-floating scene byte-for-byte, without a work-area change.
+fn interpolate_dock_rect(from: Rect, to: Rect, progress: f32) -> Rect {
+    let t = progress.clamp(0.0, 1.0);
+    if t == 0.0 { return from; }
+    if t == 1.0 { return to; }
+    let lerp = |a: f32, b: f32| a + (b - a) * t;
+    Rect::new(lerp(from.x, to.x), lerp(from.y, to.y), lerp(from.w, to.w), lerp(from.h, to.h))
+}
+
+fn detach_dock_panel(placement: &mut Placement, progress: f32) {
+    if progress <= 0.0 { return; }
+    if let Some(blob) = &mut placement.blob {
+        // The clip is the actually visible slice of the animated drawer.
+        // A detached bubble cannot paint over the dock strip below it.
+        blob.rect = interpolate_dock_rect(blob.rect, placement.clip, progress);
+    }
+}
+
 fn drawer(ui: &mut Ui, placement: &Placement, f: impl FnOnce(&mut Ui, Rect)) {
     if placement.blob.is_none() || placement.clip.w < 1.0 || placement.clip.h < 1.0 {
         return;
@@ -1817,5 +1885,40 @@ mod tests {
         assert_eq!(hug_range(0.0, 100.0, 98.0, 20.0, 10.0), 90.0);
         // A bubble bigger than the axis is centred.
         assert_eq!(hug_range(0.0, 100.0, 50.0, 200.0, 10.0), 50.0);
+    }
+}
+
+#[cfg(test)]
+mod floating_bar_stability_tests {
+    use super::*;
+
+    #[test]
+    fn floating_bar_panels_stay_out_of_the_dock_strip_on_every_edge() {
+        let inner = Rect::new(60.0, 60.0, 1200.0, 640.0);
+        for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+            let along = if matches!(edge, Edge::Left | Edge::Right) { 380.0 } else { 660.0 };
+            for open in [0.15, 0.5, 1.0] {
+                let original = place(inner, edge, along, 300.0, 240.0, open, 20.0, 20.0);
+                let mut panel = original;
+                detach_dock_panel(&mut panel, 0.0);
+                assert_eq!(panel.blob, original.blob);
+                detach_dock_panel(&mut panel, 1.0);
+                assert_eq!(panel.blob.unwrap().rect, original.clip);
+                assert_eq!(panel.content, original.content);
+                assert_eq!(panel.clip, original.clip);
+                let blob = panel.blob.unwrap().rect;
+                assert!(blob.x >= inner.x - 0.01 && blob.right() <= inner.right() + 0.01);
+                assert!(blob.y >= inner.y - 0.01 && blob.bottom() <= inner.bottom() + 0.01);
+            }
+        }
+    }
+
+    #[test]
+    fn floating_bar_frame_morph_has_exact_endpoints_and_middle() {
+        let normal = Rect::new(0.0, 0.0, 1366.0, 708.0);
+        let desktop = Rect::new(0.0, 0.0, 1366.0, 768.0);
+        assert_eq!(interpolate_dock_rect(normal, desktop, 0.0), normal);
+        assert_eq!(interpolate_dock_rect(normal, desktop, 1.0), desktop);
+        assert_eq!(interpolate_dock_rect(normal, desktop, 0.5).h, 738.0);
     }
 }

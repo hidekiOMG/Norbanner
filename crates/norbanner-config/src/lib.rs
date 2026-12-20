@@ -1555,6 +1555,26 @@ mod tests {
     }
 
     #[test]
+    fn floating_bar_toggle_does_not_change_taskbar_or_reservation() -> Result<(), ConfigError> {
+        let dir = env::temp_dir().join(format!("norbanner-floating-independence-{}", std::process::id()));
+        let path = dir.join("shell.json");
+        for replace_taskbar in [true, false] {
+            let mut initial = Config::default();
+            initial.general.replace_taskbar = replace_taskbar;
+            initial.general.reserve_space = true;
+            save(&path, &initial)?;
+            for floating in [true, false] {
+                let loaded = patch(&path, serde_json::json!({"bar": {"floatingDesktop": floating}}))?;
+                assert_eq!(loaded.bar.floating_desktop, floating);
+                assert_eq!(loaded.general.replace_taskbar, replace_taskbar);
+                assert!(loaded.general.reserve_space);
+            }
+        }
+        let _ = fs::remove_dir_all(dir);
+        Ok(())
+    }
+
+    #[test]
     fn patch_changes_the_bar_side_without_losing_the_rest() -> Result<(), ConfigError> {
         let dir =
             env::temp_dir().join(format!("norbanner-config-side-test-{}", std::process::id()));
