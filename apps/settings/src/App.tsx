@@ -442,6 +442,7 @@ export function App() {
     { section: "panels", label: t.dashboard, hint: t.dashboardHint, target: "dashboard", keywords: "dashboard panel reloj calendario" },
     { section: "panels", label: t.dashboardSize, target: "dashboard", keywords: "dashboard size tamano panel" },
     { section: "panels", label: t.showOnHover, target: "dashboard", keywords: "show on hover mostrar al pasar" },
+    { section: "panels", label: t.dashboardHoverDelay, target: "dashboard-hover-delay", keywords: "hover delay dwell retraso espera puntero" },
     { section: "panels", label: t.lyricsAnimation, target: "music", keywords: "lyrics animation animacion letras" },
     { section: "panels", label: t.mediaStyle, target: "music", keywords: "media style estilo multimedia" },
     { section: "panels", label: t.lyricsIsland, hint: t.lyricsIslandHint, target: "music", keywords: "lyrics letras island isla" },
@@ -974,6 +975,11 @@ export function App() {
           <Toggle label={t.showOnHover} checked={config.dashboard.showOnHover}
             onChange={(showOnHover) => change({ dashboard: { showOnHover } })} />
         </SubRow>
+        <SubRow id="dashboard-hover-delay" open={config.dashboard.enabled && config.dashboard.showOnHover} label={t.dashboardHoverDelay}>
+          <Slider label={t.dashboardHoverDelay} unit="ms" min={0} max={2000} step={50}
+            value={config.dashboard.hoverDelayMs ?? 400}
+            onChange={(hoverDelayMs) => change({ dashboard: { hoverDelayMs } })} />
+        </SubRow>
         <SubRow open={config.dashboard.enabled} label={t.dashboardSize}>
           <Slider label={t.dashboardSize} unit="%" min={70} max={150}
             value={Math.round((config.dashboard.scale ?? 1) * 100)}
@@ -1132,8 +1138,8 @@ export function App() {
             options={[{ value: "system", label: t.languageSystem }, ...LANGUAGE_OPTIONS]}
             onChange={(language) => change({ general: { language } })} />
         </Row>
-        <Row label={t.autostart}>
-          <Toggle label={t.autostart} checked={autostart}
+        <Row label={t.autostart} hint={t.experimentalManaged}>
+          <Toggle label={t.autostart} checked={autostart} disabled
             onChange={(enabled) => {
               setAutostartState(enabled);
               setAutostart(enabled).catch((e) => { setAutostartState(!enabled); setError(String(e)); });
@@ -1141,16 +1147,16 @@ export function App() {
         </Row>
       </Card>
       <Card id="updates" title={t.updates}>
-        <Row label={t.checkUpdates}>
-          <Toggle label={t.checkUpdates} checked={config.general.checkUpdates}
+        <Row label={t.checkUpdates} hint={t.experimentalManaged}>
+          <Toggle label={t.checkUpdates} checked={config.general.checkUpdates} disabled
             onChange={(checkUpdates) => change({ general: { checkUpdates } })} />
         </Row>
         <SubRow open={config.general.checkUpdates} label={t.autoUpdate}>
-          <Toggle label={t.autoUpdate} checked={config.general.autoUpdate}
+          <Toggle label={t.autoUpdate} checked={config.general.autoUpdate} disabled
             onChange={(autoUpdate) => change({ general: { autoUpdate } })} />
         </SubRow>
         <Row label={t.checkNow} hint={checking === "checking" ? t.checking : checking === "current" ? t.upToDate : checking === "failed" ? t.checkFailed : undefined}>
-          <button type="button" className="tonal-button" disabled={checking === "checking"} onClick={checkForUpdate}>{t.checkNow}</button>
+          <button type="button" className="tonal-button" disabled onClick={checkForUpdate}>{t.checkNow}</button>
         </Row>
       </Card>
       <div id="reset" className="danger-zone">
