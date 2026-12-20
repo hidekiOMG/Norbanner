@@ -1,0 +1,80 @@
+name: Norbanner 0.2.10 - Music widget toggle test
+
+on:
+  push:
+    branches: [music-widget-toggle-0.2.10]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+      - name: Test music widget open and minimize behavior
+        run: cargo test --locked --release -p norbanner music_widget_toggle
+      - name: Test that app previews do not overlap the launcher
+        run: cargo test --locked --release -p norbanner launcher_blocks_app_preview
+      - name: Test power glyph contrast in dark and light glass and solid themes
+        run: cargo test --locked --release -p norbanner power_button_contrast
+      - name: Test zero and one pixel frame configuration
+        run: cargo test --locked --release -p norbanner-config borderless_mode
+      - name: Test borderless hit testing and Windows reservations
+        run: cargo test --locked --release -p norbanner borderless_mode
+      - name: Test screenshot visibility setting
+        run: cargo test --locked --release -p norbanner-config capture_visibility
+      - name: Test screenshot overlay recognition
+        run: cargo test --locked --release -p norbanner-shell capture_visibility
+      - name: Test dashboard configuration defaults and bounds
+        run: cargo test --locked --release -p norbanner-config dashboard_hover_delay
+      - name: Test dashboard hover timing
+        run: cargo test --locked --release -p norbanner dashboard_hover_delay
+      - name: Preserve the media recovery regression test
+        run: cargo test --locked --release -p norbanner recovery_polls_only_when_track_is_missing
+      - name: Preserve launcher dismissal and drag-drop regressions
+        run: |
+          cargo test --locked --release -p norbanner launcher_outside_click
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner dragdrop::tests
+      - name: Build portable experimental shell (no installer)
+        run: cargo build --locked --release -p norbanner
+      - name: Retrieve the previously verified and unchanged settings executable
+        uses: actions/download-artifact@v4
+        with:
+          name: Norbanner-0.2.10-Bar-Visual-Polish-Test
+          path: previous
+          run-id: 50680124800
+          github-token: ${{ github.token }}
+      - name: Verify previous settings executable checksum
+        shell: pwsh
+        run: |
+          $line = Get-Content previous/SHA256.txt | Where-Object { $_ -match '  norbanner-settings\.exe$' }
+          if (!$line -or (Get-FileHash previous/norbanner-settings.exe -Algorithm SHA256).Hash -ne ($line -split '\s+')[0]) {
+            throw 'Previous settings checksum does not match'
+          }
+      - name: Record executable checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force portable | Out-Null
+          Copy-Item target/release/norbanner.exe, previous/norbanner-settings.exe portable/
+          Get-ChildItem portable/*.exe | ForEach-Object {
+            (Get-FileHash $_.FullName -Algorithm SHA256).Hash + '  ' + $_.Name
+          } | Set-Content -Encoding ascii portable/SHA256.txt
+          Compress-Archive -Path portable/* -DestinationPath portable-scan.zip
+      - name: Microsoft Defender scan (no execution)
+        shell: pwsh
+        run: |
+          ./scripts/Assert-ReleaseAntivirus.ps1 -Path @('portable/norbanner.exe','portable/norbanner-settings.exe','portable-scan.zip') -ReportDirectory antivirus-report
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Norbanner-0.2.10-Music-Widget-Toggle-Test
+          path: portable/
+          if-no-files-found: error
+          retention-days: 14
