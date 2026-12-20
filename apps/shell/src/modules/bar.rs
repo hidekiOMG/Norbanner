@@ -491,7 +491,7 @@ fn music(ui: &mut Ui, rect: Rect, along: Along) {
     }
     ui.click(
         Rect::new(rect.x, rect.y, previous.x - rect.x, rect.h),
-        Action::OpenPlayer,
+        Action::TogglePlayer,
     );
     // Skipping back and forward, dimmed when the player can't.
     for (r, glyph, can, control) in [
