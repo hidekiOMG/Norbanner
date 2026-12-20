@@ -1018,7 +1018,12 @@ impl App {
                     .find(|(_, r)| r.contains(x, y))
                     .map(|(key, _)| key.clone())
             });
-            if before != after || fence_before != fence_after {
+            let head_at = |point: Option<(f32, f32)>| point.is_some_and(|(x, y)| {
+                desk.fences.iter().any(|(_, r)| {
+                    widgets::category_header(*r, self.config.desktop.icon_size_px()).contains(x, y)
+                })
+            });
+            if before != after || fence_before != fence_after || head_at(desk.pointer) != head_at(logical) {
                 desk.dirty = true;
             }
             desk.pointer = logical;
@@ -1074,7 +1079,12 @@ impl App {
             .iter()
             .find(|(_, r)| r.contains(lx, ly))
             .map(|(key, _)| key.clone());
-        if fence_before != fence_after {
+        let head_at = |point: Option<(f32, f32)>| point.is_some_and(|(x, y)| {
+            self.desks[i].fences.iter().any(|(_, r)| {
+                widgets::category_header(*r, self.config.desktop.icon_size_px()).contains(x, y)
+            })
+        });
+        if fence_before != fence_after || head_at(self.desks[i].pointer) != head_at(Some((lx, ly))) {
             self.desks[i].dirty = true;
         }
         self.desks[i].pointer = Some((lx, ly));
@@ -1345,7 +1355,7 @@ impl App {
             self.mark_desks_dirty();
             return;
         }
-        if self.drop_fence() {
+        if !right && self.drop_fence(i, (lx, ly)) {
             return;
         }
         if let Some(drag) = self.desk_icon_drag.take() {
