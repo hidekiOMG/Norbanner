@@ -378,6 +378,7 @@ impl DesktopLayer {
             stop: self.hwnd,
             work,
             touch: false,
+            dock: false,
             covered: false,
             pid: unsafe { GetCurrentProcessId() },
             by: String::new(),
@@ -453,6 +454,7 @@ pub fn app_in(rect: RECT) -> bool {
         stop: HWND::default(),
         work: rect,
         touch: true,
+        dock: false,
         covered: false,
         // SAFETY: Plain query.
         pid: unsafe { GetCurrentProcessId() },
@@ -465,12 +467,52 @@ pub fn app_in(rect: RECT) -> bool {
     search.covered
 }
 
+/// The first actual application window above this desktop's layer, if any.
+/// Like the desktop coverage check, this uses window visibility and z-order
+/// rather than foreground focus (which may belong to Explorer, a wallpaper
+/// program or a no-activate widget). Only the dock uses this stricter filter.
+pub(crate) fn floating_bar_blocker(work: RECT, desktop: Option<HWND>) -> Option<String> {
+    let mut search = Cover {
+        stop: desktop.or_else(desktop_host).unwrap_or_default(),
+        work,
+        touch: true,
+        dock: true,
+        covered: false,
+        // SAFETY: Plain query.
+        pid: unsafe { GetCurrentProcessId() },
+        by: String::new(),
+    };
+    // SAFETY: Synchronous, read-only enumeration.
+    unsafe {
+        let _ = EnumWindows(Some(cover_proc), LPARAM(&raw mut search as isize));
+    }
+    search.covered.then_some(search.by)
+}
+
+/// Shell surfaces aren't application windows: they can remain logically
+/// visible even after Windows has shown the desktop.
+fn floating_bar_ignored_class(class: &str) -> bool {
+    matches!(class,
+        "Progman" | "WorkerW" | "SHELLDLL_DefView" | "SysListView32"
+        | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow"
+        | "TaskListThumbnailWnd" | "MultitaskingViewFrame")
+}
+
+fn floating_bar_intersects(r: RECT, work: RECT) -> bool {
+    // Ignore tiny helper windows and invisible resize fringes.
+    let width = r.right.min(work.right) - r.left.max(work.left);
+    let height = r.bottom.min(work.bottom) - r.top.max(work.top);
+    width >= 12 && height >= 12
+}
+
 struct Cover {
     /// Our desktop window: windows behind it do not cover it.
     stop: HWND,
     work: RECT,
     /// Being over part of `work` is enough, instead of over all of it.
     touch: bool,
+    /// The floating bar ignores taskbar hosts and tiny helper rectangles.
+    dock: bool,
     covered: bool,
     pid: u32,
     /// The window's class that covers it, for the log.
@@ -539,7 +581,9 @@ unsafe extern "system" fn cover_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         }
         let w = search.work;
         // A few pixels of slack: maximized windows overhang their border.
-        let over = if search.touch {
+        let over = if search.dock {
+            floating_bar_intersects(r, w)
+        } else if search.touch {
             r.left + 8 < w.right && r.right - 8 > w.left && r.top < w.bottom && r.bottom - 8 > w.top
         } else {
             r.left <= w.left + 8
@@ -551,7 +595,10 @@ unsafe extern "system" fn cover_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
             // The desktop itself, or a wallpaper program's window (Wallpaper
             // Engine, Lively): those are the wallpaper, not an app on top.
             let class = class_of(hwnd);
-            if matches!(class.as_str(), "Progman" | "WorkerW") || is_wallpaper_program(pid) {
+            if matches!(class.as_str(), "Progman" | "WorkerW")
+                || (search.dock && floating_bar_ignored_class(&class))
+                || is_wallpaper_program(pid)
+            {
                 return BOOL(1);
             }
             // An overlay over the whole screen hides nothing.
@@ -697,5 +744,33 @@ mod cover_tests {
         assert!(!overlay_style(0x100));
         // A topmost app window (a player kept on top) still covers it.
         assert!(!overlay_style(WS_EX_TOPMOST.0));
+    }
+}
+
+#[cfg(test)]
+mod floating_bar_detection_tests {
+    use super::*;
+
+    #[test]
+    fn floating_bar_detection_ignores_desktop_hosts_but_not_normal_apps() {
+        for class in ["Progman", "WorkerW", "SHELLDLL_DefView", "Shell_TrayWnd", "Windows.UI.Core.CoreWindow"] {
+            assert!(floating_bar_ignored_class(class));
+        }
+        for class in ["Chrome_WidgetWin_1", "ApplicationFrameWindow", "ConsoleWindowClass", "CabinetWClass"] {
+            assert!(!floating_bar_ignored_class(class));
+        }
+    }
+
+    #[test]
+    fn floating_bar_detection_counts_partial_windows_and_excludes_helpers() {
+        let work = RECT { left: 0, top: 0, right: 1366, bottom: 708 };
+        let partial = RECT { left: 40, top: 20, right: 500, bottom: 400 };
+        let helper = RECT { left: 40, top: 20, right: 41, bottom: 400 };
+        let other_monitor = RECT { left: 1366, top: 30, right: 1800, bottom: 400 };
+        let taskbar = RECT { left: 0, top: 708, right: 1366, bottom: 768 };
+        assert!(floating_bar_intersects(partial, work));
+        assert!(!floating_bar_intersects(helper, work));
+        assert!(!floating_bar_intersects(other_monitor, work));
+        assert!(!floating_bar_intersects(taskbar, work));
     }
 }

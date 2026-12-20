@@ -308,6 +308,9 @@ pub struct Screen {
     pub session_dismissed: bool,
     /// A maximized window is on this screen.
     pub filled: bool,
+    /// The visible window preventing desktop mode, only when the dock is enabled.
+    /// None means the desktop layer is unobstructed.
+    pub desktop_bar_blocker: Option<String>,
     /// The screen's colour beside each corner of the windows' hole.
     pub corners: [[f32; 4]; 4],
     /// The intro or the Game Over covers the screen last frame.
@@ -377,6 +380,7 @@ pub struct Placements {
     pub mixer_open: Rect,
     pub bar_width: f32,
     pub floating_bar: bool,
+    pub desktop_dock: bool,
     /// Geometry for drawers and notices, independent of the floating frame.
     pub layout_inner: Rect,
     pub border: f32,
@@ -495,6 +499,7 @@ impl Screen {
             session_pinned: false,
             session_dismissed: false,
             filled: false,
+            desktop_bar_blocker: Some("not checked".into()),
             corners: [[0.0; 4]; 4],
             covered: false,
             bar_state: BarState::default(),
@@ -1123,6 +1128,7 @@ impl Screen {
             ),
             bar_width: bar_w,
             floating_bar: false,
+            desktop_dock: false,
             layout_inner: inner,
             border,
             size: (w, h),
@@ -1155,8 +1161,9 @@ impl Screen {
         ].iter().any(|p| p.blob.is_some())
             || (config.launcher.side == config.bar.side && self.placements.launcher.blob.is_some())
             || (config.dashboard.side == config.bar.side && self.placements.dashboard.blob.is_some());
-        self.placements.floating_bar = config.bar.floating_desktop
-            && ctx.state.desktop_foreground && !self.filled && fs <= 0.001 && !connected;
+        self.placements.desktop_dock = config.bar.floating_desktop
+            && self.desktop_bar_blocker.is_none() && fs <= 0.001;
+        self.placements.floating_bar = self.placements.desktop_dock && !connected;
         // The normal work-area geometry remains in placements and exclusive.
         // The outer neon now follows the screen's thin frame independently.
         let scene_inner = if self.placements.floating_bar {
@@ -1297,7 +1304,7 @@ impl Screen {
             neon: norbanner_theme::Color::rgba(0.0, 0.0, 0.0, 0.0),
             neon_width: 0.0,
             neon_reach: 0.0,
-            filled: self.filled,
+            filled: self.filled && !self.placements.floating_bar,
             corners: self.corners,
             liquid: glass.as_ref().map(|(look, _)| Liquid {
                 behind: self.behind.clone(),
@@ -1391,7 +1398,7 @@ impl Screen {
                 };
                 let before = ui.p.opacity;
                 ui.p.opacity = before * reveal;
-                bar::draw(&mut ui, full_rect, bar_state, monitor, placements.floating_bar);
+                bar::draw(&mut ui, full_rect, bar_state, monitor, placements.desktop_dock, placements.floating_bar);
                 ui.p.opacity = before;
                 ui.p.unclip();
             }

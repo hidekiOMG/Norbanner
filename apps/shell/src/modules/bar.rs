@@ -201,7 +201,7 @@ pub fn floating_bar_contains(rect: Rect, x: f32, y: f32) -> bool {
     norbanner_core::sdf::rounded_box(x, y, &rect, rect.w.min(rect.h) / 2.0) <= 0.0
 }
 
-pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize, floating: bool) {
+pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize, desktop_dock: bool, floating: bool) {
     let t = *ui.t;
     let inner = t.bar_inner;
     let along = Along::of(bar);
@@ -234,7 +234,6 @@ pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize, floati
     };
     let spacing = t.spacing.medium;
     // Keep button positions stable while a dock-attached panel opens or closes.
-    let desktop_dock = ui.config.bar.floating_desktop && ui.state.desktop_foreground;
     let centered = ui.config.bar.centered || desktop_dock;
     let v_padding = if desktop_dock {
         t.padding.large.max(cross_len / 2.0 + 5.0).min(along.span(bar).1 / 4.0)

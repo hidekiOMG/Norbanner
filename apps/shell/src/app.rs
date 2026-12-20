@@ -457,22 +457,6 @@ fn mouse_button_held() -> bool {
         .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0)
 }
 
-/// Only the real Windows desktop may trigger the floating bar.
-fn desktop_foreground_window(hwnd: isize) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, GA_ROOT};
-    if hwnd == 0 {
-        return false;
-    }
-    // SAFETY: Read-only queries into a bounded local buffer.
-    unsafe {
-        let root = GetAncestor(HWND(hwnd as *mut _), GA_ROOT);
-        let mut name = [0u16; 64];
-        let len = GetClassNameW(root, &mut name).max(0) as usize;
-        matches!(String::from_utf16_lossy(&name[..len]).as_str(),
-            "Progman" | "WorkerW" | "SHELLDLL_DefView")
-    }
-}
-
 /// Whether the window at `point` (screen pixels) is an app's: not the
 /// shell's, the desktop or the hidden taskbar.
 fn belongs_to_an_app(point: POINT) -> bool {
@@ -2374,21 +2358,48 @@ impl App {
             });
     }
 
+    /// Recompute the desktop/dock decision on window events and on the
+    /// existing once-a-second maintenance tick, never during drawing.
+    fn refresh_desktop_dock(&mut self) {
+        if !self.config.bar.floating_desktop {
+            return;
+        }
+        // Snipping must not change the bar that will be captured.
+        if self.config.border.keep_during_capture && tracker::foreground_is_capture_overlay() {
+            return;
+        }
+        for screen in &mut self.screens {
+            // Only the work area counts, not the hidden Windows taskbar.
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: Read-only monitor query with local output.
+            let work = if unsafe { GetMonitorInfoW(HMONITOR(screen.monitor as *mut _), &mut info).as_bool() } {
+                info.rcWork
+            } else {
+                screen.rect
+            };
+            let desktop = self.desks.iter().find(|d| d.monitor == screen.monitor).map(|d| d.hwnd);
+            let blocker = crate::desktop::floating_bar_blocker(work, desktop);
+            if blocker != screen.desktop_bar_blocker {
+                norbanner_shell::log::line(&match &blocker {
+                    Some(class) => format!("floating bar: monitor {} has a visible application ({class})", screen.monitor),
+                    None => format!("floating bar: monitor {} shows the desktop", screen.monitor),
+                });
+                screen.desktop_bar_blocker = blocker;
+                screen.dirty = true;
+            }
+        }
+    }
+
     fn refresh_active(&mut self) {
+        self.refresh_desktop_dock();
         let foreground = tracker::foreground_window();
         let own = self.screens.iter().any(|s| s.id() == foreground)
             || foreground == self.control.0 as isize;
         if own {
             return;
-        }
-        // Recognize the actual desktop, not every untracked tool window.
-        let desktop = self.desks.iter().any(|desk| desk.hwnd.0 as isize == foreground)
-            || desktop_foreground_window(foreground);
-        // Keep the dock shape unchanged during Windows' screen capture.
-        if desktop || !self.config.bar.floating_desktop || !self.config.border.keep_during_capture
-            || !self.state.desktop_foreground || !tracker::foreground_is_capture_overlay()
-        {
-            self.state.desktop_foreground = desktop;
         }
         // Straight from the window: one just opened may not be listed yet.
         // SAFETY: Read-only queries on the window in front.
@@ -2608,6 +2619,7 @@ impl App {
         }
         self.launcher.refresh(&self.state.apps, &self.config);
         self.reserve_space();
+        self.refresh_desktop_dock();
         self.mark_all_dirty();
     }
 
@@ -6208,6 +6220,7 @@ impl App {
                 self.refresh_desktops();
                 self.see_maximized();
                 self.keep_desks_low();
+                self.refresh_desktop_dock();
                 for desk in &mut self.desks {
                     desk.check_covered();
                 }
@@ -7062,6 +7075,7 @@ impl App {
         // Full-screen state also changes without a foreground change
         // (a video going full screen).
         self.refresh_fullscreen_state(Instant::now());
+        self.refresh_desktop_dock();
     }
 
     fn poll_pointer(&mut self) {

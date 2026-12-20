@@ -277,8 +277,6 @@ pub struct SystemState {
     /// The only monitor whose bar shows them; `None` for every bar.
     pub numbers_on: Option<isize>,
     pub active: Option<ActiveWindow>,
-    /// Explorer's desktop, rather than an application, is in the foreground.
-    pub desktop_foreground: bool,
     pub media: Option<Track>,
     /// Apps running in the background with a tray icon, for the bubble.
     pub tray: Vec<TrayEntry>,
