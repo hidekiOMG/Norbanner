@@ -1045,8 +1045,9 @@ fn can_run_as_admin(id: &str) -> bool {
     id.contains(":\\")
 }
 
-/// Time left to open a closed dashboard. Leaving its strip (or dragging)
-/// cancels the wait; zero means it can open now.
+/// Time left to open a closed dashboard. Leaving its activation strip
+/// cancels the wait; zero means it can open now. Dragging files must be
+/// eligible for the same delay as ordinary pointer hover.
 fn dashboard_hover_wait(
     since: &mut Option<Instant>,
     eligible: bool,
@@ -7071,10 +7072,12 @@ impl App {
                     screen.dashboard_dwell = None;
                     inside
                 } else {
-                    let eligible = inside && !mouse_button_held() && !carrying;
+                    // Files reach the shelf by dragging to this same activation
+                    // strip. A pressed mouse button must not cancel its dwell.
+                    // The normal delay still prevents accidental brief passes.
                     let delay = Duration::from_millis(u64::from(config.dashboard.hover_delay_ms));
                     let remaining =
-                        dashboard_hover_wait(&mut screen.dashboard_dwell, eligible, delay, now);
+                        dashboard_hover_wait(&mut screen.dashboard_dwell, inside, delay, now);
                     if let Some(wait) = remaining.filter(|wait| !wait.is_zero()) {
                         dashboard_wait = Some(dashboard_wait.map_or(wait, |old| old.min(wait)));
                     }
