@@ -358,6 +358,8 @@ section!(
         /// Ordered dashboard tabs. `terminal` is available but hidden by default.
         sections: Vec<String> = vec!["dashboard".into(), "media".into(), "performance".into(), "weather".into(), "workspaces".into()],
         show_on_hover: bool = true,
+        /// Milliseconds the pointer must rest on the panel's edge; zero opens immediately.
+        hover_delay_ms: u32 = 400,
         drag_threshold: f32 = 50.0,
         /// The edge it opens from: top (the default), bottom, left or right.
         side: Side = Side::Top,
@@ -1035,6 +1037,7 @@ impl Config {
                 }
             }
         }
+        self.dashboard.hover_delay_ms = self.dashboard.hover_delay_ms.min(2000);
         self.dashboard.scale = self.dashboard.scale.clamp(0.7, 1.5);
         if !matches!(
             self.dashboard.lyrics_animation.as_str(),
@@ -1296,6 +1299,17 @@ mod tests {
                 assert!(w >= min_w && h >= min_h, "{kind}/{style}");
             }
         }
+    }
+
+    #[test]
+    fn dashboard_hover_delay_defaults_and_clamps() -> Result<(), serde_json::Error> {
+        let old: Config = serde_json::from_str(r#"{"dashboard":{"showOnHover":true}}"#)?;
+        assert_eq!(old.dashboard.hover_delay_ms, 400);
+        let immediate: Config = serde_json::from_str(r#"{"dashboard":{"hoverDelayMs":0}}"#)?;
+        assert_eq!(immediate.sanitized().dashboard.hover_delay_ms, 0);
+        let long: Config = serde_json::from_str(r#"{"dashboard":{"hoverDelayMs":9999}}"#)?;
+        assert_eq!(long.sanitized().dashboard.hover_delay_ms, 2000);
+        Ok(())
     }
 
     #[test]
