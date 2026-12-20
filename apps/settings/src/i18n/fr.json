@@ -99,6 +99,8 @@
   "scrollBrightness": "Moitié basse : luminosité",
   "enabled": "Activé",
   "showOnHover": "Ouvrir au survol",
+  "dashboardHoverDelay": "Délai de survol",
+  "experimentalManaged": "Géré en dehors de cette version de test portable.",
   "dashboard": "Tableau de bord",
   "dashboardSections": "Sections du tableau de bord",
   "dashboardMedia": "Média",
