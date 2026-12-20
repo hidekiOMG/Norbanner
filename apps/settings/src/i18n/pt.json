@@ -154,6 +154,8 @@
   "borderRounding": "Arredondamento",
   "borderSmoothing": "Fusão",
   "borderSmoothingHint": "Quão suave os painéis se fundem à moldura.",
+  "keepDuringCapture": "Manter moldura e barra nas capturas",
+  "keepDuringCaptureHint": "Não recolhe a moldura e a barra ao abrir a Ferramenta de Captura do Windows. Os outros aplicativos em tela cheia não mudam.",
   "scale": "Escala",
   "scaleRounding": "Arredondamento",
   "scaleSpacing": "Espaçamento",
