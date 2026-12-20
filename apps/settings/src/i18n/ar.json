@@ -99,6 +99,8 @@
   "scrollBrightness": "النصف السفلي: السطوع",
   "enabled": "مفعّل",
   "showOnHover": "الفتح عند التمرير",
+  "dashboardHoverDelay": "مهلة الفتح عند التمرير",
+  "experimentalManaged": "تتم إدارته خارج هذه النسخة المحمولة التجريبية.",
   "dashboard": "لوحة المعلومات",
   "dashboardSections": "أقسام لوحة المعلومات",
   "dashboardMedia": "الوسائط",
