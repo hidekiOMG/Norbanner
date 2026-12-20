@@ -66,7 +66,7 @@ export interface Config {
     checkUpdates: boolean;
     autoUpdate: boolean;
   };
-  border: { thickness: number; rounding: number; smoothing: number };
+  border: { thickness: number; rounding: number; smoothing: number; keepDuringCapture?: boolean };
   bar: {
     /** The screen edge the bar sits on. */
     side: "left" | "right" | "top" | "bottom";
