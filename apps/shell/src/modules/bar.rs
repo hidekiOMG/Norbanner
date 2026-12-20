@@ -14,7 +14,7 @@ use norbanner_core::{
     geom::Rect,
 };
 use norbanner_shell::status::Network;
-use norbanner_theme::Color;
+use norbanner_theme::{Color, Palette};
 
 use crate::{
     actions::Action,
@@ -1538,6 +1538,16 @@ pub fn avatar(
     );
 }
 
+// The glass container roles are translucent; over the opaque accent ring
+// they would obscure an accent-coloured glyph. Use opaque matching roles.
+fn power_button_colors(pal: Palette, hovered: bool) -> (Color, Color) {
+    if hovered {
+        (pal.error_container.with_alpha(1.0), pal.on_error_container.with_alpha(1.0))
+    } else {
+        (pal.surface.with_alpha(1.0), pal.on_surface.with_alpha(1.0))
+    }
+}
+
 /// The power button: the user's picture in a ring, or, without
 /// one, a dark well with the power symbol drawn in. The pointer over it
 /// opens the control centre beside it; a click keeps it open.
@@ -1555,12 +1565,10 @@ pub fn power_button(ui: &mut Ui, rect: Rect) {
     }
     // A gradient ring around a dark well; under the pointer the well turns
     // to the error colour, warning that this ends the session.
-    let (inner, ink, ink2) = if hovered {
+    let (inner, ink) = power_button_colors(pal, hovered);
+    if hovered {
         ui.p.glow(shape, side / 2.0, pal.error, 10.0);
-        (pal.error_container, pal.error, pal.error)
-    } else {
-        (pal.surface_container_high, a, b)
-    };
+    }
     ui.p.rect_gradient(shape, side / 2.0, a, b);
     ui.p.circle(cx, cy, side / 2.0 - 2.5, inner);
     // The power symbol, drawn: an open ring and a stem through its gap.
@@ -1579,13 +1587,42 @@ pub fn power_button(ui: &mut Ui, rect: Rect) {
     ui.p.rect(
         Rect::new(cx - stroke / 2.0, cy - r * 1.3, stroke, r * 1.1),
         stroke / 2.0,
-        ink2,
+        ink,
     );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_button_contrast_in_glass_and_solid_themes() {
+        use norbanner_theme::{Theme, Variant};
+        let linear = |v: f32| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let luminance = |c: Color| {
+            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+        };
+        for source in [0xff6699, 0x55cc44, 0x4477ee] {
+            for dark in [true, false] {
+                let palette = Theme::from_source(source, dark, Variant::TonalSpot).palette;
+                for pal in [palette, palette.liquid(dark)] {
+                    for hovered in [true, false] {
+                        let (background, ink) = power_button_colors(pal, hovered);
+                        assert_eq!(background.a, 1.0);
+                        assert_eq!(ink.a, 1.0);
+                        let (a, b) = (luminance(background), luminance(ink));
+                        assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn many_windows_fit_the_badge() {
