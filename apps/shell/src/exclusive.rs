@@ -4,8 +4,8 @@
 //! inside the frame.
 //!
 //! Two things hold it together:
-//! - four invisible windows per monitor registered as AppBars, one on each
-//!   edge, as deep as the bar or the frame. Explorer recomputes the work
+//! - invisible windows per monitor registered as AppBars, one for each
+//!   nonzero edge, as deep as the bar or the frame. Explorer recomputes the work
 //!   area by itself now and then (the hour changing, settings, waking), and
 //!   with the AppBars registered it lands on the reserved area instead of
 //!   the whole screen, so maximized windows never go under the bar;
@@ -106,7 +106,7 @@ impl Exclusive {
     /// gives the monitor its own work area back with `None`. `force` sets it
     /// again even when unchanged (after Windows reset it).
     pub fn set(&mut self, monitor: RECT, reserve: Option<Reserve>, force: bool) {
-        let Some(reserve) = reserve else {
+        let Some(reserve) = reserve.filter(|r| *r != Reserve::default()) else {
             self.bars.clear();
             if let Some((monitor, _)) = self.current.take() {
                 workarea::release(monitor);
@@ -138,43 +138,38 @@ impl Exclusive {
         self.current = Some((monitor, reserve));
     }
 
-    /// Registers (or moves) the four edge AppBars, so Explorer's own
+    /// Registers (or moves) the nonzero edge AppBars, so Explorer's own
     /// recomputing of the work area keeps the reservation. Returns whether
     /// every edge was granted.
     fn reserve_edges(&mut self, monitor: RECT, reserve: Reserve, force: bool) -> bool {
-        if self.bars.is_empty() {
-            register_class();
-            for edge in [Edge::Left, Edge::Top, Edge::Right, Edge::Bottom] {
-                // SAFETY: A hidden, never-shown popup owned by this thread.
-                let hwnd = unsafe {
-                    CreateWindowExW(
-                        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                        CLASS,
-                        w!("Norbanner edge"),
-                        WS_POPUP,
-                        0,
-                        0,
-                        0,
-                        0,
-                        None,
-                        None,
-                        GetModuleHandleW(None).ok().map(Into::into),
-                        None,
-                    )
-                };
-                let Ok(hwnd) = hwnd else { continue };
-                let appbar = AppBar::register(hwnd, WM_APPBAR);
-                self.bars.push(Bar { edge, hwnd, appbar });
+        // Remove zero-depth AppBars entirely rather than reserving one pixel.
+        // Retaining the other registrations keeps Windows' snap targets valid.
+        self.bars.retain(|bar| edge_depth(reserve, bar.edge) > 0);
+        register_class();
+        for (edge, _) in required_edges(reserve) {
+            if self.bars.iter().any(|bar| bar.edge == edge) {
+                continue;
             }
-        }
-        let mut reserved = self.bars.len() == 4;
-        for bar in &mut self.bars {
-            let depth = match bar.edge {
-                Edge::Left => reserve.left,
-                Edge::Top => reserve.top,
-                Edge::Right => reserve.right,
-                Edge::Bottom => reserve.bottom,
+            // SAFETY: A hidden, never-shown popup owned by this thread.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    CLASS,
+                    w!("Norbanner edge"),
+                    WS_POPUP,
+                    0, 0, 0, 0,
+                    None, None,
+                    GetModuleHandleW(None).ok().map(Into::into),
+                    None,
+                )
             };
+            let Ok(hwnd) = hwnd else { continue };
+            let appbar = AppBar::register(hwnd, WM_APPBAR);
+            self.bars.push(Bar { edge, hwnd, appbar });
+        }
+        let mut reserved = self.bars.len() == required_edges(reserve).count();
+        for bar in &mut self.bars {
+            let depth = edge_depth(reserve, bar.edge);
             if force || bar.appbar.is_none() {
                 // Explorer may have forgotten the AppBar altogether (it
                 // restarted, or reset its list): asking for a position
@@ -185,7 +180,7 @@ impl Exclusive {
             reserved &= bar
                 .appbar
                 .as_mut()
-                .is_some_and(|appbar| appbar.reserve(bar.edge, monitor, depth.max(1)));
+                .is_some_and(|appbar| appbar.reserve(bar.edge, monitor, depth));
         }
         reserved
     }
@@ -218,6 +213,22 @@ impl Exclusive {
     }
 }
 
+fn edge_depth(reserve: Reserve, edge: Edge) -> i32 {
+    match edge {
+        Edge::Left => reserve.left,
+        Edge::Top => reserve.top,
+        Edge::Right => reserve.right,
+        Edge::Bottom => reserve.bottom,
+    }
+}
+
+fn required_edges(reserve: Reserve) -> impl Iterator<Item = (Edge, i32)> {
+    [Edge::Left, Edge::Top, Edge::Right, Edge::Bottom]
+        .into_iter()
+        .map(move |edge| (edge, edge_depth(reserve, edge)))
+        .filter(|(_, depth)| *depth > 0)
+}
+
 /// Whether `work` leaves `reserve` free along the edges of `monitor`.
 fn holds(monitor: RECT, reserve: Reserve, work: RECT) -> bool {
     work.left >= monitor.left + reserve.left
@@ -229,6 +240,15 @@ fn holds(monitor: RECT, reserve: Reserve, work: RECT) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn borderless_mode_reserves_only_the_nonzero_bar_edge() {
+        let reserve = Reserve { left: 0, top: 0, right: 0, bottom: 60 };
+        assert_eq!(required_edges(reserve).collect::<Vec<_>>(), vec![(Edge::Bottom, 60)]);
+        assert_eq!(required_edges(Reserve::default()).count(), 0);
+        let slim = Reserve { left: 1, top: 1, right: 1, bottom: 60 };
+        assert_eq!(required_edges(slim).count(), 4);
+    }
 
     #[test]
     fn a_reset_work_area_no_longer_holds_the_bar() {
