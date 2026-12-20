@@ -99,6 +99,8 @@
   "scrollBrightness": "নিচের অর্ধেক: উজ্জ্বলতা",
   "enabled": "চালু",
   "showOnHover": "হোভারে খুলুন",
+  "dashboardHoverDelay": "হোভার বিলম্ব",
+  "experimentalManaged": "এই পোর্টেবল পরীক্ষামূলক সংস্করণের বাইরে নিয়ন্ত্রিত।",
   "dashboard": "ড্যাশবোর্ড",
   "dashboardSections": "ড্যাশবোর্ড বিভাগ",
   "dashboardMedia": "মিডিয়া",
