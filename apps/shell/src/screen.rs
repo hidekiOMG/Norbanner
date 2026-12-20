@@ -298,6 +298,8 @@ pub struct Screen {
     /// The dashboard was opened by a shortcut or click, not hover: it stays
     /// until the pointer has been over it and left.
     pub dashboard_pinned: bool,
+    /// When the pointer entered the closed dashboard's activation strip.
+    pub dashboard_dwell: Option<Instant>,
     /// The session bubble was opened by a click or a shortcut: it stays
     /// when the pointer leaves it.
     pub session_pinned: bool,
@@ -481,6 +483,7 @@ impl Screen {
             folder: Drawer::default(),
             window_app: None,
             dashboard_pinned: false,
+            dashboard_dwell: None,
             session_pinned: false,
             session_dismissed: false,
             filled: false,
@@ -567,6 +570,7 @@ impl Screen {
             now,
         );
         if fullscreen {
+            self.dashboard_dwell = None;
             self.dashboard.set(false, anim_scale, now);
             self.launcher.set(false, anim_scale, now);
             self.session.set(false, anim_scale, now);
