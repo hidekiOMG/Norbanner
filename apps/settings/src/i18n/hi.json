@@ -99,6 +99,8 @@
   "scrollBrightness": "निचला आधा: चमक",
   "enabled": "चालू",
   "showOnHover": "होवर पर खोलें",
+  "dashboardHoverDelay": "होवर विलंब",
+  "experimentalManaged": "इस पोर्टेबल परीक्षण संस्करण के बाहर प्रबंधित।",
   "dashboard": "डैशबोर्ड",
   "dashboardSections": "डैशबोर्ड अनुभाग",
   "dashboardMedia": "मीडिया",
