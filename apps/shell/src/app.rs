@@ -7065,7 +7065,7 @@ impl App {
                         Edge::Bottom => {
                             x >= open.x - rounding
                                 && x <= open.right() + rounding
-                                && y > open.bottom() - shown
+                                && y > open.bottom().min(p.size.1 - 3.0) - shown
                         }
                         Edge::Left => {
                             y >= open.y - rounding
@@ -7075,7 +7075,7 @@ impl App {
                         Edge::Right => {
                             y >= open.y - rounding
                                 && y <= open.bottom() + rounding
-                                && x > open.right() - shown
+                                && x > open.right().min(p.size.0 - 3.0) - shown
                         }
                     });
                 // Wait only for the initial hover. A shortcut or a click opens
