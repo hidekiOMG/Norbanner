@@ -253,6 +253,8 @@ section!(
         rounding: f32 = 25.0,
         /// How softly drawers melt into the frame.
         smoothing: f32 = 20.0,
+        /// Preserve the existing frame and bar when Windows' snip overlay has focus.
+        keep_during_capture: bool = true,
     }
 );
 
@@ -1309,6 +1311,17 @@ mod tests {
         assert_eq!(immediate.sanitized().dashboard.hover_delay_ms, 0);
         let long: Config = serde_json::from_str(r#"{"dashboard":{"hoverDelayMs":9999}}"#)?;
         assert_eq!(long.sanitized().dashboard.hover_delay_ms, 2000);
+        Ok(())
+    }
+
+    #[test]
+    fn capture_visibility_defaults_and_preserves_opt_out() -> Result<(), serde_json::Error> {
+        let old: Config = serde_json::from_str(r#"{"border":{"thickness":2}}"#)?;
+        assert!(old.border.keep_during_capture);
+        let disabled: Config = serde_json::from_str(r#"{"border":{"keepDuringCapture":false}}"#)?;
+        let disabled = disabled.sanitized();
+        assert!(!disabled.border.keep_during_capture);
+        assert_eq!(serde_json::to_value(disabled)?.get("border").and_then(|v| v.get("keepDuringCapture")).and_then(|v| v.as_bool()), Some(false));
         Ok(())
     }
 
