@@ -174,6 +174,9 @@ async fn get_autostart() -> Result<bool, String> {
 
 #[tauri::command]
 async fn set_autostart(enabled: bool) -> Result<(), String> {
+    if env::var_os("NORBANNER_CONFIG").is_some() {
+        return Err("Experimental startup is managed separately in Task Scheduler.".into());
+    }
     let shell = shell_exe().map_err(|error| error.to_string())?;
     let target = enabled.then(|| shell.to_string_lossy().into_owned());
     tauri::async_runtime::spawn_blocking(move || {
@@ -194,6 +197,9 @@ async fn check_update(
     app: tauri::AppHandle,
     pending: State<'_, PendingUpdate>,
 ) -> Result<Option<UpdateInfo>, String> {
+    if env::var_os("NORBANNER_CONFIG").is_some() {
+        return Ok(None);
+    }
     let update = app
         .updater()
         .map_err(|error| error.to_string())?
@@ -513,6 +519,9 @@ async fn install_update(
     app: tauri::AppHandle,
     pending: State<'_, PendingUpdate>,
 ) -> Result<(), String> {
+    if env::var_os("NORBANNER_CONFIG").is_some() {
+        return Err("Official updates are disabled in this portable test build.".into());
+    }
     // Cloned, not taken: if the download fails the user can try again.
     let update = pending
         .0
@@ -647,6 +656,12 @@ fn show_window(app: &AppHandle) {
 fn main() {
     let install = env::args().any(|arg| arg == INSTALL_ARG);
     let background = install || env::args().any(|arg| arg == UPDATE_ARG);
+    // This experimental Settings executable must inherit the test config from
+    // the running experimental shell. Never read the installed shell's file or
+    // start an official installer from the portable test.
+    if background || !env::var_os("NORBANNER_CONFIG").is_some_and(|path| Path::new(&path).is_file()) {
+        return;
+    }
     // The Start menu entry opens this app: it also brings back a shell the user quit.
     if !background
         && !shell_link::is_running()
