@@ -159,6 +159,15 @@ pub struct Look {
     pub moving: bool,
 }
 
+thread_local! {
+    static POPUP_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While a context menu takes the mouse, it handles its own dismissal.
+pub(crate) fn active() -> bool {
+    POPUP_ACTIVE.with(|active| active.get())
+}
+
 /// Shows `items` at the screen point (`x`, `y`) and waits: the chosen
 /// item's id, or `None` when dismissed. `fill` fills a Windows submenu the
 /// first time it opens.
@@ -184,6 +193,7 @@ pub fn run(
     // once); the mouse goes to it wherever it is, so a click elsewhere
     // closes the menu.
     let root = menu.levels[0].hwnd;
+    POPUP_ACTIVE.with(|active| active.set(true));
     crate::app::take_focus(root);
     // SAFETY: Our own window.
     unsafe { SetCapture(root) };
@@ -193,6 +203,7 @@ pub fn run(
         let _ = ReleaseCapture();
     }
     menu.levels.clear();
+    POPUP_ACTIVE.with(|active| active.set(false));
     result
 }
 
