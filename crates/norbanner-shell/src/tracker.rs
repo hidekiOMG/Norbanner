@@ -365,6 +365,44 @@ pub fn foreground_is_fullscreen(screen: RECT) -> bool {
     }
 }
 
+/// Known Windows screenshot overlay executables, not arbitrary fullscreen apps.
+/// Only checked by the shell after detecting a full-screen foreground window.
+fn capture_overlay_image(image: &str) -> bool {
+    image.rsplit(['\\', '/']).next().is_some_and(|name| {
+        ["ScreenClippingHost.exe", "SnippingTool.exe", "ScreenSketch.exe"]
+            .iter()
+            .any(|known| name.eq_ignore_ascii_case(known))
+    })
+}
+
+/// Whether the current foreground window belongs to the Windows snip overlay.
+/// Querying the process image works in different display languages.
+#[must_use]
+pub fn foreground_is_capture_overlay() -> bool {
+    // SAFETY: Read-only query, with the process handle closed on every path.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut buffer = [0u16; 1024];
+        let mut len = buffer.len() as u32;
+        let result = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(process);
+        result.is_ok() && capture_overlay_image(&String::from_utf16_lossy(&buffer[..len as usize]))
+    }
+}
+
 fn fullscreen_owner_chain(mut hwnd: HWND, screen: RECT) -> bool {
     // A player's floating playback controls can take focus while their owner
     // stays full screen. Follow only that owner chain, never unrelated windows.
@@ -764,6 +802,15 @@ mod tests {
             assert!(!workspace_cloak_allowed(flags, false), "flags={flags}");
             assert!(!workspace_cloak_allowed(flags, true), "flags={flags}");
         }
+    }
+
+    #[test]
+    fn capture_visibility_recognizes_windows_overlay_not_other_apps() {
+        assert!(capture_overlay_image(r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS\ScreenClippingHost.exe"));
+        assert!(capture_overlay_image(r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch\SNIPPINGTOOL.EXE"));
+        assert!(capture_overlay_image(r"C:\Windows\ScreenSketch.exe"));
+        assert!(!capture_overlay_image(r"C:\Program Files\Google\Chrome\chrome.exe"));
+        assert!(!capture_overlay_image("ScreenClippingHost.exe.bak"));
     }
 
     #[test]
