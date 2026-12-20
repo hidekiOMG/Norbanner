@@ -154,6 +154,8 @@
   "borderRounding": "圆角",
   "borderSmoothing": "融合",
   "borderSmoothingHint": "面板融入边框的柔和程度。",
+  "keepDuringCapture": "截图时保留边框和任务栏",
+  "keepDuringCaptureHint": "打开 Windows 截图工具时不收起边框和任务栏。其他全屏应用保持原有行为。",
   "scale": "缩放",
   "scaleRounding": "圆角",
   "scaleSpacing": "间距",
