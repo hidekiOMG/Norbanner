@@ -154,6 +154,8 @@
   "borderRounding": "কোণের গোলাই",
   "borderSmoothing": "গলন",
   "borderSmoothingHint": "প্যানেল কতটা নরমভাবে ফ্রেমে মেশে।",
+  "keepDuringCapture": "স্ক্রিনশটের সময় ফ্রেম ও বার রাখুন",
+  "keepDuringCaptureHint": "Windows স্নিপিং টুল খোলার সময় ফ্রেম ও বার লুকাবে না। অন্য পূর্ণপর্দার অ্যাপের আচরণ অপরিবর্তিত থাকবে।",
   "scale": "স্কেল",
   "scaleRounding": "গোলাই",
   "scaleSpacing": "ব্যবধান",
