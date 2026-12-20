@@ -63,6 +63,14 @@ pub fn category_hit_scale(size: u32) -> f32 {
     icon_scale(size).max(1.0)
 }
 
+/// Space above a category's items reserved for its clickable title.
+pub const FENCE_HEAD: f32 = 34.0;
+
+/// Full clickable title, matching the height used by the category layout.
+pub fn category_header(rect: Rect, size: u32) -> Rect {
+    Rect::new(rect.x, rect.y, rect.w, (FENCE_HEAD * category_scale(size)).min(rect.h))
+}
+
 /// Desktop icon cell size at the selected icon size.
 #[must_use]
 pub fn icon_cell(size: u32) -> (f32, f32) {
@@ -604,7 +612,6 @@ fn draw_fence(ui: &mut Ui, fence: &Fence, bounds: Rect, palettes: (Palette, Pale
     let p = *ui.pal;
     let r = fence.rect;
     let scale = category_scale(ui.config.desktop.icon_size_px());
-    let hit_scale = category_hit_scale(ui.config.desktop.icon_size_px());
     let radius = 18.0 * scale;
     match fence.background.as_str() {
         "none" => {}
@@ -703,15 +710,9 @@ fn draw_fence(ui: &mut Ui, fence: &Fence, bounds: Rect, palettes: (Palette, Pale
         }
     };
     let soft = ink.with_alpha(0.75);
-    // The fold arrow at the end of the title; the title is the handle
-    // that moves the box.
+    // Clicking anywhere in the title folds the box; dragging it moves it.
     let arrow = (head.right() - 8.0 * scale, head.y + head.h / 2.0);
-    let hovered = ui.hovered(Rect::new(
-        r.right() - 30.0 * hit_scale,
-        r.y,
-        30.0 * hit_scale,
-        34.0 * hit_scale,
-    ));
+    let hovered = ui.hovered(category_header(r, ui.config.desktop.icon_size_px()));
     let turn = if fence.collapsed { 180.0 } else { 0.0 };
     ui.p.rotated(turn, arrow.0, arrow.1, |painter| {
         painter.icon(
