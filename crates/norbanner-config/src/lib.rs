@@ -922,7 +922,7 @@ impl Config {
     #[must_use]
     pub fn sanitized(mut self) -> Self {
         let b = &mut self.border;
-        b.thickness = b.thickness.clamp(2.0, 60.0);
+        b.thickness = b.thickness.clamp(0.0, 60.0);
         b.rounding = b.rounding.clamp(0.0, 80.0);
         b.smoothing = b.smoothing.clamp(0.0, 80.0);
         let a = &mut self.appearance;
@@ -1418,6 +1418,17 @@ mod tests {
         let loaded: Config = serde_json::from_value(saved)?;
         assert_eq!(loaded.desktop, config.desktop);
         Ok(())
+    }
+
+    #[test]
+    fn borderless_mode_keeps_zero_and_one_pixel_thickness() {
+        let mut config = Config::default();
+        config.border.thickness = 0.0;
+        assert_eq!(config.clone().sanitized().border.thickness, 0.0);
+        config.border.thickness = 1.0;
+        assert_eq!(config.clone().sanitized().border.thickness, 1.0);
+        config.border.thickness = -5.0;
+        assert_eq!(config.sanitized().border.thickness, 0.0);
     }
 
     #[test]
