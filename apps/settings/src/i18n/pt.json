@@ -99,6 +99,8 @@
   "scrollBrightness": "Metade de baixo: brilho",
   "enabled": "Ativado",
   "showOnHover": "Abrir ao passar o cursor",
+  "dashboardHoverDelay": "Atraso de abertura",
+  "experimentalManaged": "Gerenciado fora desta versão portátil de teste.",
   "dashboard": "Painel",
   "dashboardSections": "Seções do painel",
   "dashboardMedia": "Mídia",
