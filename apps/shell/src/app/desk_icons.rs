@@ -18,7 +18,7 @@ use crate::{
     menu::Entry,
     modules::{
         categories::{DESK_GROUPS, DeskGroup, desk_group},
-        widgets::{self, DeskIcon, Fence},
+        widgets::{self, DeskIcon, FENCE_HEAD, Fence},
     },
     strings::word,
 };
@@ -48,16 +48,42 @@ pub struct FenceDrag {
     pub moved: bool,
     /// Sizing it from the corner instead of moving it.
     pub resize: bool,
+    /// Locked boxes still accept title clicks, but cannot be moved.
+    pub locked: bool,
 }
 
 /// A selection rectangle: its layer, its corners, and what was selected
 /// before it began.
 pub type Band = (usize, (f32, f32), (f32, f32), Vec<String>);
 
-/// Space at the top of a category box for its title.
-const FENCE_HEAD: f32 = 34.0;
 const FENCE_PAD: f32 = 8.0;
 const FENCE_GAP: f32 = 12.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FencePress {
+    Header,
+    Resize,
+}
+
+/// The title always wins, including in a collapsed box whose resize
+/// corner would otherwise overlap the title/arrow.
+fn fence_press(rect: Rect, at: (f32, f32), size: u32, can_resize: bool) -> Option<FencePress> {
+    if !rect.contains(at.0, at.1) {
+        return None;
+    }
+    if widgets::category_header(rect, size).contains(at.0, at.1) {
+        return Some(FencePress::Header);
+    }
+    let reach = 22.0 * widgets::category_hit_scale(size);
+    (can_resize && at.0 > rect.right() - reach && at.1 > rect.bottom() - reach)
+        .then_some(FencePress::Resize)
+}
+
+fn fence_click(drag: &FenceDrag, at: (f32, f32), size: u32) -> bool {
+    let (dx, dy) = (at.0 - drag.from.0, at.1 - drag.from.1);
+    !drag.resize && !drag.moved && dx * dx + dy * dy < 25.0
+        && widgets::category_header(drag.start, size).contains(at.0, at.1)
+}
 
 fn ctrl_held() -> bool {
     // SAFETY: Reads the keyboard state of this thread.
@@ -314,61 +340,38 @@ impl App {
         (icons, fences)
     }
 
-    /// A press on a box's title: gets ready to move it (or, on its arrow,
-    /// folds it).
+    /// A press on a title may become a click (fold) or a drag (move).
+    /// Only the visible bottom corner of a resizable box starts sizing.
     pub(super) fn press_fence(&mut self, i: usize, at: (f32, f32)) -> bool {
         let size = self.config.desktop.icon_size_px();
-        let scale = widgets::category_scale(size);
-        let hit_scale = widgets::category_hit_scale(size);
-        let fence_head = FENCE_HEAD * scale;
-        let Some((key, rect)) = self.desks[i]
+        let Some((key, rect, press, locked)) = self.desks[i]
             .fences
             .iter()
-            .find(|(_, r)| {
-                r.contains(at.0, at.1)
-                    && (at.1 < r.y + fence_head
-                        || (at.0 > r.right() - 22.0 * hit_scale
-                            && at.1 > r.bottom() - 22.0 * hit_scale))
+            .find_map(|(key, rect)| {
+                let setting = self.config.desktop.fences.get(key);
+                let locked = setting.is_some_and(|f| f.locked);
+                let can_resize = !setting.is_some_and(|f| f.locked || f.collapsed || f.auto_hide);
+                let press = fence_press(*rect, at, size, can_resize)?;
+                Some((key.clone(), *rect, press, locked))
             })
-            .cloned()
         else {
             return false;
         };
-        // The corner sizes it; the arrow of the title folds it.
-        let resize =
-            at.0 > rect.right() - 22.0 * hit_scale && at.1 > rect.bottom() - 22.0 * hit_scale;
-        if !resize && at.1 < rect.y + fence_head && at.0 > rect.right() - 30.0 * hit_scale {
-            self.edit_fence(&key, |f| f.collapsed = !f.collapsed);
-            return true;
-        }
-        // Locked: the press is taken but no move starts (the title's menu
-        // still opens on a right click).
-        if self
-            .config
-            .desktop
-            .fences
-            .get(&key)
-            .is_some_and(|f| f.locked)
-        {
-            return true;
-        }
-        // The bottom-right corner sizes it.
-        let resize =
-            at.0 > rect.right() - 22.0 * hit_scale && at.1 > rect.bottom() - 22.0 * hit_scale;
         self.desk_fence_drag = Some(FenceDrag {
             key,
             layer: i,
             from: at,
             start: rect,
             moved: false,
-            resize,
+            resize: press == FencePress::Resize,
+            locked,
         });
         true
     }
 
     /// Moves a box being dragged.
     pub(super) fn drag_fence(&mut self, i: usize, at: (f32, f32)) -> bool {
-        let scale = widgets::icon_scale(self.config.desktop.icon_size_px());
+        let scale = widgets::category_scale(self.config.desktop.icon_size_px());
         let cell = widgets::icon_cell(self.config.desktop.icon_size_px());
         let fence_head = FENCE_HEAD * scale;
         let fence_pad = FENCE_PAD * scale;
@@ -380,6 +383,9 @@ impl App {
             return true;
         }
         drag.moved = true;
+        if drag.locked {
+            return true;
+        }
         let drag = drag.clone();
         if drag.resize {
             // Columns and rows from where the corner is dragged.
@@ -406,12 +412,14 @@ impl App {
         true
     }
 
-    /// Lets go of a box: it stays where it was dropped.
-    pub(super) fn drop_fence(&mut self) -> bool {
+    /// Lets go: a click folds/unfolds the title; a drag saves the geometry.
+    pub(super) fn drop_fence(&mut self, i: usize, at: (f32, f32)) -> bool {
         let Some(drag) = self.desk_fence_drag.take() else {
             return false;
         };
-        if drag.moved {
+        if drag.layer == i && fence_click(&drag, at, self.config.desktop.icon_size_px()) {
+            self.edit_fence(&drag.key, |f| f.collapsed = !f.collapsed);
+        } else if drag.moved && !drag.locked {
             self.save_fences();
         }
         self.mark_desks_dirty();
@@ -1030,6 +1038,39 @@ fn band_rect(a: (f32, f32), b: (f32, f32)) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fence_header_click_has_priority_over_the_resize_corner() {
+        for size in [16, 32, 46, 64] {
+            let h = FENCE_HEAD * widgets::category_scale(size);
+            let folded = Rect::new(10.0, 20.0, 160.0, h);
+            assert_eq!(fence_press(folded, (12.0, 20.0 + h * 0.5), size, true), Some(FencePress::Header));
+            assert_eq!(fence_press(folded, (168.0, folded.bottom() - 2.0), size, true), Some(FencePress::Header));
+            let open = Rect::new(10.0, 20.0, 160.0, h + 100.0);
+            assert_eq!(fence_press(open, (168.0, open.bottom() - 2.0), size, true), Some(FencePress::Resize));
+            assert_eq!(fence_press(open, (168.0, open.bottom() - 2.0), size, false), None);
+        }
+    }
+
+    #[test]
+    fn fence_header_click_is_distinct_from_drag_and_resize_even_when_locked() {
+        let mut drag = FenceDrag {
+            key: "apps".into(),
+            layer: 0,
+            from: (50.0, 15.0),
+            start: Rect::new(0.0, 0.0, 160.0, 34.0),
+            moved: false,
+            resize: false,
+            locked: true,
+        };
+        assert!(fence_click(&drag, (51.0, 15.0), 46));
+        assert!(!fence_click(&drag, (60.0, 15.0), 46));
+        drag.moved = true;
+        assert!(!fence_click(&drag, drag.from, 46));
+        drag.moved = false;
+        drag.resize = true;
+        assert!(!fence_click(&drag, drag.from, 46));
+    }
 
     #[test]
     fn drag_target_uses_the_selected_icon_cell_size() {
