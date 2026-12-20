@@ -154,6 +154,8 @@
   "borderRounding": "Corner rounding",
   "borderSmoothing": "Melting",
   "borderSmoothingHint": "How softly drawers melt into the frame.",
+  "keepDuringCapture": "Keep frame and bar during screenshots",
+  "keepDuringCaptureHint": "Do not fold the frame and bar when Windows Snipping Tool opens. Other fullscreen apps behave normally.",
   "scale": "Scale",
   "scaleRounding": "Rounding",
   "scaleSpacing": "Spacing",
