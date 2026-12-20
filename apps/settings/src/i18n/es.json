@@ -154,6 +154,8 @@
   "borderRounding": "Redondeo de esquinas",
   "borderSmoothing": "Fusión",
   "borderSmoothingHint": "Qué tan suave se funden los paneles con el marco.",
+  "keepDuringCapture": "Mantener marco y barra en capturas",
+  "keepDuringCaptureHint": "Evita que el marco y la barra se oculten al abrir Recortes de Windows. Las demás aplicaciones a pantalla completa no cambian.",
   "scale": "Escala",
   "scaleRounding": "Redondeo",
   "scaleSpacing": "Espaciado",
