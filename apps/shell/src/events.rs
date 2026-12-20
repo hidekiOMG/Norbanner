@@ -73,6 +73,8 @@ pub enum Event {
     /// The mouse moved somewhere on the screen (raw input): time to look
     /// where the pointer is.
     PointerMoved,
+    /// A real mouse button went down, in physical virtual-screen pixels.
+    PointerPressed { x: i32, y: i32, primary: bool },
     /// Files dragged from another program are over the dashboard, or left.
     FilesOver(bool),
     /// Files were let go on the dashboard.
