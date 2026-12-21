@@ -8,6 +8,7 @@ import {
   DESKTOP_ICON_SIZES, HOVER_EFFECTS, LYRICS_ANIMATIONS, VARIANTS, type Config, type DesktopIconSize, type HoverEffect, type LyricsAnimation, type Palette, type Patch, type UpdateInfo,
 } from "./config";
 import { Card, ColourInput, ListEditor, Row, Segmented, Select, Slider, Stepper, SubRow, Toggle, VisualChoices } from "./controls";
+import { barVisibility, visibleBarEntries, mergeVisibleBarEntries } from "./settingsVisibility";
 import { LANGUAGE_OPTIONS, resolveLanguage, textsFor, type Texts } from "./i18n";
 import { UpdateBanner } from "./UpdateBanner";
 import { WallpaperGallery } from "./WallpaperGallery";
@@ -68,54 +69,13 @@ function FontRow({ label, value, onChange }: { label: string; value: string; onC
   </Row>;
 }
 
-type ChangeConfig = (patch: Patch<Config>) => void;
-
-/** The switches people reach for most, one click from the top of the app. */
-function QuickActions({ t, config, change }: { t: Texts; config: Config; change: ChangeConfig }) {
-  const mode = config.theme.mode;
-  const dark = mode === "dark";
-  const neon = config.appearance.neonFrame ?? true;
-  const transparent = config.appearance.transparency.enabled;
-  const profile = config.appearance.performance ?? "balanced";
-  const profileLabel = profile === "max" ? t.performanceMax : profile === "visual" ? t.performanceVisual : t.performanceBalanced;
-  const modeLabel = mode === "system" ? t.modeSystem : dark ? t.modeDark : t.modeLight;
-  const actions: { key: string; icon: GlyphName; label: string; detail: string; active: boolean; onClick: () => void }[] = [
-    {
-      key: "mode", icon: dark ? "moon" : "sun", label: t.mode, detail: modeLabel, active: dark,
-      onClick: () => change({ theme: { mode: mode === "dark" ? "light" : "dark" } }),
-    },
-    {
-      key: "neon", icon: "sparkles", label: t.neonFrame, detail: neon ? t.enabled : "", active: neon,
-      onClick: () => change({ appearance: { neonFrame: !neon } }),
-    },
-    {
-      key: "transparency", icon: "eye", label: t.transparency, detail: transparent ? t.enabled : "", active: transparent,
-      onClick: () => change({ appearance: { transparency: { enabled: !transparent } } }),
-    },
-    {
-      key: "performance", icon: "bolt", label: t.performance, detail: profileLabel, active: profile === "max",
-      onClick: () => change({ appearance: { performance: profile === "max" ? "balanced" : "max" } }),
-    },
-  ];
-  return <div className="quick-actions">
-    {actions.map((action) => <button key={action.key} type="button" className="quick-action"
-      data-active={action.active} aria-pressed={action.active} onClick={action.onClick}>
-      <span className="quick-action-icon"><Glyph name={action.icon} size={19} /></span>
-      <span className="quick-action-text">
-        <strong>{action.label}</strong>
-        {action.detail ? <small>{action.detail}</small> : null}
-      </span>
-      <span className="quick-action-dot" aria-hidden="true" />
-    </button>)}
-  </div>;
-}
-
 interface SearchEntry {
   section: Section;
   label: string;
   hint?: string;
   target?: string;
   keywords?: string;
+  available?: boolean;
 }
 
 const normalizeText = (value: string) =>
@@ -399,6 +359,14 @@ export function App() {
   }
 
   const entryNames = t.entryNames as Record<string, string>;
+  const hasBarEntry = (id: string) => config.bar.entries.some((entry) => entry.id === id && entry.enabled);
+  const statusEnabled = hasBarEntry("statusIcons");
+  const powerEnabled = hasBarEntry("power");
+  const showPowerPosition = config.session.enabled && !statusEnabled;
+  const barItems = visibleBarEntries(config.bar.entries, showPowerPosition);
+  const neonAvailable = config.appearance.performance !== "max";
+  const neonDetails = neonAvailable && (config.appearance.neonFrame ?? true);
+  const iconsAvailable = (config.desktop?.enabled ?? true) && (config.desktop?.icons ?? true);
   const statusNames = t.statusNames as Record<string, string>;
   const hotkeyLabel = (value: string) =>
     value === "super" ? t.hotkeySuper : value === "none" ? t.hotkeyNone : showShortcut(value);
@@ -406,18 +374,17 @@ export function App() {
   // Everything the search can jump to. Keywords carry both English and
   // Spanish names so a query still finds the setting in either language.
   const searchEntries: SearchEntry[] = [
-    { section: "style", label: t.quickActions, target: "quick-actions", keywords: "quick actions accesos rapidos atajos" },
     { section: "style", label: t.colourSource, hint: t.colourSourceHint, target: "theme-colour", keywords: "theme colour color palette tema color principal" },
     { section: "style", label: t.musicPalette, hint: t.musicPaletteHint, target: "theme-colour", keywords: "music musical song theme neon color palette cancion tema dinamico portada" },
     { section: "style", label: t.mode, target: "theme-colour", keywords: "dark light system oscuro claro sistema" },
     { section: "style", label: t.liquidGlass, hint: t.liquidGlassHint, target: "liquid-glass", keywords: "liquid glass cristal liquido vidrio transparente apple ios" },
-    { section: "style", label: t.glassFrame, target: "liquid-glass", keywords: "glass frame edge border clear borde marco fondo barra transparente borroso" },
-    { section: "style", label: t.frameTransparency, target: "liquid-glass", keywords: "bar frame background transparency opacity fondo barra marco transparencia opacidad" },
+    { section: "style", label: t.glassFrame, available: Boolean(config.theme.liquidGlass), target: "liquid-glass", keywords: "glass frame edge border clear borde marco fondo barra transparente borroso" },
+    { section: "style", label: t.frameTransparency, available: Boolean(config.theme.liquidGlass), target: "liquid-glass", keywords: "bar frame background transparency opacity fondo barra marco transparencia opacidad" },
     { section: "style", label: t.variant, target: "theme-colour", keywords: "variant variante esquema scheme" },
     { section: "wallpaper", label: t.wallpaperGalleryTitle, target: "wallpaper", keywords: "wallpaper background fondo pantalla imagen" },
     { section: "style", label: t.transparency, hint: t.transparencyHint, target: "transparency", keywords: "transparency blur glass transparencia cristal" },
-    { section: "style", label: t.transparencyBase, target: "transparency", keywords: "transparency base opacidad opacity" },
-    { section: "style", label: t.transparencyLayers, target: "transparency", keywords: "transparency layers capas opacity" },
+    { section: "style", label: t.transparencyBase, available: config.appearance.transparency.enabled, target: "transparency", keywords: "transparency base opacidad opacity" },
+    { section: "style", label: t.transparencyLayers, available: config.appearance.transparency.enabled, target: "transparency", keywords: "transparency layers capas opacity" },
     { section: "style", label: t.resetThemeColour, target: "theme-colour", keywords: "reset colour color restablecer tema" },
     { section: "bar", label: t.barPersistent, hint: t.barPersistentHint, target: "bar-position", keywords: "bar persistent siempre visible" },
     { section: "bar", label: t.barSide, target: "bar-position", keywords: "bar side position izquierda derecha arriba abajo" },
@@ -425,45 +392,45 @@ export function App() {
     { section: "bar", label: t.barFloatingDesktop, hint: t.barFloatingDesktopHint, target: "bar-position", keywords: "desktop floating rounded dock escritorio flotante redondeada circular" },
     { section: "bar", label: t.barLogo, target: "bar-logo", keywords: "logo icon imagen" },
     { section: "bar", label: t.barEntries, target: "bar-elements", keywords: "bar items elementos iconos" },
-    { section: "bar", label: t.workspaces, target: "bar-workspaces", keywords: "workspaces escritorios spaces" },
+    { section: "bar", label: t.workspaces, available: hasBarEntry("workspaces"), target: "bar-workspaces", keywords: "workspaces escritorios spaces" },
     { section: "bar", label: t.clock, target: "bar-clock", keywords: "clock reloj hora time" },
-    { section: "bar", label: t.statusIcons, target: "bar-status", keywords: "status icons estado iconos wifi bluetooth bateria" },
-    { section: "bar", label: t.keyboardLanguage, hint: t.keyboardLanguageHint, target: "bar-status", keywords: "keyboard language layout teclado idioma distribucion español ingles win espacio space" },
+    { section: "bar", label: t.statusIcons, available: statusEnabled, target: "bar-status", keywords: "status icons estado iconos wifi bluetooth bateria" },
+    { section: "bar", label: t.keyboardLanguage, available: statusEnabled, hint: t.keyboardLanguageHint, target: "bar-status", keywords: "keyboard language layout teclado idioma distribucion español ingles win espacio space" },
     { section: "bar", label: t.scroll, target: "bar-scroll", keywords: "scroll rueda barra" },
-    { section: "bar", label: t.clockIcon, target: "bar-clock", keywords: "clock icon reloj icono" },
-    { section: "bar", label: t.clockDate, target: "bar-clock", keywords: "clock date fecha reloj" },
-    { section: "bar", label: t.clockSeconds, target: "bar-clock", keywords: "clock seconds segundos reloj" },
-    { section: "bar", label: t.workspacesApps, target: "bar-workspaces", keywords: "workspaces apps iconos espacios" },
-    { section: "bar", label: t.workspacesPerMonitor, target: "bar-workspaces", keywords: "monitor monitors pantalla screen apps" },
-    { section: "bar", label: t.workspacesShowWindows, target: "bar-workspaces", keywords: "workspaces windows ventanas espacios" },
+    { section: "bar", label: t.clockIcon, available: hasBarEntry("clock"), target: "bar-clock", keywords: "clock icon reloj icono" },
+    { section: "bar", label: t.clockDate, available: hasBarEntry("clock"), target: "bar-clock", keywords: "clock date fecha reloj" },
+    { section: "bar", label: t.clockSeconds, available: hasBarEntry("clock"), target: "bar-clock", keywords: "clock seconds segundos reloj" },
+    { section: "bar", label: t.workspacesApps, available: hasBarEntry("workspaces"), target: "bar-workspaces", keywords: "workspaces apps iconos espacios" },
+    { section: "bar", label: t.workspacesPerMonitor, available: hasBarEntry("workspaces"), target: "bar-workspaces", keywords: "monitor monitors pantalla screen apps" },
+    { section: "bar", label: t.workspacesShowWindows, available: hasBarEntry("workspaces"), target: "bar-workspaces", keywords: "workspaces windows ventanas espacios" },
     { section: "bar", label: t.scrollWorkspaces, target: "bar-scroll", keywords: "scroll workspaces rueda espacios" },
     { section: "bar", label: t.scrollVolume, target: "bar-scroll", keywords: "scroll volume rueda volumen" },
     { section: "bar", label: t.scrollBrightness, target: "bar-scroll", keywords: "scroll brightness rueda brillo" },
     { section: "desktop", label: t.desktop, hint: t.desktopHint, target: "desktop", keywords: "desktop escritorio widgets iconos wallpaper" },
-    { section: "desktop", label: t.desktopThemes, target: "desktop-themes", keywords: "desktop themes temas escritorio" },
+    { section: "desktop", label: t.desktopThemes, available: config.desktop?.enabled ?? true, target: "desktop-themes", keywords: "desktop themes temas escritorio" },
     { section: "panels", label: t.dashboard, hint: t.dashboardHint, target: "dashboard", keywords: "dashboard panel reloj calendario" },
-    { section: "panels", label: t.dashboardSize, target: "dashboard", keywords: "dashboard size tamano panel" },
-    { section: "panels", label: t.showOnHover, target: "dashboard", keywords: "show on hover mostrar al pasar" },
-    { section: "panels", label: t.dashboardHoverDelay, target: "dashboard-hover-delay", keywords: "hover delay dwell retraso espera puntero" },
-    { section: "panels", label: t.lyricsAnimation, target: "music", keywords: "lyrics animation animacion letras" },
-    { section: "panels", label: t.mediaStyle, target: "music", keywords: "media style estilo multimedia" },
+    { section: "panels", label: t.dashboardSize, available: config.dashboard.enabled, target: "dashboard", keywords: "dashboard size tamano panel" },
+    { section: "panels", label: t.showOnHover, available: config.dashboard.enabled, target: "dashboard", keywords: "show on hover mostrar al pasar" },
+    { section: "panels", label: t.dashboardHoverDelay, available: config.dashboard.enabled && config.dashboard.showOnHover, target: "dashboard-hover-delay", keywords: "hover delay dwell retraso espera puntero" },
+    { section: "panels", label: t.lyricsAnimation, available: Boolean(config.dashboard.lyrics), target: "music", keywords: "lyrics animation animacion letras" },
+    { section: "panels", label: t.mediaStyle, available: config.dashboard.enabled && (config.dashboard.sections ?? ["media"]).includes("media"), target: "music", keywords: "media style estilo multimedia" },
     { section: "panels", label: t.lyricsIsland, hint: t.lyricsIslandHint, target: "music", keywords: "lyrics letras island isla" },
     { section: "panels", label: t.launcher, hint: t.launcherHint, target: "launcher", keywords: "launcher lanzador apps aplicaciones" },
     { section: "wallpaper", label: t.galleryStyle, target: "wallpaper-gallery", keywords: "gallery style estilo galeria" },
-    { section: "panels", label: t.calculator, target: "launcher", keywords: "calculator calculadora" },
+    { section: "panels", label: t.calculator, available: config.launcher.enabled, target: "launcher", keywords: "calculator calculadora" },
     { section: "wallpaper", label: t.galleryAnimation, target: "wallpaper-gallery", keywords: "gallery wallpaper animation galeria animacion" },
     { section: "sound", label: t.osd, hint: t.osdHint, target: "osd", keywords: "osd volume brightness volumen brillo" },
-    { section: "sound", label: t.hideDelay, target: "osd", keywords: "hide delay ocultar retraso" },
-    { section: "sound", label: t.brightness, target: "osd", keywords: "brightness brillo" },
-    { section: "sound", label: t.mixer, hint: t.mixerHint, target: "osd", keywords: "mixer mezclador volumen apps" },
-    { section: "sound", label: t.osdPosition, hint: t.osdPositionHint, target: "osd", keywords: "position posición borde edge arriba abajo top bottom" },
+    { section: "sound", label: t.hideDelay, available: config.osd.enabled, target: "osd", keywords: "hide delay ocultar retraso" },
+    { section: "sound", label: t.brightness, available: config.osd.enabled, target: "osd", keywords: "brightness brillo" },
+    { section: "sound", label: t.mixer, available: config.osd.enabled, hint: t.mixerHint, target: "osd", keywords: "mixer mezclador volumen apps" },
+    { section: "sound", label: t.osdPosition, available: config.osd.enabled, hint: t.osdPositionHint, target: "osd", keywords: "position posición borde edge arriba abajo top bottom" },
     { section: "panels", label: t.session, hint: t.sessionHint, target: "session", keywords: "session sesion power apagar control centre centro wifi bluetooth temporizador timer bloquear" },
     { section: "desktop", label: t.editDesktop, target: "desktop", keywords: "edit desktop editar escritorio" },
-    { section: "desktop", label: t.iconSize, target: "desktop", keywords: "desktop icon size tamaño iconos escritorio" },
-    { section: "desktop", label: t.folderStyle, target: "desktop", keywords: "themed glass folders carpetas tema cristal vidrio transparentes" },
+    { section: "desktop", label: t.iconSize, available: iconsAvailable, target: "desktop", keywords: "desktop icon size tamaño iconos escritorio" },
+    { section: "desktop", label: t.folderStyle, available: iconsAvailable, target: "desktop", keywords: "themed glass folders carpetas tema cristal vidrio transparentes" },
     { section: "desktop", label: t.desktopIcons, target: "desktop", keywords: "desktop icons iconos escritorio ocultar hide show" },
     { section: "desktop", label: t.desktopSampleScreen, target: "desktop", keywords: "sample screen colours colores pantalla" },
-    { section: "desktop", label: t.hoverEffect, target: "desktop", keywords: "hover effect efecto pasar raton" },
+    { section: "desktop", label: t.hoverEffect, available: iconsAvailable, target: "desktop", keywords: "hover effect efecto pasar raton" },
     { section: "look", label: t.border, target: "border", keywords: "border frame marco borde ventana" },
     { section: "look", label: t.borderThickness, target: "border", keywords: "border thickness grosor marco" },
     { section: "look", label: t.borderRounding, target: "border", keywords: "border rounding redondeo marco" },
@@ -475,11 +442,11 @@ export function App() {
     { section: "style", label: t.scalePadding, target: "scale", keywords: "scale padding escala relleno" },
     { section: "style", label: t.scaleFont, target: "scale", keywords: "font size text tamano fuente" },
     { section: "look", label: t.neonFrame, hint: t.neonFrameHint, target: "neon", keywords: "neon neon frame marco neon" },
-    { section: "look", label: t.neonSpeed, hint: t.neonSpeedHint, target: "neon", keywords: "neon speed rhythm ritmo onda wave" },
-    { section: "look", label: t.neonWidth, hint: t.neonWidthHint, target: "neon", keywords: "neon width ancho grosor tube" },
-    { section: "look", label: t.neonHeight, hint: t.neonHeightHint, target: "neon", keywords: "neon height altura reach glow brillo" },
-    { section: "look", label: t.neonExpand, hint: t.neonExpandHint, target: "neon", keywords: "neon expand expansion expandir beat ritmo" },
-    { section: "look", label: t.neonIntensity, hint: t.neonIntensityHint, target: "neon", keywords: "neon intensity intensidad brightness brillo" },
+    { section: "look", label: t.neonSpeed, available: neonDetails, hint: t.neonSpeedHint, target: "neon", keywords: "neon speed rhythm ritmo onda wave" },
+    { section: "look", label: t.neonWidth, available: neonDetails, hint: t.neonWidthHint, target: "neon", keywords: "neon width ancho grosor tube" },
+    { section: "look", label: t.neonHeight, available: neonDetails, hint: t.neonHeightHint, target: "neon", keywords: "neon height altura reach glow brillo" },
+    { section: "look", label: t.neonExpand, available: neonDetails, hint: t.neonExpandHint, target: "neon", keywords: "neon expand expansion expandir beat ritmo" },
+    { section: "look", label: t.neonIntensity, available: neonDetails, hint: t.neonIntensityHint, target: "neon", keywords: "neon intensity intensidad brightness brillo" },
     { section: "style", label: t.fonts, target: "fonts", keywords: "fonts fuentes tipografia tipografía" },
     { section: "style", label: t.fontSans, target: "fonts", keywords: "font text fuente texto" },
     { section: "style", label: t.fontMono, target: "fonts", keywords: "font mono monospace fuente monoespaciada" },
@@ -490,7 +457,6 @@ export function App() {
     { section: "look", label: t.animations, target: "animations", keywords: "animations animaciones animacion" },
     { section: "look", label: t.startupAnimation, target: "animations", keywords: "startup inicio animacion" },
     { section: "look", label: t.shutdownAnimation, target: "animations", keywords: "shutdown apagado animacion" },
-    { section: "performance", label: t.performanceDisableEffects, target: "performance-quick", keywords: "heavy effects pesados desactivar" },
     { section: "plugins", label: t.pluginsAdd, hint: t.pluginsHint, target: "plugins-add", keywords: "plugins github repository repositorio aplicacion extension" },
     { section: "plugins", label: t.pluginsMine, target: "plugins-list", keywords: "plugins installed instalados" },
     { section: "general", label: t.language, target: "general", keywords: "language idioma idiomas" },
@@ -515,10 +481,10 @@ export function App() {
     { section: "about", label: t.navAbout, target: "about", keywords: "about version github repository" },
     { section: "general", label: t.checkNow, target: "updates", keywords: "check now buscar actualizacion" },
     { section: "about", label: t.repository, target: "about", keywords: "github repository repositorio" },
-    ...Object.entries(t.entryNames as Record<string, string>).map(([id, label]) => ({
+    ...Object.entries(t.entryNames as Record<string, string>).filter(([id]) => id !== "power" || config.session.enabled).map(([id, label]) => ({
       section: "bar" as Section, label, target: "bar-elements", keywords: `bar item ${id}`,
     })),
-    ...Object.entries(t.statusNames as Record<string, string>).map(([id, label]) => ({
+    ...Object.entries(t.statusNames as Record<string, string>).filter(([id]) => statusEnabled && id !== "kbLayout").map(([id, label]) => ({
       section: "bar" as Section, label, target: "bar-status", keywords: `status ${id}`,
     })),
   ];
@@ -532,7 +498,7 @@ export function App() {
     return 1;
   };
   const searchResults = tokens.length === 0 ? [] : searchEntries
-    .filter((entry) => tokens.every((token) => normalizeText(
+    .filter((entry) => entry.available !== false && tokens.every((token) => normalizeText(
       [entry.label, entry.hint ?? "", entry.keywords ?? "", sectionLabel(t, entry.section)].join(" "),
     ).includes(token)))
     .sort((a, b) => matchScore(b) - matchScore(a))
@@ -577,9 +543,6 @@ export function App() {
       </Card>
     </>,
     style: <>
-      <Card id="quick-actions" title={t.quickActions}>
-        <QuickActions t={t} config={config} change={change} />
-      </Card>
       <Card id="theme-colour" title={t.colourSource}>
         <Row label={t.colourSource} hint={t.colourSourceHint} stacked>
           <Segmented label={t.colourSource} value={config.theme.source}
@@ -721,11 +684,11 @@ export function App() {
         </Row>
       </Card>
       <Card id="neon" title={t.neonFrame}>
-        <Row id="neon-toggle" label={t.enabled} hint={t.neonFrameHint}>
-          <Toggle label={t.neonFrame} checked={config.appearance.neonFrame ?? true}
+        <Row id="neon-toggle" label={t.enabled} hint={neonAvailable ? t.neonFrameHint : t.performanceHint}>
+          <Toggle label={t.neonFrame} checked={neonDetails} disabled={!neonAvailable}
             onChange={(neonFrame) => change({ appearance: { neonFrame } })} />
         </Row>
-        {(config.appearance.neonFrame ?? true) ? <>
+        {neonDetails ? <>
           <Row id="neon-speed" label={t.neonSpeed} hint={t.neonSpeedHint}>
             <Slider label={t.neonSpeed} min={25} max={400} value={Math.round((config.appearance.neonSpeed ?? 1) * 100)}
               format={(v) => `${(v / 100).toFixed(2)}×`}
@@ -775,7 +738,7 @@ export function App() {
           <Toggle label={t.desktopIcons} checked={config.desktop?.icons ?? true}
             onChange={(icons) => change({ desktop: { icons } })} />
         </SubRow>
-        <SubRow open={config.desktop?.enabled ?? true} label={t.iconSize} hint={t.iconSizeHint}>
+        <SubRow open={iconsAvailable} label={t.iconSize} hint={t.iconSizeHint}>
           <Select<DesktopIconSize> label={t.iconSize}
             value={config.desktop?.iconSize ?? "medium"}
             options={DESKTOP_ICON_SIZES.map((value) => ({
@@ -786,7 +749,7 @@ export function App() {
             }))}
             onChange={(iconSize) => change({ desktop: { iconSize } })} />
         </SubRow>
-        <SubRow open={(config.desktop?.enabled ?? true) && config.desktop?.iconSize === "custom"}
+        <SubRow open={iconsAvailable && config.desktop?.iconSize === "custom"}
           label={t.iconSizeCustom}>
           <Slider label={t.iconSizeCustom} min={16} max={64}
             value={config.desktop?.customIconSize ?? 46}
@@ -795,7 +758,7 @@ export function App() {
         <SubRow open={config.desktop?.enabled ?? true} label={t.editDesktop}>
           <button type="button" className="tonal-button" onClick={() => void editDesktop()}>{t.editDesktop}</button>
         </SubRow>
-        <SubRow open={config.desktop?.enabled ?? true} label={t.folderStyle}>
+        <SubRow open={iconsAvailable} label={t.folderStyle}>
           <Segmented<"glass" | "theme" | "windows"> label={t.folderStyle}
             value={!(config.desktop?.themedFolders ?? true) ? "windows" : config.desktop?.glassFolders ?? true ? "glass" : "theme"}
             options={[
@@ -813,7 +776,7 @@ export function App() {
           <Toggle label={t.desktopSampleScreen} checked={config.desktop?.sampleScreen ?? true}
             onChange={(sampleScreen) => change({ desktop: { sampleScreen } })} />
         </SubRow>
-        <SubRow open={config.desktop?.enabled ?? true} label={t.hoverEffect}>
+        <SubRow open={iconsAvailable} label={t.hoverEffect}>
           <Select label={t.hoverEffect} value={config.desktop?.hoverEffect ?? "lift"}
             options={HOVER_EFFECTS.map((value) => ({ value, label: hoverLabel(t, value) }))}
             onChange={(hoverEffect) => change({ desktop: { hoverEffect } })} />
@@ -831,12 +794,8 @@ export function App() {
       <Card id="bar-position">
         <Row label={t.barPersistent} hint={t.barPersistentHint}>
           <Toggle label={t.barPersistent} checked={config.bar.persistent}
-            onChange={(persistent) => change({ bar: { persistent } })} />
+            onChange={(persistent) => change({ bar: barVisibility(persistent) })} />
         </Row>
-        <SubRow open={!config.bar.persistent} label={t.showOnHover}>
-          <Toggle label={t.showOnHover} checked={config.bar.showOnHover}
-            onChange={(showOnHover) => change({ bar: { showOnHover } })} />
-        </SubRow>
         <Row label={t.barSide}>
           <Segmented label={t.barSide} value={config.bar.side}
             options={[
@@ -865,32 +824,22 @@ export function App() {
         </Row>
       </Card>
       <Card id="bar-elements" title={t.barEntries}>
-        {config.bar.entries.some((e) => e.id === "workspaces") && config.bar.entries.some((e) => e.id === "activeWindow") ? (
-          <Row label={t.swapAppsName} hint={t.swapAppsNameHint}>
-            <button type="button" className="tonal-button" onClick={() => {
-              const entries = [...config.bar.entries];
-              const apps = entries.findIndex((e) => e.id === "workspaces");
-              const name = entries.findIndex((e) => e.id === "activeWindow");
-              [entries[apps], entries[name]] = [entries[name], entries[apps]];
-              change({ bar: { entries } });
-            }}>{t.swapAppsNameButton}</button>
+        <ListEditor items={barItems} names={entryNames} upLabel={t.moveUp} downLabel={t.moveDown}
+          onChange={(entries) => change({ bar: { entries: mergeVisibleBarEntries(config.bar.entries, entries, showPowerPosition) } })} />
+        {config.session.enabled && statusEnabled ? (
+          <Row label={entryNames.power} hint={t.groupedControlCentre}>
+            <Toggle label={entryNames.power} checked={powerEnabled}
+              onChange={(enabled) => change({ bar: {
+                entries: config.bar.entries.map((entry) => entry.id === "power" ? { ...entry, enabled } : entry),
+              } })} />
           </Row>
         ) : null}
-        <ListEditor items={config.bar.entries} names={entryNames} upLabel={t.moveUp} downLabel={t.moveDown}
-          onChange={(entries) => change({ bar: { entries } })} />
       </Card>
-      <Card id="bar-status" title={t.statusIcons}>
-        <Row label={t.keyboardLanguage} hint={t.keyboardLanguageHint}>
-          <Toggle label={t.keyboardLanguage}
-            checked={config.bar.statusIcons.some((e) => e.id === "kbLayout" && e.enabled)}
-            onChange={(enabled) => change({ bar: {
-              statusIcons: config.bar.statusIcons.map((e) => e.id === "kbLayout" ? { ...e, enabled } : e),
-            } })} />
-        </Row>
+      {statusEnabled ? <Card id="bar-status" title={t.statusIcons} hint={t.keyboardLanguageHint}>
         <ListEditor items={config.bar.statusIcons} names={statusNames} upLabel={t.moveUp} downLabel={t.moveDown}
           onChange={(statusIcons) => change({ bar: { statusIcons } })} />
-      </Card>
-      <Card id="bar-workspaces" title={t.workspaces}>
+      </Card> : null}
+      {hasBarEntry("workspaces") ? <Card id="bar-workspaces" title={t.workspaces}>
         <Row label={t.workspacesShowWindows}>
           <Toggle label={t.workspacesShowWindows} checked={config.bar.workspaces.showWindows}
             onChange={(showWindows) => change({ bar: { workspaces: { showWindows } } })} />
@@ -903,20 +852,20 @@ export function App() {
           <Toggle label={t.workspacesPerMonitor} checked={config.bar.workspaces.perMonitor}
             onChange={(perMonitor) => change({ bar: { workspaces: { perMonitor } } })} />
         </SubRow>
-      </Card>
+      </Card> : null}
       <Card id="bar-clock" title={t.clock}>
-        <Row label={t.clockIcon}>
+        <SubRow open={hasBarEntry("clock")} label={t.clockIcon}>
           <Toggle label={t.clockIcon} checked={config.bar.clock.showIcon}
             onChange={(showIcon) => change({ bar: { clock: { showIcon } } })} />
-        </Row>
-        <Row label={t.clockDate}>
+        </SubRow>
+        <SubRow open={hasBarEntry("clock")} label={t.clockDate}>
           <Toggle label={t.clockDate} checked={config.bar.clock.showDate}
             onChange={(showDate) => change({ bar: { clock: { showDate } } })} />
-        </Row>
-        <Row label={t.clockSeconds}>
+        </SubRow>
+        <SubRow open={hasBarEntry("clock")} label={t.clockSeconds}>
           <Toggle label={t.clockSeconds} checked={config.bar.clock.showSeconds}
             onChange={(showSeconds) => change({ bar: { clock: { showSeconds } } })} />
-        </Row>
+        </SubRow>
         <Row label={t.clock12}>
           <Toggle label={t.clock12} checked={config.services.useTwelveHourClock}
             onChange={(useTwelveHourClock) => change({ services: { useTwelveHourClock } })} />
@@ -1000,7 +949,7 @@ export function App() {
             value={Math.round((config.dashboard.scale ?? 1) * 100)}
             onChange={(v) => change({ dashboard: { scale: v / 100 } })} />
         </SubRow>
-        <Row label={t.side}>
+        <SubRow open={config.dashboard.enabled} label={t.side}>
           <Segmented label={t.side} value={config.dashboard.side}
             options={[
               { value: "top", label: t.barSideTop },
@@ -1009,8 +958,8 @@ export function App() {
               { value: "right", label: t.barSideRight },
             ]}
             onChange={(side) => change({ dashboard: { side } })} />
-        </Row>
-        <Row label={t.performanceLayout} hint={t.performanceLayoutHint}>
+        </SubRow>
+        <SubRow open={config.dashboard.enabled && (config.dashboard.sections ?? ["performance"]).includes("performance")} label={t.performanceLayout} hint={t.performanceLayoutHint}>
           <Select label={t.performanceLayout} value={config.dashboard.performanceStyle ?? "rings"}
             options={[
               { value: "rings", label: t.performanceOrbit },
@@ -1018,7 +967,7 @@ export function App() {
               { value: "caelestia", label: t.performanceCaelestia },
             ]}
             onChange={(performanceStyle) => change({ dashboard: { performanceStyle: performanceStyle as "rings" | "tiles" | "caelestia" } })} />
-        </Row>
+        </SubRow>
       </Card>
       <Card id="music" title={t.musicTitle}>
         <Row label={t.lyricsIsland} hint={t.lyricsIslandHint}>
@@ -1030,21 +979,21 @@ export function App() {
             options={LYRICS_ANIMATIONS.map((value) => ({ value, label: lyricsAnimationLabel(t, value) }))}
             onChange={(lyricsAnimation) => change({ dashboard: { lyricsAnimation } })} />
         </SubRow>
-        <Row label={t.mediaStyle}>
+        <SubRow open={config.dashboard.enabled && (config.dashboard.sections ?? ["media"]).includes("media")} label={t.mediaStyle}>
           <Select label={t.mediaStyle} value={config.dashboard.mediaStyle ?? "front"}
             options={[
               { value: "front", label: t.mediaFront },
               { value: "classic", label: t.mediaClassic },
             ]}
             onChange={(mediaStyle) => change({ dashboard: { mediaStyle: mediaStyle as "front" | "classic" } })} />
-        </Row>
+        </SubRow>
       </Card>
       <Card id="launcher" title={t.launcher}>
         <Row label={t.enabled} hint={t.launcherHint}>
           <Toggle label={t.launcher} checked={config.launcher.enabled}
             onChange={(enabled) => change({ launcher: { enabled } })} />
         </Row>
-        <Row label={t.side}>
+        <SubRow open={config.launcher.enabled} label={t.side}>
           <Segmented label={t.side} value={config.launcher.side}
             options={[
               { value: "bottom", label: t.barSideBottom },
@@ -1053,11 +1002,11 @@ export function App() {
               { value: "right", label: t.barSideRight },
             ]}
             onChange={(side) => change({ launcher: { side } })} />
-        </Row>
-        <Row label={t.calculator}>
+        </SubRow>
+        <SubRow open={config.launcher.enabled} label={t.calculator}>
           <Toggle label={t.calculator} checked={config.launcher.enableCalculator}
             onChange={(enableCalculator) => change({ launcher: { enableCalculator } })} />
-        </Row>
+        </SubRow>
       </Card>
     </>,
     sound: <>
@@ -1066,19 +1015,19 @@ export function App() {
           <Toggle label={t.osd} checked={config.osd.enabled}
             onChange={(enabled) => change({ osd: { enabled } })} />
         </Row>
-        <Row label={t.hideDelay}>
+        <SubRow open={config.osd.enabled} label={t.hideDelay}>
           <Stepper label={t.hideDelay} min={500} max={8000} step={500} value={config.osd.hideDelay}
             format={(v) => `${(v / 1000).toFixed(1)} s`} onChange={(hideDelay) => change({ osd: { hideDelay } })} />
-        </Row>
-        <Row label={t.brightness}>
+        </SubRow>
+        <SubRow open={config.osd.enabled} label={t.brightness}>
           <Toggle label={t.brightness} checked={config.osd.enableBrightness}
             onChange={(enableBrightness) => change({ osd: { enableBrightness } })} />
-        </Row>
-        <Row label={t.mixer} hint={t.mixerHint}>
+        </SubRow>
+        <SubRow open={config.osd.enabled} label={t.mixer} hint={t.mixerHint}>
           <Toggle label={t.mixer} checked={config.osd.enableMixer ?? true}
             onChange={(enableMixer) => change({ osd: { enableMixer } })} />
-        </Row>
-        <Row label={t.osdPosition} hint={t.osdPositionHint}>
+        </SubRow>
+        <SubRow open={config.osd.enabled} label={t.osdPosition} hint={t.osdPositionHint}>
           <Segmented<"top" | "center" | "bottom"> label={t.osdPosition} value={config.osd.position ?? "center"}
             options={[
               { value: "top", label: t.osdTop },
@@ -1086,7 +1035,7 @@ export function App() {
               { value: "bottom", label: t.osdBottom },
             ]}
             onChange={(position) => change({ osd: { position } })} />
-        </Row>
+        </SubRow>
       </Card>
       <Card id="audio" title={t.audio}>
         <Row label={t.maxVolume}>
@@ -1131,19 +1080,6 @@ export function App() {
             onChange={(performance) => change({ appearance: { performance } })} />
           <p className="card-note">{t.performanceHint}</p>
         </div>
-      </Card>
-      <Card id="performance-quick" title={t.performanceDisableEffects}>
-        <Row label={t.performanceDisableEffects} hint={t.performanceEffectsHint}>
-          <button type="button" className="tonal-button" onClick={() => change({
-            appearance: {
-              neonFrame: false,
-              transparency: { enabled: false },
-              startupAnimation: false,
-              shutdownAnimation: false,
-            },
-            launcher: { galleryAnimation: false },
-          })}>{t.performanceDisableEffects}</button>
-        </Row>
       </Card>
     </>,
     general: <>
