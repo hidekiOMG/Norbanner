@@ -1105,6 +1105,75 @@ pub(crate) fn plays_from(app_id: &str, source: &str) -> bool {
     !leaf.is_empty() && stem(leaf) == stem(&source)
 }
 
+/// Rank the actual session identity above a browser-host fallback.
+fn player_match_rank(app_id: &str, source: &str) -> u8 {
+    let id = app_id.to_lowercase();
+    let source = source.to_lowercase();
+    let id = id.strip_prefix("shell:appsfolder\\").unwrap_or(&id);
+    let source = source.strip_prefix("shell:appsfolder\\").unwrap_or(&source);
+    if id.is_empty() || source.is_empty() {
+        return 0;
+    }
+    let id_leaf = id.rsplit(['\\', '/']).next().unwrap_or_default();
+    let source_leaf = source.rsplit(['\\', '/']).next().unwrap_or_default();
+    if id == source || id_leaf.trim_end_matches(".exe") == source_leaf.trim_end_matches(".exe") {
+        return 3;
+    }
+    // Two different installed web apps in the same browser are not the
+    // same player, even if their processes share chrome.exe.
+    if id_leaf.contains("._crx_") && source_leaf.contains("._crx_") {
+        return 0;
+    }
+    if plays_from(app_id, source) {
+        if source.contains('!') { 2 } else { 1 }
+    } else {
+        0
+    }
+}
+
+fn generic_browser_source(source: &str) -> bool {
+    let source = source.to_lowercase();
+    let leaf = source.rsplit(['\\', '/']).next().unwrap_or_default();
+    matches!(leaf.trim_end_matches(".exe"),
+        "chrome" | "chromium" | "msedge" | "brave" | "firefox" | "opera" | "vivaldi")
+}
+
+fn player_title_matches(window_title: &str, song: &str) -> bool {
+    let song = song.trim().to_lowercase();
+    song.chars().count() >= 4 && window_title.to_lowercase().contains(&song)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PlayerWindow {
+    hwnd: isize,
+    desktop: usize,
+    rank: u8,
+    title_matches: bool,
+    minimized: bool,
+}
+
+/// Choose one real window: no empty pinned groups and no activation of all
+/// Chrome windows at once. With a generic browser identity, a matching song
+/// title can distinguish a web app from a separate browsing window.
+fn choose_player_window(
+    windows: &[PlayerWindow],
+    generic_browser: bool,
+    desktop: usize,
+    foreground: isize,
+) -> Option<PlayerWindow> {
+    windows.iter().copied().enumerate().filter(|(_, w)| w.rank > 0 && w.hwnd != 0)
+        .max_by_key(|(i, w)| (
+            if generic_browser { 0 } else { w.rank },
+            w.title_matches,
+            w.rank,
+            w.desktop == desktop,
+            w.hwnd == foreground && !w.minimized,
+            !w.minimized,
+            std::cmp::Reverse(*i),
+        ))
+        .map(|(_, w)| w)
+}
+
 /// Minimize only the matched, visible foreground player window. A grouped
 /// browser may have other windows; never put those away as a side effect.
 fn player_window_to_minimize(
@@ -1261,6 +1330,7 @@ pub struct App {
     /// The app Win+number last started and when: while it has no window
     /// yet, pressing again must not start it once more.
     app_key_launch: Option<(String, Instant)>,
+    player_launch: Option<(String, Instant)>,
     desktops_watch: Option<RegistryWatch>,
     /// `Control Panel\Desktop`, where Windows records the wallpaper however
     /// it is changed (Settings, slideshow, Spotlight, another app).
@@ -1482,6 +1552,7 @@ impl App {
             lyrics: crate::lyrics::Fetcher::start(control, WM_LYRICS),
             lyrics_offsets: std::collections::HashMap::new(),
             app_key_launch: None,
+            player_launch: None,
             preview_counter: 0,
             wave_running: false,
             desktops_watch: RegistryWatch::new(
@@ -2173,7 +2244,19 @@ impl App {
                 self.pending_activation = Some((desktop, windows));
             }
         }
+        // A window of the active player disappeared: ask Windows to
+        // recheck its session immediately. Do not infer that playback
+        // stopped from the window alone (tray playback is legitimate).
+        let lost_player_window = self.state.media.as_ref().is_some_and(|track| {
+            self.state.desktop_apps.iter().flatten().any(|app| {
+                player_match_rank(&app.app_id, &track.app) > 0
+                    && app.windows.iter().any(|hwnd| !alive_windows.contains(hwnd))
+            })
+        });
         self.state.desktop_apps = apps;
+        if lost_player_window && let Some(watch) = &self.media {
+            watch.revalidate();
+        }
         self.state.window_monitors = self.window_monitors();
         self.sync_window_panels();
         self.mark_all_dirty();
@@ -5480,51 +5563,83 @@ impl App {
     }
 
     /// Brings the app that is playing to the front, on whatever desktop it
-    /// is; opens it when it has no window. Only the bar's music item
-    /// toggles it away when its window is already in front.
+    /// is. The bar can also minimize that single foreground player window.
     fn open_player(&mut self, toggle: bool) {
-        let Some(source) = self.state.media.as_ref().map(|t| t.app.clone()) else {
+        let Some((source, title)) = self.state.media.as_ref()
+            .map(|t| (t.app.clone(), t.title.clone())) else {
             return;
         };
         if source.is_empty() {
             return;
         }
-        let found = self
-            .state
-            .desktop_apps
-            .iter()
-            .enumerate()
-            .find_map(|(desktop, apps)| {
-                apps.iter()
-                    .find(|app| plays_from(&app.app_id, &source))
-                    .map(|app| (desktop, app.windows.clone()))
-            });
-        self.close_keyboard_drawers();
-        match found {
-            Some((desktop, windows)) if !windows.is_empty() => {
-                if desktop == self.state.desktops.current {
-                    let front = tracker::foreground_window();
-                    // SAFETY: A read-only query; a missing handle reads false.
-                    let minimized = unsafe {
-                        windows::Win32::UI::WindowsAndMessaging::IsIconic(HWND(front as *mut _))
-                    }.as_bool();
-                    if let Some(window) = player_window_to_minimize(toggle, &windows, front, minimized) {
-                        shell_launcher::minimize(&[window]);
-                    } else {
-                        shell_launcher::activate(&windows);
-                    }
-                } else {
-                    self.pending_activation = Some((desktop, windows));
-                    desktops::go_to(desktop);
+
+        // The taskbar groups can include pins with no windows and cached
+        // browser aliases. Read actual windows once, only on this click.
+        let desktop = self.state.desktops.current;
+        let windows: Vec<_> = self.tracker.list_with_workspaces(true).into_iter()
+            .filter_map(|w| {
+                let rank = player_match_rank(&w.app_id, &source);
+                if rank == 0 {
+                    return None;
                 }
-            }
-            _ => {
-                // No window: open it (Store and web apps by their id).
-                let id = if source.to_lowercase().ends_with(".exe") {
-                    source
+                let on = self.window_desktops.as_ref()
+                    .and_then(|d| d.desktop_of(w.hwnd))
+                    .and_then(|id| self.state.desktops.list.iter().position(|d| d.id == id))
+                    .unwrap_or(desktop);
+                Some(PlayerWindow {
+                    hwnd: w.hwnd,
+                    desktop: on,
+                    rank,
+                    title_matches: player_title_matches(&tracker::title(w.hwnd), &title),
+                    minimized: w.minimized,
+                })
+            }).collect();
+        let front = tracker::foreground_window();
+        let generic_browser = generic_browser_source(&source);
+        let found = choose_player_window(&windows, generic_browser, desktop, front);
+        self.close_keyboard_drawers();
+        if let Some(target) = found {
+            self.player_launch = None;
+            if target.desktop == desktop {
+                // A generic browser session may not identify its exact
+                // window. Do not hide a potentially unrelated Chrome window
+                // if several plausible windows remain indistinguishable.
+                let toggle = toggle && (target.title_matches || windows.len() == 1
+                    || (!generic_browser && target.rank >= 2));
+                if let Some(window) = player_window_to_minimize(toggle, &[target.hwnd], front, target.minimized) {
+                    shell_launcher::minimize(&[window]);
                 } else {
-                    format!("shell:AppsFolder\\{source}")
-                };
+                    // Claim the click before the asynchronous restore/focus
+                    // instead of requiring a second click from the bar.
+                    shell_launcher::claim_input();
+                    shell_launcher::activate(&[target.hwnd]);
+                }
+            } else {
+                shell_launcher::claim_input();
+                self.pending_activation = Some((target.desktop, vec![target.hwnd]));
+                desktops::go_to(target.desktop);
+            }
+            return;
+        }
+
+        // A background/tray player can have no visible window. Launch only
+        // a positively identified installed app, never a guessed executable
+        // name or a different web app. Repeated clicks are coalesced.
+        if let Some(watch) = &self.media {
+            watch.revalidate();
+        }
+        let mut installed: Vec<_> = self.state.apps.iter()
+            .map(|app| (&app.id, player_match_rank(&app.id, &source)))
+            .filter(|(_, rank)| *rank >= 2).collect();
+        installed.sort_by_key(|(_, rank)| std::cmp::Reverse(*rank));
+        let installed = installed.first().and_then(|(id, rank)| {
+            (!installed.iter().skip(1).any(|(other, r)| r == rank && other != id))
+                .then(|| (*id).clone())
+        });
+        if let Some(id) = installed {
+            let now = Instant::now();
+            if !starting(self.player_launch.as_ref(), &id, now) {
+                self.player_launch = Some((id.clone(), now));
                 self.perform(Action::Launch(id));
             }
         }
@@ -8035,6 +8150,29 @@ mod tests {
         assert_eq!(player_window_to_minimize(true, &group, 33, false), None);
         assert_eq!(player_window_to_minimize(true, &[], 11, false), None);
         assert_eq!(player_window_to_minimize(true, &[0], 0, false), None);
+    }
+
+    #[test]
+    fn music_widget_toggle_prefers_exact_web_app_over_browser_and_other_web_apps() {
+        let source = "Chrome._crx_music";
+        assert_eq!(player_match_rank(r"shell:AppsFolder\Chrome._crx_music", source), 3);
+        assert_eq!(player_match_rank(r"c:\program files\google\chrome\application\chrome.exe", source), 1);
+        assert_eq!(player_match_rank(r"shell:AppsFolder\Chrome._crx_different", source), 0);
+        let normal = PlayerWindow { hwnd: 1, desktop: 0, rank: 1, title_matches: false, minimized: false };
+        let player = PlayerWindow { hwnd: 2, desktop: 0, rank: 3, title_matches: false, minimized: true };
+        assert_eq!(choose_player_window(&[normal, player], false, 0, 1), Some(player));
+        assert_eq!(player_window_to_minimize(true, &[player.hwnd], 1, false), None);
+    }
+
+    #[test]
+    fn music_widget_toggle_generic_browser_uses_the_matching_song_window() {
+        let browser = PlayerWindow { hwnd: 1, desktop: 0, rank: 3, title_matches: false, minimized: false };
+        let music = PlayerWindow { hwnd: 2, desktop: 0, rank: 1, title_matches: true, minimized: true };
+        assert!(player_title_matches("A detected song - YouTube Music", "A detected song"));
+        assert!(!player_title_matches("Unrelated - Chrome", "A detected song"));
+        assert_eq!(choose_player_window(&[browser, music], true, 0, 1), Some(music));
+        assert_eq!(choose_player_window(&[browser, music], true, 0, 2), Some(music));
+        assert_eq!(choose_player_window(&[], true, 0, 0), None);
     }
 
     #[test]

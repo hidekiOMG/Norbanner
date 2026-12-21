@@ -256,6 +256,12 @@ impl Watch {
         self.state.lock().ok().and_then(|state| state.clone())
     }
 
+    /// A player window disappeared or could not be found. Revalidate the
+    /// Windows session on its worker, not the UI or window tracker thread.
+    pub fn revalidate(&self) {
+        self.events.mark(SESSION | PLAYBACK | TRACK);
+    }
+
     /// Subscribe only while the music popup is visible. Closing it also stops
     /// timeline reads, independently of the existing metadata/playback watch.
     pub fn show_progress(&self, visible: bool) {
@@ -599,52 +605,58 @@ impl Drop for Current {
     }
 }
 
-/// Every media session Windows lists now.
-fn listed(manager: &Manager) -> Vec<Session> {
-    manager
-        .GetSessions()
-        .ok()
-        .map(|sessions| {
-            (0..sessions.Size().unwrap_or(0))
-                .filter_map(|i| sessions.GetAt(i).ok())
-                .collect()
-        })
-        .unwrap_or_default()
+/// Every media session Windows lists now. An enumeration error is not an
+/// authoritative empty list; wait out a short transient service failure.
+fn listed(manager: &Manager) -> Option<Vec<Session>> {
+    let sessions = manager.GetSessions().ok()?;
+    (0..sessions.Size().ok()?)
+        .map(|i| sessions.GetAt(i).ok())
+        .collect()
 }
 
-fn is_playing(session: &Session) -> bool {
+fn session_status(session: &Session) -> Status {
     session
         .GetPlaybackInfo()
         .and_then(|info| info.PlaybackStatus())
-        .is_ok_and(|status| status == Status::Playing)
+        .unwrap_or(Status::Closed)
 }
 
-/// The session to follow. Windows' own pick may move to another app (a
-/// paused browser tab) the moment the player pauses, which would make the
-/// player look gone; so the one followed stays while it is still listed,
-/// unless another starts playing.
-fn choose(manager: &Manager, following: Option<&Session>) -> Option<Session> {
-    let windows = manager.GetCurrentSession().ok();
-    if let Some(pick) = &windows
-        && is_playing(pick)
+fn active_status(status: Status) -> bool {
+    matches!(status, Status::Playing | Status::Paused | Status::Changing)
+}
+
+/// Select from the authoritative list only: GetCurrentSession can briefly
+/// return the old object even after a tab/player has been removed. Keep a
+/// real paused session, but never a stopped, closed or unlisted one.
+fn choose_listed<T: Clone + PartialEq>(
+    sessions: &[(T, Status)],
+    windows: Option<&T>,
+    following: Option<&T>,
+) -> Option<T> {
+    let status = |id: &T| sessions.iter().find(|(s, _)| s == id).map(|(_, status)| *status);
+    if let Some(pick) = windows
+        && status(pick) == Some(Status::Playing)
     {
         return Some(pick.clone());
     }
-    let sessions = listed(manager);
-    let playing = sessions.iter().find(|s| is_playing(s)).cloned();
+    let playing = sessions.iter().find(|(_, status)| *status == Status::Playing)
+        .map(|(session, _)| session.clone());
     if let Some(following) = following
-        && sessions.contains(following)
+        && status(following).is_some_and(active_status)
     {
-        return Some(
-            if is_playing(following) {
-                Some(following.clone())
-            } else {
-                playing
-            }
-            .unwrap_or_else(|| following.clone()),
-        );
+        return if status(following) == Some(Status::Playing) {
+            Some(following.clone())
+        } else {
+            playing.or_else(|| Some(following.clone()))
+        };
     }
-    playing.or(windows)
+    playing.or_else(|| windows.filter(|pick| status(pick).is_some_and(active_status)).cloned())
+}
+
+fn choose(manager: &Manager, sessions: &[Session], following: Option<&Session>) -> Option<Session> {
+    let windows = manager.GetCurrentSession().ok();
+    let statuses: Vec<_> = sessions.iter().map(|s| (s.clone(), session_status(s))).collect();
+    choose_listed(&statuses, windows.as_ref(), following)
 }
 
 struct Worker<'a> {
@@ -691,6 +703,12 @@ fn missing_track(track: Option<&Track>) -> bool {
     track.is_none_or(|track| track.title.is_empty())
 }
 
+/// Check membership/playback even with metadata cached. Only fetch media
+/// properties and artwork again when they are missing (or an event asks).
+fn recovery_flags(track: Option<&Track>) -> u8 {
+    SESSION | PLAYBACK | if missing_track(track) { TRACK } else { 0 }
+}
+
 impl Worker<'_> {
     fn run(self) {
         let Self {
@@ -726,47 +744,65 @@ impl Worker<'_> {
         // followed even when Windows' pick does not change.
         let mut watched: Vec<(Session, i64)> = Vec::new();
         events.mark(SESSION);
+        let mut next_recovery = Instant::now() + RECOVERY_POLL;
+        let mut list_failed_since: Option<Instant> = None;
         loop {
-            let timed_out = match inbox.recv_timeout(RECOVERY_POLL) {
-                Ok(()) => false,
-                Err(RecvTimeoutError::Timeout) => true,
+            // The periodic check has its own deadline, so timeline updates
+            // and command traffic cannot postpone it indefinitely.
+            match inbox.recv_timeout(next_recovery.saturating_duration_since(Instant::now())) {
+                Ok(()) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
-            };
+            }
             if window.load(Ordering::Acquire) == 0 {
                 break;
             }
             let mut dirty = events.dirty.swap(0, Ordering::AcqRel);
-            // A missed SessionsChanged event can otherwise leave the bar and
-            // desktop empty forever. Poll only while the track is missing;
-            // normal playback remains driven by events, as before.
-            if timed_out
-                && state
-                    .lock()
-                    .is_ok_and(|snapshot| missing_track(snapshot.as_ref()))
-            {
-                dirty |= SESSION | TRACK;
-            }
-            if timed_out && dirty == 0 {
-                continue;
+            let now = Instant::now();
+            if now >= next_recovery {
+                next_recovery = now + RECOVERY_POLL;
+                dirty |= state.lock().map_or(SESSION | PLAYBACK, |snapshot| recovery_flags(snapshot.as_ref()));
             }
             if dirty & (SESSION | PLAYBACK) != 0 {
-                if dirty & SESSION != 0 {
-                    for (session, token) in watched.drain(..) {
-                        let _ = session.RemovePlaybackInfoChanged(token);
+                let session = match listed(&manager) {
+                    Some(sessions) => {
+                        list_failed_since = None;
+                        // Reconcile subscriptions instead of tearing them all
+                        // down on every periodic check.
+                        watched.retain(|(session, token)| {
+                            if sessions.contains(session) {
+                                true
+                            } else {
+                                let _ = session.RemovePlaybackInfoChanged(*token);
+                                false
+                            }
+                        });
+                        for session in &sessions {
+                            if watched.iter().any(|(other, _)| other == session) {
+                                continue;
+                            }
+                            let others = events.clone();
+                            if let Ok(token) =
+                                session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+                                    others.mark(PLAYBACK);
+                                    Ok(())
+                                }))
+                            {
+                                watched.push((session.clone(), token));
+                            }
+                        }
+                        choose(&manager, &sessions, current.as_ref().map(|active| &active.session))
                     }
-                    for session in listed(&manager) {
-                        let others = events.clone();
-                        if let Ok(token) =
-                            session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
-                                others.mark(PLAYBACK);
-                                Ok(())
-                            }))
-                        {
-                            watched.push((session, token));
+                    None => {
+                        let started = *list_failed_since.get_or_insert(now);
+                        // Distinguish a brief RPC error from a dead service.
+                        // Stale UI is not kept forever when Windows stops answering.
+                        if now.saturating_duration_since(started) >= RECOVERY_POLL * 2 {
+                            None
+                        } else {
+                            current.as_ref().map(|active| active.session.clone())
                         }
                     }
-                }
-                let session = choose(&manager, current.as_ref().map(|active| &active.session));
+                };
                 if session.as_ref() != current.as_ref().map(|active| &active.session) {
                     generation = generation.wrapping_add(1);
                     current = session.map(|session| Current::new(session, events));
@@ -841,12 +877,36 @@ mod native_probe {
     use anyhow::Context;
 
     #[test]
-    fn recovery_polls_only_when_track_is_missing() {
-        assert!(missing_track(None));
+    fn media_session_lifecycle_revalidates_cached_tracks_without_reloading_artwork() {
+        assert_eq!(recovery_flags(None), SESSION | PLAYBACK | TRACK);
         let mut track = Track::default();
-        assert!(missing_track(Some(&track)));
+        assert_eq!(recovery_flags(Some(&track)), SESSION | PLAYBACK | TRACK);
         track.title = "A detected song".to_owned();
-        assert!(!missing_track(Some(&track)));
+        assert_eq!(recovery_flags(Some(&track)), SESSION | PLAYBACK);
+    }
+
+    #[test]
+    fn media_session_lifecycle_ignores_a_removed_windows_pick() {
+        let sessions = [(2, Status::Paused)];
+        assert_eq!(choose_listed(&sessions, Some(&1), Some(&1)), None);
+        assert_eq!(choose_listed::<i32>(&[], Some(&1), Some(&1)), None);
+        let sessions = [(2, Status::Playing)];
+        assert_eq!(choose_listed(&sessions, Some(&1), Some(&1)), Some(2));
+    }
+
+    #[test]
+    fn media_session_lifecycle_keeps_real_paused_and_background_playing_sessions() {
+        let sessions = [(1, Status::Paused), (2, Status::Paused)];
+        assert_eq!(choose_listed(&sessions, Some(&2), Some(&1)), Some(1));
+        let sessions = [(1, Status::Paused), (2, Status::Playing)];
+        assert_eq!(choose_listed(&sessions, Some(&1), Some(&1)), Some(2));
+        let sessions = [(1, Status::Playing), (2, Status::Paused)];
+        assert_eq!(choose_listed(&sessions, Some(&2), Some(&1)), Some(1));
+        // A genuine stop or close clears the current session without
+        // requiring the player process to terminate.
+        for status in [Status::Stopped, Status::Closed, Status::Opened] {
+            assert_eq!(choose_listed(&[(1, status)], Some(&1), Some(&1)), None);
+        }
     }
 
     #[test]
