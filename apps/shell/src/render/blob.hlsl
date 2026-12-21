@@ -381,9 +381,10 @@ float neonFalloff(float dist, float reach)
     return dist <= reach * 5.5 ? exp(-dist / reach) : 0.0;
 }
 
-// Keep the existing glass/drawer/bar outline as well as the monitor ring.
-// Combine with a maximum, not additive blending: where the two meet there
-// is no double brightness and no flash while the bar grows into the frame.
+// Only the physical monitor ring glows while the bar is attached. The
+// internal frame/hole edge (especially the line above a bottom bar) must
+// never become a second neon stripe. Drawer outlines are still visible;
+// the floating dock gets its own light using the exact material morph.
 float4 applyNeon(float4 base, float2 p, float d, bool liquidMode)
 {
     [branch]
@@ -391,20 +392,32 @@ float4 applyNeon(float4 base, float2 p, float d, bool liquidMode)
         return base;
     float width = max(neonParams.x, 0.5);
     float reach = max(neonParams.y, 1.0);
-    float surfaceDistance = abs(d);
+    float surfaceDistance = counts.x > 0.0 ? abs(d) : 1.0e4;
     float edgeDistance = perimeterDistance(p);
+    float limit = max(width, reach * 5.5);
     [branch]
-    if (min(surfaceDistance, edgeDistance) > max(width, reach * 5.5))
+    if (min(surfaceDistance, edgeDistance) > limit)
         return base;
 
-    float surfaceTube = saturate(1.0 - surfaceDistance / width);
+    // drawn() is already the glass bevel's local mask. It is zero on
+    // the bare frame, one on detached drawers, and scales a dock's
+    // contribution by counts.w, the very same geometric morph sample.
+    // Therefore at 0 the internal bar seam has no neon; while rounding,
+    // the light follows the real moving capsule and gradually appears.
+    float surfaceWeight = 0.0;
+    [branch]
+    if (counts.x > 0.0 && surfaceDistance <= limit)
+        surfaceWeight = drawn(p, d);
+    float surfaceTube = saturate(1.0 - surfaceDistance / width) * surfaceWeight;
     float edgeTube = saturate(1.0 - edgeDistance / width);
     // As before, a clear glass frame shows its hairline without a veil.
     float haloEnabled = liquidMode ? (1.0 - liquidHas.w * (1.0 - liquidTint.w)) : 1.0;
     float surfaceHalo = liquidMode
         ? neonFalloff(surfaceDistance, reach) * (d > 0.0 ? 0.45 : 0.6) * haloEnabled
         : neonFalloff(max(d, 0.0), reach) * step(-0.5, d) * 0.45;
+    surfaceHalo *= surfaceWeight;
     float edgeHalo = neonFalloff(edgeDistance, reach) * 0.45 * haloEnabled;
+    // Do not add the ring and the capsule at their junction: no flash.
     float strength = saturate(max(surfaceTube + surfaceHalo, edgeTube + edgeHalo)) * neonColor.a;
     float3 lit = lerp(neonColor.rgb, float3(1.0, 1.0, 1.0),
         max(surfaceTube, edgeTube) * 0.35);

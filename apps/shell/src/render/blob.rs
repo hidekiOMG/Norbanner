@@ -50,8 +50,8 @@ pub struct BlobScene {
     /// A line along the surface's edge (alpha 0: none), and its width.
     pub outline: Color,
     pub outline_width: f32,
-    /// The monitor perimeter and surface neon (alpha 0: none), its tube's
-    /// width and how far its glow reaches, in physical pixels.
+    /// The monitor perimeter, drawers and morphing dock's neon (alpha 0:
+    /// none); never the bare frame's internal edge. Physical pixel units.
     pub neon: Color,
     pub neon_width: f32,
     pub neon_reach: f32,

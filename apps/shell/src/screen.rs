@@ -1394,8 +1394,9 @@ impl Screen {
             }),
         };
         // The monitor perimeter is a visual effect in the shader, not a
-        // physical frame. The existing surface neon still outlines the dock
-        // and bubbles; both disappear with fullscreen apps and paused music.
+        // physical frame. No neon follows the internal seam of an attached
+        // bar; only drawer geometry and the morphing dock can add an outline.
+        // Both disappear with fullscreen apps and paused music.
         let mut blob_scene = blob_scene;
         if let Some(light) = crate::modules::neon::light(config, state, now)
             && self.scene.inner.w > 0.0
