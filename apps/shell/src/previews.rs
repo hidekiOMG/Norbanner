@@ -247,6 +247,27 @@ impl Peek {
     }
 }
 
+// Some borderless full-screen windows don't use Windows' maximize flag.
+// If the compositor reports a screen-sized source but the saved rectangle
+// is substantially smaller, do not shrink that source to its restore size.
+// Only use this fallback for minimized windows; normal visible windows keep
+// their exact recorded geometry. The actual drawing still preserves aspect.
+fn minimized_peek_bounds(saved: RECT, size: SIZE, work: RECT) -> RECT {
+    let ww = i64::from(work.right) - i64::from(work.left);
+    let wh = i64::from(work.bottom) - i64::from(work.top);
+    let sw = i64::from(saved.right) - i64::from(saved.left);
+    let sh = i64::from(saved.bottom) - i64::from(saved.top);
+    let nw = i64::from(size.cx);
+    let nh = i64::from(size.cy);
+    if ww > 0 && wh > 0 && sw > 0 && sh > 0
+        && nw * 100 >= ww * 96 && nh * 100 >= wh * 96
+        && (sw + 32 < nw.min(ww) || sh + 32 < nh.min(wh)) {
+        work
+    } else {
+        saved
+    }
+}
+
 // Keep the aspect ratio even on another monitor or a screen with a
 // different scale. Use the original normal position when available.
 fn peek_rect(source: RECT, size: SIZE, work: RECT) -> Option<RECT> {
@@ -294,7 +315,12 @@ impl LivePeek {
     fn show(request: PeekRequest) -> Option<Self> {
         use norbanner_shell::tracker;
         let source = HWND(request.source as *mut _);
-        let original = tracker::visible_rect(request.source)
+        // rcNormalPosition records the *unmaximized* position, even after
+        // minimizing a maximized window. Use the same restore-to-maximized
+        // geometry as the window transition code instead.
+        let visible = tracker::visible_rect(request.source);
+        let original = visible
+            .or_else(|| tracker::rect_before_minimize(request.source, None).map(|(_, shown)| shown))
             .or_else(|| tracker::normal_rect(request.source))?;
         // SAFETY: Create a private, nonactivating top-level tool window on
         // the shell's UI thread. No source window mutations are involved.
@@ -330,6 +356,11 @@ impl LivePeek {
             let thumb = DwmRegisterThumbnail(host, source).ok()?;
             live.thumbnail = Some(thumb);
             let size = DwmQueryThumbnailSourceSize(thumb).ok()?;
+            let original = if visible.is_none() {
+                minimized_peek_bounds(original, size, request.work)
+            } else {
+                original
+            };
             let rect = peek_rect(original, size, request.work)?;
             let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
             // Resize before registering the destination rectangle, while
@@ -395,5 +426,28 @@ mod window_peek_tests {
         let r = peek_rect(small, size, work).unwrap();
         assert_eq!((r.left, r.top, r.right, r.bottom), (-900, 50, -500, 275));
         assert!(peek_rect(small, SIZE { cx: 0, cy: 1080 }, work).is_none());
+    }
+
+    #[test]
+    fn window_peek_minimized_maximized_fills_work_area() {
+        let work = RECT { left: 0, top: 0, right: 1366, bottom: 710 };
+        let restore = RECT { left: 70, top: 234, right: 594, bottom: 506 };
+        let size = SIZE { cx: 1366, cy: 710 };
+        // The maximized placement from the tracker already covers the area.
+        let r = peek_rect(minimized_peek_bounds(work, size, work), size, work).unwrap();
+        assert_eq!((r.left, r.top, r.right, r.bottom), (0, 0, 1366, 710));
+        // A borderless app with a much smaller restore position may not
+        // advertise a maximize flag; its full native thumbnail still fits.
+        let r = peek_rect(minimized_peek_bounds(restore, size, work), size, work).unwrap();
+        assert_eq!((r.left, r.top, r.right, r.bottom), (0, 0, 1366, 710));
+        // A genuinely small window must not be enlarged.
+        let small_size = SIZE { cx: 524, cy: 272 };
+        let r = peek_rect(minimized_peek_bounds(restore, small_size, work), small_size, work).unwrap();
+        assert_eq!((r.left, r.top, r.right, r.bottom), (70, 234, 594, 506));
+        // Still preserve aspect when the source is the full physical screen.
+        let full_size = SIZE { cx: 1366, cy: 768 };
+        let r = peek_rect(minimized_peek_bounds(restore, full_size, work), full_size, work).unwrap();
+        assert_eq!(r.bottom - r.top, 710);
+        assert!((r.right - r.left - 1263).abs() <= 1);
     }
 }
