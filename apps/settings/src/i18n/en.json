@@ -249,6 +249,10 @@
     "Sky island"
   ],
   "barLogo": "Logo",
+  "barLogoSize": "Start button size",
+  "barLogoSizeSmall": "Small",
+  "barLogoSizeMedium": "Medium",
+  "barLogoSizeLarge": "Large",
   "barLogoHint": "Shown at the top of the bar; a PNG without background works best.",
   "logoChoose": "Choose image…",
   "logoReset": "Use Norbanner's",

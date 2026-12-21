@@ -249,6 +249,10 @@
     "جزيرة السماء"
   ],
   "barLogo": "الشعار",
+  "barLogoSize": "حجم زر البدء",
+  "barLogoSizeSmall": "صغير",
+  "barLogoSizeMedium": "متوسط",
+  "barLogoSizeLarge": "كبير",
   "barLogoHint": "يظهر أعلى الشريط؛ يُفضَّل PNG بلا خلفية.",
   "logoChoose": "اختيار صورة…",
   "logoReset": "استخدام شعار Norbanner",

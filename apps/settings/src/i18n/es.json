@@ -249,6 +249,10 @@
     "Isla del cielo"
   ],
   "barLogo": "Logo",
+  "barLogoSize": "Tamaño del botón de inicio",
+  "barLogoSizeSmall": "Pequeño",
+  "barLogoSizeMedium": "Mediano",
+  "barLogoSizeLarge": "Grande",
   "barLogoHint": "Se ve arriba en la barra; mejor un PNG sin fondo.",
   "logoChoose": "Elegir imagen…",
   "logoReset": "Usar el de Norbanner",

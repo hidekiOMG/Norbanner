@@ -78,6 +78,8 @@ export interface Config {
     persistent: boolean;
     /** Image file for the logo; empty uses Norbanner's. */
     logo: string;
+    /** Artwork scale only; the launcher's click target does not shrink. */
+    logoSize?: "small" | "medium" | "large";
     showOnHover: boolean;
     dragThreshold: number;
     entries: Entry[];

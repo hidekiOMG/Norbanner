@@ -249,6 +249,10 @@
     "आकाश द्वीप"
   ],
   "barLogo": "लोगो",
+  "barLogoSize": "स्टार्ट बटन का आकार",
+  "barLogoSizeSmall": "छोटा",
+  "barLogoSizeMedium": "मध्यम",
+  "barLogoSizeLarge": "बड़ा",
   "barLogoHint": "बार के ऊपर दिखता है; बिना पृष्ठभूमि वाला PNG सबसे अच्छा है।",
   "logoChoose": "छवि चुनें…",
   "logoReset": "Norbanner वाला उपयोग करें",

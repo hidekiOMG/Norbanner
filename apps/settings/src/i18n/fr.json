@@ -249,6 +249,10 @@
     "Île céleste"
   ],
   "barLogo": "Logo",
+  "barLogoSize": "Taille du bouton Démarrer",
+  "barLogoSizeSmall": "Petit",
+  "barLogoSizeMedium": "Moyen",
+  "barLogoSizeLarge": "Grand",
   "barLogoHint": "Affiché en haut de la barre ; un PNG sans fond rend mieux.",
   "logoChoose": "Choisir une image…",
   "logoReset": "Utiliser celui de Norbanner",

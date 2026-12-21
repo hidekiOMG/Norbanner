@@ -249,6 +249,10 @@
     "Ilha do céu"
   ],
   "barLogo": "Logo",
+  "barLogoSize": "Tamanho do botão Iniciar",
+  "barLogoSizeSmall": "Pequeno",
+  "barLogoSizeMedium": "Médio",
+  "barLogoSizeLarge": "Grande",
   "barLogoHint": "Aparece no topo da barra; um PNG sem fundo fica melhor.",
   "logoChoose": "Escolher imagem…",
   "logoReset": "Usar o do Norbanner",

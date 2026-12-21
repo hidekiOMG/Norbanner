@@ -288,6 +288,16 @@ section!(BarPopouts {
     status_icons: bool = true,
 });
 
+/// Size of the start-button artwork; the clickable bar slot stays fixed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BarLogoSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
 section!(
     /// The bar along one screen edge.
     Bar {
@@ -303,6 +313,7 @@ section!(
         /// An image file for the logo at the top (PNG with transparency
         /// works best); empty uses Norbanner's.
         logo: String = String::new(),
+        logo_size: BarLogoSize = BarLogoSize::Medium,
         show_on_hover: bool = true,
         drag_threshold: f32 = 20.0,
         entries: Vec<Entry> = entries(&[
@@ -1542,6 +1553,18 @@ mod tests {
         assert!(config.bar.persistent);
         let _ = fs::remove_dir_all(dir);
         Ok(())
+    }
+
+    #[test]
+    fn bar_logo_size_config_round_trip() {
+        let old: Config = serde_json::from_value(serde_json::json!({"bar": {"logo": "custom.png"}})).unwrap();
+        assert_eq!(old.bar.logo_size, BarLogoSize::Medium);
+        for (name, size) in [("small", BarLogoSize::Small), ("medium", BarLogoSize::Medium), ("large", BarLogoSize::Large)] {
+            let config: Config = serde_json::from_value(serde_json::json!({"bar": {"logoSize": name, "logo": "custom.png"}})).unwrap();
+            assert_eq!(config.bar.logo_size, size);
+            assert_eq!(config.bar.logo, "custom.png");
+            assert_eq!(serde_json::to_value(config).unwrap()["bar"]["logoSize"], name);
+        }
     }
 
     #[test]

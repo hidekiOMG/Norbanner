@@ -391,6 +391,7 @@ export function App() {
     { section: "bar", label: t.barCentered, target: "bar-position", keywords: "bar centered centrada" },
     { section: "bar", label: t.barFloatingDesktop, hint: t.barFloatingDesktopHint, target: "bar-position", keywords: "desktop floating rounded dock escritorio flotante redondeada circular" },
     { section: "bar", label: t.barLogo, target: "bar-logo", keywords: "logo icon imagen" },
+    { section: "bar", label: t.barLogoSize, target: "bar-logo", keywords: "start button size inicio tamaño" },
     { section: "bar", label: t.barEntries, target: "bar-elements", keywords: "bar items elementos iconos" },
     { section: "bar", label: t.workspaces, available: hasBarEntry("workspaces"), target: "bar-workspaces", keywords: "workspaces escritorios spaces" },
     { section: "bar", label: t.clock, target: "bar-clock", keywords: "clock reloj hora time" },
@@ -872,6 +873,15 @@ export function App() {
         </Row>
       </Card>
       <Card id="bar-logo" title={t.barLogo}>
+        <Row label={t.barLogoSize}>
+          <Segmented label={t.barLogoSize} value={config.bar.logoSize ?? "medium"}
+            options={[
+              { value: "small", label: t.barLogoSizeSmall },
+              { value: "medium", label: t.barLogoSizeMedium },
+              { value: "large", label: t.barLogoSizeLarge },
+            ]}
+            onChange={(logoSize) => change({ bar: { logoSize } })} />
+        </Row>
         <div className="logo-picker">
           <img className={config.bar.logo && customLogo ? "logo-preview" : "logo-preview brand-logo"}
             src={config.bar.logo ? customLogo ?? norbannerLogo : norbannerLogo} alt="" />

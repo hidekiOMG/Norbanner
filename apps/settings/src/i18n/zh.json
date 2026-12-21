@@ -249,6 +249,10 @@
     "天空之岛"
   ],
   "barLogo": "标志",
+  "barLogoSize": "开始按钮大小",
+  "barLogoSizeSmall": "小",
+  "barLogoSizeMedium": "中",
+  "barLogoSizeLarge": "大",
   "barLogoHint": "显示在栏的顶部；最好使用无背景的 PNG。",
   "logoChoose": "选择图片…",
   "logoReset": "使用 Norbanner 的",

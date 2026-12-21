@@ -46,8 +46,6 @@ pub struct BarState {
     pub battery: Option<Rect>,
     /// The unified system control capsule last frame, for the session bubble.
     pub power: Option<Rect>,
-    /// Hover opens the centre from its controls symbol, not other status controls.
-    pub control_hover: Option<Rect>,
     /// The app folders' tiles last frame (with each folder's place), and
     /// the + that makes one.
     pub folder_tiles: Vec<(Rect, usize)>,
@@ -81,7 +79,6 @@ impl Default for BarState {
             keyboard: None,
             battery: None,
             power: None,
-            control_hover: None,
             folder_tiles: Vec::new(),
             add_folder: None,
             folder_open: None,
@@ -509,7 +506,6 @@ pub(crate) fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize,
     state.keyboard = None;
     state.battery = None;
     state.power = None;
-    state.control_hover = None;
     // The items sit in the frame itself, whole or gathered in the middle:
     // the bar is one with it, with no pane, edge or island of its own.
     for (entry, slot) in entries.iter().zip(&slots) {
@@ -750,12 +746,23 @@ fn music(ui: &mut Ui, rect: Rect, along: Along) {
 
 static EQ_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
+/// Change only the artwork, not its reserved slot or hit region.
+fn logo_scale(size: norbanner_config::BarLogoSize, hovered: bool) -> f32 {
+    use norbanner_config::BarLogoSize::*;
+    let base = match size {
+        Small => 0.55,
+        Medium => 0.70,
+        Large => 0.82,
+    };
+    if hovered { base * (0.92 / 0.82) } else { base }
+}
+
 /// The logo, on its own (no background): the image set in `bar.logo`, or
 /// Norbanner's. It grows a little under the pointer. Click: the launcher.
 fn logo(ui: &mut Ui, rect: Rect) {
     let hovered = ui.hovered(rect);
     ui.click(rect, Action::ToggleLauncher);
-    let side = rect.w.min(rect.h) * if hovered { 0.92 } else { 0.82 };
+    let side = rect.w.min(rect.h) * logo_scale(ui.config.bar.logo_size, hovered);
     let image = rect.centered(side, side);
     if let Some(logo) = ui.state.logo.clone() {
         ui.p.image_fit(image_key(&format!("logo:{}", logo.width)), &logo, image);
@@ -1642,10 +1649,8 @@ fn status_icons(
     if grouped {
         state.power = Some(rect);
         ui.click(rect, Action::ToggleSession);
-        if ui.hovered(rect) {
-            ui.p.outline(rect, t.full, 1.0, pal.on_surface.with_alpha(0.24));
-        }
     }
+    let mut dedicated_hovered = false;
     let shown = if show_statuses { statuses(ui) } else { Vec::new() };
     let has_statuses = !shown.is_empty();
     let mut pos = along.span(rect).0 + t.padding.medium;
@@ -1717,10 +1722,17 @@ fn status_icons(
         }
         if let Some(action) = status_action(status, grouped) {
             ui.click(cell, action);
+            if grouped && ui.hovered(cell) {
+                dedicated_hovered = true;
+                ui.p.outline(cell, t.full, 1.0, pal.on_surface.with_alpha(0.24));
+            }
         }
         pos += len;
     }
     if grouped {
+        if ui.hovered(rect) && !dedicated_hovered {
+            ui.p.outline(rect, t.full, 1.0, pal.on_surface.with_alpha(0.24));
+        }
         // The controls symbol is always present, even on a desktop PC or
         // with every status indicator hidden by the user's settings.
         let (cx, cy) = if !has_statuses {
@@ -1732,16 +1744,6 @@ fn status_icons(
                 Along::Horizontal => (centre, rect.center().1),
             }
         };
-        state.control_hover = Some(if !has_statuses {
-            rect
-        } else {
-            // Include the padding beside the symbol, but never the keyboard
-            // or other indicators earlier in the capsule.
-            match along {
-                Along::Vertical => Rect::new(rect.x, pos, rect.w, (rect.bottom() - pos).max(0.0)),
-                Along::Horizontal => Rect::new(pos, rect.y, (rect.right() - pos).max(0.0), rect.h),
-            }
-        });
         control_glyph(ui, cx, cy, t.icon.small, pal.on_surface);
     }
 }
@@ -1787,6 +1789,16 @@ pub fn avatar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_logo_size_keeps_artwork_within_slot() {
+        use norbanner_config::BarLogoSize::*;
+        for hovered in [false, true] {
+            assert!(logo_scale(Small, hovered) < logo_scale(Medium, hovered));
+            assert!(logo_scale(Medium, hovered) < logo_scale(Large, hovered));
+            assert!(logo_scale(Large, hovered) <= 1.0);
+        }
+    }
 
     #[test]
     fn control_centre_group_merges_without_changing_saved_order() {

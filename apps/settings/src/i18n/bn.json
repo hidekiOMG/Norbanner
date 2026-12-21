@@ -249,6 +249,10 @@
     "আকাশ দ্বীপ"
   ],
   "barLogo": "লোগো",
+  "barLogoSize": "স্টার্ট বোতামের আকার",
+  "barLogoSizeSmall": "ছোট",
+  "barLogoSizeMedium": "মাঝারি",
+  "barLogoSizeLarge": "বড়",
   "barLogoHint": "বারের উপরে দেখায়; পটভূমিহীন PNG সবচেয়ে ভালো।",
   "logoChoose": "ছবি বেছে নিন…",
   "logoReset": "Norbanner-এরটি ব্যবহার করুন",
