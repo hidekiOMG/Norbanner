@@ -142,6 +142,9 @@ const TIMER_NUMBERS: usize = 44;
 /// Rechecks the panel's activation strip when its hover delay expires.
 const TIMER_DASHBOARD_DWELL: usize = 45;
 const TIMER_WINDOW_PEEK: usize = 46;
+const TIMER_DESKTOP_REVEAL: usize = 47;
+const DESKTOP_REVEAL_WINDOW: Duration = Duration::from_millis(700);
+const DESKTOP_REVEAL_TICK: u32 = 35;
 /// Start reaches the front a little before Windows says it is open.
 const START_CHECKS: u8 = 8;
 /// How long the launcher holds on to the keyboard after taking Start's
@@ -1281,6 +1284,8 @@ pub struct App {
     screens: Vec<Screen>,
     /// Norbanner's desktop, one layer per screen (see `desk`).
     desks: Vec<crate::desktop::DesktopLayer>,
+    /// Short-lived native Show Desktop repair, independent of window-list debounce.
+    desktop_reveal_until: Option<Instant>,
     /// The desktop is being edited.
     desk_editing: bool,
     /// How far each box is scrolled, by category key (not saved).
@@ -1535,6 +1540,7 @@ impl App {
             control,
             screens: Vec::new(),
             desks: Vec::new(),
+            desktop_reveal_until: None,
             desk_editing: false,
             fence_scroll: std::collections::BTreeMap::new(),
             desk_note: None,
@@ -2501,6 +2507,47 @@ impl App {
                 screen.desktop_bar_blocker = blocker;
                 screen.dirty = true;
             }
+        }
+    }
+
+    /// Recheck the actual desktop stacking and coverage; never restore or
+    /// minimize an application or change the user's foreground window.
+    fn repair_desktop_reveal(&mut self) {
+        if self.desks.is_empty() {
+            return;
+        }
+        self.keep_desks_low();
+        let was_covered = self.desks.iter().all(|d| d.covered && !d.raised());
+        for desk in &mut self.desks {
+            desk.check_covered();
+        }
+        let covered = self.desks.iter().all(|d| d.covered && !d.raised());
+        if covered != was_covered && !self.config.desktop.live_wallpaper.is_empty() {
+            self.sync_live();
+        }
+    }
+
+    fn begin_desktop_reveal(&mut self, now: Instant) {
+        if self.desks.is_empty() || self.desktop_reveal_until.is_some() {
+            return;
+        }
+        self.repair_desktop_reveal();
+        self.desktop_reveal_until = Some(now + DESKTOP_REVEAL_WINDOW);
+        // SAFETY: A bounded timer on our own control window.
+        unsafe {
+            SetTimer(Some(self.control), TIMER_DESKTOP_REVEAL, DESKTOP_REVEAL_TICK, None);
+        }
+    }
+
+    fn desktop_reveal_tick(&mut self, now: Instant) {
+        if self.desktop_reveal_until.is_none() {
+            return;
+        }
+        self.repair_desktop_reveal();
+        // Stop even if Explorer is slow or another wallpaper owns the desktop.
+        if !desktop_reveal_pending(self.desktop_reveal_until, now) || self.desks.is_empty() {
+            self.desktop_reveal_until = None;
+            unsafe { let _ = KillTimer(Some(self.control), TIMER_DESKTOP_REVEAL); }
         }
     }
 
@@ -5007,7 +5054,12 @@ impl App {
                 norbanner_shell::sound::stop();
                 self.mark_all_dirty();
             }
-            Action::ActivateApp { desktop, windows } => self.activate_app(desktop, &windows),
+            Action::ActivateApp { desktop, windows } => {
+                // The no-activate bar receives the click without stealing focus.
+                // Match the existing keyboard and music-widget activation path.
+                shell_launcher::claim_input();
+                self.activate_app(desktop, &windows);
+            }
             Action::StepDesktop(delta) => desktops::step(delta),
             Action::Media(control) => {
                 if let (Some(watch), Some(track)) = (&self.media, &self.state.media) {
@@ -5911,7 +5963,7 @@ impl App {
         let now = Instant::now();
         if matches!(&event, Event::MouseDown { .. } | Event::PointerPressed { .. }
             | Event::Key { .. } | Event::SuperTap | Event::Workspace(_) | Event::AppKey { .. }
-            | Event::DisplayChange | Event::Quit | Event::Foreground) {
+            | Event::DisplayChange | Event::Quit | Event::Foreground | Event::DesktopReveal) {
             self.peek.suppress();
         }
         // The desktop's own windows.
@@ -6100,9 +6152,11 @@ impl App {
                     return;
                 }
                 if let (Some(pressed), Some(released)) = (pressed, released)
-                    && pressed == released
+                    && same_click_target(&pressed, &released)
                 {
-                    self.perform(pressed);
+                    // A window reorder between press and release is not a
+                    // different app. Use the latest order for activation.
+                    self.perform(released);
                 }
             }
             Event::Wheel { hwnd, x, y, delta } => {
@@ -6409,18 +6463,11 @@ impl App {
                 }
                 self.refresh_desktops();
                 self.see_maximized();
-                self.keep_desks_low();
+                self.repair_desktop_reveal();
                 self.repair_taskbar_visibility();
                 self.refresh_desktop_dock();
-                let was_covered = self.desks.iter().all(|d| d.covered && !d.raised());
-                for desk in &mut self.desks {
-                    desk.check_covered();
-                }
-                let covered = self.desks.iter().all(|d| d.covered && !d.raised());
-                if covered != was_covered && !self.config.desktop.live_wallpaper.is_empty() {
-                    self.sync_live();
-                }
             }
+            Event::Timer(TIMER_DESKTOP_REVEAL) => self.desktop_reveal_tick(now),
             Event::Timer(TIMER_WALLPAPER) => {
                 // SAFETY: One-shot: stop it.
                 unsafe {
@@ -6511,11 +6558,9 @@ impl App {
                 }
                 self.refresh_keyboard();
                 self.refresh_active();
-                self.keep_desks_low();
-                for desk in &mut self.desks {
-                    desk.check_covered();
-                }
+                self.repair_desktop_reveal();
             }
+            Event::DesktopReveal => self.begin_desktop_reveal(now),
             Event::WindowsChanged => {
                 // Bursts of window events: refresh once they settle.
                 // SAFETY: Timer on our own window.
@@ -8079,6 +8124,26 @@ impl Drop for App {
     }
 }
 
+fn desktop_reveal_pending(until: Option<Instant>, now: Instant) -> bool {
+    until.is_some_and(|deadline| now < deadline)
+}
+
+fn same_click_target(pressed: &Action, released: &Action) -> bool {
+    if pressed == released {
+        return true;
+    }
+    // A grouped app's window order can change during an ordinary mouse
+    // click. Never accept a different workspace, window set or action.
+    match (pressed, released) {
+        (Action::ActivateApp { desktop: a, windows: before },
+         Action::ActivateApp { desktop: b, windows: after }) => {
+            a == b && !before.is_empty() && before.len() == after.len()
+                && before.iter().all(|w| after.contains(w))
+        }
+        _ => false,
+    }
+}
+
 /// Asks a yes/no question in Windows' own dialog. "No" is the answer of a
 /// stray Enter.
 fn confirm(title: &str, body: &str) -> bool {
@@ -8148,6 +8213,28 @@ fn wake(control: isize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_reveal_stops_at_deadline_and_is_idle_otherwise() {
+        let now = Instant::now();
+        let until = now + DESKTOP_REVEAL_WINDOW;
+        assert!(!desktop_reveal_pending(None, now));
+        assert!(desktop_reveal_pending(Some(until), now));
+        assert!(desktop_reveal_pending(Some(until), until - Duration::from_millis(1)));
+        assert!(!desktop_reveal_pending(Some(until), until));
+        assert!(!desktop_reveal_pending(Some(until), until + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn taskbar_click_keeps_target_when_window_order_changes() {
+        let group = |desktop, windows| Action::ActivateApp { desktop, windows };
+        let a = group(0, vec![11, 22]);
+        assert!(same_click_target(&a, &group(0, vec![22, 11])));
+        assert!(!same_click_target(&a, &group(1, vec![22, 11])));
+        assert!(!same_click_target(&a, &group(0, vec![11, 33])));
+        assert!(!same_click_target(&a, &group(0, vec![11])));
+        assert!(!same_click_target(&a, &Action::Launch("example".into())));
+    }
 
     #[test]
     fn control_centre_hover_open_dismiss_and_leave() {

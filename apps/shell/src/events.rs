@@ -70,6 +70,8 @@ pub enum Event {
     VolumeKey(i32),
     Hotkey(i32),
     Foreground,
+    /// Win+D is still handled by Windows; refresh our wallpaper layer as it settles.
+    DesktopReveal,
     /// The mouse moved somewhere on the screen (raw input): time to look
     /// where the pointer is.
     PointerMoved,
@@ -100,7 +102,7 @@ pub fn push(event: Event) {
         {
             q.pop_back();
         }
-        if matches!(event, Event::WindowsChanged | Event::Foreground) && q.contains(&event) {
+        if matches!(event, Event::WindowsChanged | Event::Foreground | Event::DesktopReveal) && q.contains(&event) {
             return;
         }
         q.push_back(event);

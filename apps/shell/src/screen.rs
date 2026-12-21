@@ -62,6 +62,42 @@ use crate::{
     ui::{Ctx, Hit, HitKind, Ui},
 };
 
+/// A conservative rounded cutout, not the panel's rectangular bounds.
+/// At most nine disjoint strips: the desktop's existing rectangular
+/// clear/paint path stays cheap and does not wipe the visible outer corners.
+fn rounded_glass_mask(blob: Blob, inner: Rect) -> Vec<Rect> {
+    const BANDS: usize = 4;
+    let r = blob.rect;
+    if r.w <= 1.0 || r.h <= 1.0 {
+        return Vec::new();
+    }
+    let radius = blob.radius.min(r.w * 0.5).min(r.h * 0.5).max(0.0);
+    let mut out = Vec::with_capacity(2 * BANDS + 1);
+    let mut strip = |left: f32, top: f32, right: f32, bottom: f32| {
+        let x = left.max(inner.x);
+        let y = top.max(inner.y);
+        let w = right.min(inner.right()) - x;
+        let h = bottom.min(inner.bottom()) - y;
+        if w > 0.0 && h > 0.0 {
+            out.push(Rect::new(x, y, w, h));
+        }
+    };
+    // Full-width middle, then paired conservative corner strips.
+    strip(r.x, r.y + radius, r.right(), r.bottom() - radius);
+    if radius > 0.0 {
+        let step = radius / BANDS as f32;
+        for i in 0..BANDS {
+            let near = i as f32 * step;
+            let far = (i + 1) as f32 * step;
+            let dy = radius - near;
+            let inset = radius - (radius * radius - dy * dy).max(0.0).sqrt();
+            strip(r.x + inset, r.y + near, r.right() - inset, r.y + far);
+            strip(r.x + inset, r.bottom() - far, r.right() - inset, r.bottom() - near);
+        }
+    }
+    out
+}
+
 pub(crate) const CLASS: windows::core::PCWSTR = w!("NorbannerShellSurface");
 /// Not in `WindowsAndMessaging` (it lives with the common controls).
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -1710,15 +1746,7 @@ impl Screen {
         let inner = self.scene.inner;
         self.open_panels()
             .filter_map(|p| p.blob)
-            .filter_map(|blob| {
-                let r = blob.rect;
-                let (x, y) = (r.x.max(inner.x), r.y.max(inner.y));
-                let (w, h) = (
-                    r.right().min(inner.right()) - x,
-                    r.bottom().min(inner.bottom()) - y,
-                );
-                (w > 1.0 && h > 1.0).then(|| Rect::new(x, y, w, h))
-            })
+            .flat_map(|blob| rounded_glass_mask(blob, inner))
             .collect()
     }
 
@@ -1946,5 +1974,32 @@ mod floating_bar_stability_tests {
         assert_eq!(interpolate_dock_rect(normal, desktop, 0.0), normal);
         assert_eq!(interpolate_dock_rect(normal, desktop, 1.0), desktop);
         assert_eq!(interpolate_dock_rect(normal, desktop, 0.5).h, 738.0);
+    }
+}
+
+#[cfg(test)]
+mod rounded_glass_mask_tests {
+    use super::*;
+
+    #[test]
+    fn rounded_glass_mask_preserves_visible_outer_corners() {
+        let blob = Blob { rect: Rect::new(20.0, 30.0, 200.0, 160.0), radius: 24.0 };
+        let inner = Rect::new(0.0, 0.0, 400.0, 400.0);
+        let parts = rounded_glass_mask(blob, inner);
+        assert!(parts.len() <= 9);
+        assert!(parts.iter().any(|p| p.contains(120.0, 100.0)));
+        assert!(!parts.iter().any(|p| p.contains(21.0, 31.0)));
+        for p in parts {
+            for (x, y) in [(p.x, p.y), (p.right(), p.y), (p.x, p.bottom()), (p.right(), p.bottom())] {
+                assert!(norbanner_core::sdf::rounded_box(x, y, &blob.rect, blob.radius) <= 0.01);
+            }
+        }
+    }
+
+    #[test]
+    fn rounded_glass_mask_clips_and_handles_square_panels() {
+        let blob = Blob { rect: Rect::new(0.0, 0.0, 100.0, 80.0), radius: 0.0 };
+        let inner = Rect::new(10.0, 10.0, 80.0, 60.0);
+        assert_eq!(rounded_glass_mask(blob, inner), vec![inner]);
     }
 }

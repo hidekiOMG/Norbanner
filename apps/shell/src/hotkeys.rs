@@ -364,6 +364,19 @@ unsafe fn keyboard_inner(code: i32, wparam: WPARAM, lparam: LPARAM) -> (LRESULT,
             // our hook saw it; otherwise Win+Arrow handling becomes stateful.
             || unsafe { GetAsyncKeyState(i32::from(VK_LWIN.0)) < 0 }
             || unsafe { GetAsyncKeyState(i32::from(VK_RWIN.0)) < 0 };
+        // Observe Win+D, but leave the real show-desktop toggle to Explorer.
+        // No synthetic key, no new global hotkey and no foreground change.
+        if !injected && vk.0 == u16::from(b'D') && win_held()
+            && ![VK_CONTROL, VK_MENU, VK_SHIFT].into_iter().any(|key| {
+                unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 }
+            })
+        {
+            WIN_ALONE.store(false, Ordering::Relaxed);
+            if down {
+                events::push(Event::DesktopReveal);
+            }
+            return (unsafe { CallNextHookEx(None, code, wparam, lparam) }, false);
+        }
         if matches!(vk, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) && win_down {
             WIN_ALONE.store(false, Ordering::Relaxed);
             // SAFETY: The system chord is forwarded unchanged.
