@@ -316,6 +316,12 @@ impl App {
         if !want {
             return;
         }
+        let covered = self.desks.iter().all(|d| d.covered && !d.raised());
+        // Don't instantiate a decoder on a wholly covered desktop. Polling
+        // will start it as soon as any desktop is visible again.
+        if self.live.is_none() && covered {
+            return;
+        }
         if self.live.is_none() {
             let side = self
                 .desks
@@ -336,7 +342,6 @@ impl App {
         if self.live.as_ref().is_some_and(Live::failed) {
             return self.live_failed("wall_live_failed_body");
         }
-        let covered = self.desks.iter().all(|d| d.covered && !d.raised());
         if let Some(live) = self.live.as_mut() {
             live.set_paused(covered);
         }

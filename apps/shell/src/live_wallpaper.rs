@@ -53,7 +53,7 @@ use windows::{
             IMFMediaEngineClassFactory, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
             MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EVENT_ERROR,
             MF_MEDIA_ENGINE_FORCEMUTE, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION,
-            MFCreateAttributes, MFCreateDXGIDeviceManager, MFSTARTUP_FULL, MFStartup,
+            MFCreateAttributes, MFCreateDXGIDeviceManager, MFSTARTUP_FULL, MFStartup, MFShutdown,
         },
         System::Com::{
             CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance,
@@ -451,11 +451,52 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
     }
 }
 
+/// Balanced startup/shutdown even if opening a file fails halfway through.
+struct MediaFoundation;
+impl MediaFoundation {
+    fn start() -> windows::core::Result<Self> {
+        // SAFETY: The shell's COM/UI thread owns this media engine.
+        unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL)?; }
+        Ok(Self)
+    }
+}
+impl Drop for MediaFoundation {
+    fn drop(&mut self) {
+        // SAFETY: Balanced with start, on the same owner thread, after engine shutdown.
+        unsafe { let _ = MFShutdown(); }
+    }
+}
+
+struct VideoDecoder {
+    engine: IMFMediaEngine,
+    _manager: IMFDXGIDeviceManager,
+    error: Arc<AtomicU32>,
+    // Drop after the engine and device manager have been released.
+    _foundation: MediaFoundation,
+}
+
+impl Drop for VideoDecoder {
+    fn drop(&mut self) {
+        // SAFETY: Stops our own engine before its COM references are released.
+        unsafe { let _ = self.engine.Shutdown(); }
+    }
+}
+
+const VIDEO_IDLE_RELEASE: Duration = Duration::from_secs(15);
+
+fn video_idle_release(paused_at: Option<Instant>, now: Instant) -> bool {
+    paused_at.is_some_and(|since| now.saturating_duration_since(since) >= VIDEO_IDLE_RELEASE)
+}
+
+fn video_resume_position(seconds: f64) -> Option<f64> {
+    (seconds.is_finite() && seconds > 0.1).then_some(seconds)
+}
+
 pub struct Video {
     path: PathBuf,
-    engine: IMFMediaEngine,
-    /// Kept alive with the engine.
-    _manager: IMFDXGIDeviceManager,
+    // Release the decoding engine after a sustained covered-desktop pause,
+    // while keeping only the last presented GPU frame for seamless wake-up.
+    decoder: Option<VideoDecoder>,
     /// What frames are copied to, as a texture and as a picture to draw.
     texture: Option<(ID3D11Texture2D, ID2D1Bitmap1, u32, u32)>,
     /// The same picture, once it has a frame.
@@ -464,8 +505,9 @@ pub struct Video {
     paused: bool,
     /// The longer side its frames are kept at: the largest screen's.
     side: u32,
-    /// The media engine's error, 0 for none.
-    error: Arc<AtomicU32>,
+    paused_at: Option<Instant>,
+    resume_at: Option<f64>,
+    reopen_failed: bool,
     /// Since when it plays without having given a picture.
     waiting: Option<Instant>,
 }
@@ -482,13 +524,13 @@ fn frame_size(w: u32, h: u32, side: u32) -> (u32, u32) {
     (fit(w), fit(h))
 }
 
-impl Video {
-    fn open(path: &Path, side: u32, gpu: &Gpu) -> windows::core::Result<Self> {
+impl VideoDecoder {
+    fn open(path: &Path, gpu: &Gpu) -> windows::core::Result<Self> {
+        let foundation = MediaFoundation::start()?;
         let error = Arc::new(AtomicU32::new(0));
         // SAFETY: Media Foundation set up on this (the UI, COM) thread; the
         // device manager and engine are kept in the returned value.
         unsafe {
-            MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
             // The media engine decodes on its own threads with our device.
             if let Ok(multithread) = gpu.ctx.cast::<ID3D11Multithread>() {
                 let _ = multithread.SetMultithreadProtected(true);
@@ -511,75 +553,117 @@ impl Video {
             let factory: IMFMediaEngineClassFactory =
                 CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_ALL)?;
             let engine = factory.CreateInstance(MF_MEDIA_ENGINE_FORCEMUTE.0 as u32, &attributes)?;
-            engine.SetMuted(true)?;
-            engine.SetLoop(true)?;
-            engine.SetAutoPlay(true)?;
-            engine.SetSource(&BSTR::from(path.to_string_lossy().as_ref()))?;
-            Ok(Self {
+            let setup = (|| -> windows::core::Result<()> {
+                engine.SetMuted(true)?;
+                engine.SetLoop(true)?;
+                engine.SetAutoPlay(true)?;
+                engine.SetSource(&BSTR::from(path.to_string_lossy().as_ref()))?;
+                Ok(())
+            })();
+            if let Err(error) = setup {
+                let _ = engine.Shutdown();
+                return Err(error);
+            }
+            Ok(Self { engine, _manager: manager, error, _foundation: foundation })
+        }
+    }
+}
+
+impl Video {
+    fn open(path: &Path, side: u32, gpu: &Gpu) -> windows::core::Result<Self> {
+        let decoder = VideoDecoder::open(path, gpu)?;
+        Ok(Self {
                 path: path.to_path_buf(),
-                engine,
-                _manager: manager,
+                decoder: Some(decoder),
                 texture: None,
                 bitmap: None,
                 last: -1,
                 paused: false,
                 side,
-                error,
+                paused_at: None,
+                resume_at: None,
+                reopen_failed: false,
                 waiting: Some(Instant::now()),
-            })
-        }
+        })
     }
 
     fn set_paused(&mut self, paused: bool) {
-        if paused == self.paused {
-            return;
+        let now = Instant::now();
+        if paused != self.paused {
+            self.paused = paused;
+            self.paused_at = paused.then_some(now);
+            // Time covered does not count as time without a picture.
+            self.waiting = (!paused && (self.bitmap.is_none() || self.decoder.is_none())).then_some(now);
+            if let Some(decoder) = &self.decoder {
+                // SAFETY: Plain calls on our own engine.
+                unsafe {
+                    let _ = if paused { decoder.engine.Pause() } else { decoder.engine.Play() };
+                }
+            }
         }
-        self.paused = paused;
-        // Time covered does not count as time without a picture.
-        self.waiting = (!paused && self.bitmap.is_none()).then(Instant::now);
-        // SAFETY: Plain calls on our engine.
-        unsafe {
-            let _ = if paused {
-                self.engine.Pause()
-            } else {
-                self.engine.Play()
-            };
+        if paused && video_idle_release(self.paused_at, now)
+            && let Some(decoder) = self.decoder.take()
+        {
+            // SAFETY: Read the position of the paused engine before releasing it.
+            self.resume_at = video_resume_position(unsafe { decoder.engine.GetCurrentTime() });
+            self.last = -1;
+            // Dropping decoder releases its decode buffers and MF resources.
+            // The existing texture remains so revealing the desktop doesn't flash.
         }
     }
 
     fn failed(&self) -> bool {
-        self.error.load(Ordering::Relaxed) != 0
-            || self
-                .waiting
-                .is_some_and(|since| since.elapsed() > NO_PICTURE)
+        self.reopen_failed || self.decoder.as_ref().is_some_and(|d| d.error.load(Ordering::Relaxed) != 0)
+            || self.waiting.is_some_and(|since| since.elapsed() > NO_PICTURE)
     }
 
     fn advance(&mut self, gpu: &Gpu) -> bool {
-        if self.paused {
+        if self.paused || self.reopen_failed {
             return false;
         }
+        if self.decoder.is_none() {
+            match VideoDecoder::open(&self.path, gpu) {
+                Ok(decoder) => {
+                    self.decoder = Some(decoder);
+                    self.waiting = Some(Instant::now());
+                }
+                Err(error) => {
+                    norbanner_shell::log::line(&format!("live wallpaper: resume failed: {error}"));
+                    self.reopen_failed = true;
+                    return false;
+                }
+            }
+        }
+        let Some(decoder) = &self.decoder else { return false; };
+        let engine = &decoder.engine;
         // SAFETY: The engine, device and textures are ours; the frame is
         // copied into a texture of exactly the size asked for.
         unsafe {
             // S_FALSE (no newer frame) is not an error, so the plain call
             // would read as a frame.
             let mut time = 0;
-            let ticked = (Interface::vtable(&self.engine).OnVideoStreamTick)(
-                Interface::as_raw(&self.engine),
+            let ticked = (Interface::vtable(engine).OnVideoStreamTick)(
+                Interface::as_raw(engine),
                 &raw mut time,
             );
             if ticked != S_OK || (time == self.last && self.bitmap.is_some()) {
                 return false;
             }
             let (mut w, mut h) = (0, 0);
-            if self
-                .engine
-                .GetNativeVideoSize(Some(&mut w), Some(&mut h))
+            if engine.GetNativeVideoSize(Some(&mut w), Some(&mut h))
                 .is_err()
                 || w == 0
                 || h == 0
             {
                 return false;
+            }
+            // Metadata and the first decoded tick are now available. Seek
+            // back to the approximate paused position before presenting.
+            // If seeking isn't supported, fall back to the start of the loop.
+            if let Some(position) = self.resume_at.take() {
+                if engine.SetCurrentTime(position).is_ok() {
+                    return false;
+                }
             }
             let (w, h) = frame_size(w, h, self.side);
             if self
@@ -632,9 +716,7 @@ impl Video {
                     right: *w as i32,
                     bottom: *h as i32,
                 };
-                if self
-                    .engine
-                    .TransferVideoFrame(texture, None, &target, None)
+                if engine.TransferVideoFrame(texture, None, &target, None)
                     .is_ok()
                 {
                     self.last = time;
@@ -648,15 +730,6 @@ impl Video {
     }
 }
 
-impl Drop for Video {
-    fn drop(&mut self) {
-        // SAFETY: Stops our own engine before it is released.
-        unsafe {
-            let _ = self.engine.Shutdown();
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -665,6 +738,18 @@ mod tests {
     fn a_gif_frame_without_a_delay_shows_as_browsers_do() {
         assert_eq!(gif_delay(0), Duration::from_millis(100));
         assert_eq!(gif_delay(4), Duration::from_millis(40));
+    }
+
+    #[test]
+    fn video_idle_release_waits_and_resume_position_is_valid() {
+        let now = Instant::now();
+        assert!(!video_idle_release(None, now));
+        assert!(!video_idle_release(Some(now), now + VIDEO_IDLE_RELEASE - Duration::from_millis(1)));
+        assert!(video_idle_release(Some(now), now + VIDEO_IDLE_RELEASE));
+        assert_eq!(video_resume_position(38.5), Some(38.5));
+        assert_eq!(video_resume_position(0.0), None);
+        assert_eq!(video_resume_position(f64::NAN), None);
+        assert_eq!(video_resume_position(f64::INFINITY), None);
     }
 
     #[test]

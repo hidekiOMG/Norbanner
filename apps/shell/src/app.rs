@@ -141,6 +141,8 @@ const TIMER_NUMBERS: usize = 44;
 /// Rechecks the panel's activation strip when its hover delay expires.
 const TIMER_DASHBOARD_DWELL: usize = 45;
 const TIMER_WINDOW_PEEK: usize = 46;
+const TIMER_CENTRE_DWELL: usize = 47;
+const CENTRE_DWELL: Duration = Duration::from_millis(180);
 /// Start reaches the front a little before Windows says it is open.
 const START_CHECKS: u8 = 8;
 /// How long the launcher holds on to the keyboard after taking Start's
@@ -1066,6 +1068,35 @@ fn dashboard_hover_wait(
     }
     let started = *since.get_or_insert(now);
     Some(delay.saturating_sub(now.saturating_duration_since(started)))
+}
+
+/// Hover never takes focus; a click pins separately. Closing deliberately
+/// suppresses the hover until the pointer leaves the activation region.
+fn control_centre_hover(
+    since: &mut Option<Instant>,
+    dismissed: &mut bool,
+    over_button: bool,
+    over_panel: bool,
+    held: bool,
+    blocked: bool,
+    now: Instant,
+) -> (bool, Option<Duration>) {
+    if !over_button {
+        *dismissed = false;
+    }
+    if blocked || *dismissed {
+        *since = None;
+        return (false, None);
+    }
+    if over_panel || held {
+        *since = None;
+        return (true, None);
+    }
+    match dashboard_hover_wait(since, over_button, CENTRE_DWELL, now) {
+        Some(wait) if wait.is_zero() => (true, None),
+        Some(wait) => (false, Some(wait)),
+        None => (false, None),
+    }
 }
 
 /// Whether the bar's app `app_id` (a lowercase program path, or
@@ -3869,6 +3900,8 @@ impl App {
             if i != index {
                 screen.launcher.set(false, scale, now);
                 screen.session.set(false, scale, now);
+                screen.session_pinned = false;
+                screen.session_dwell = None;
                 screen.battery.set(false, scale, now);
                 screen
                     .dash_state
@@ -3879,6 +3912,8 @@ impl App {
         let screen = &mut self.screens[index];
         if launcher {
             screen.session.set(false, scale, now);
+            screen.session_pinned = false;
+            screen.session_dwell = None;
             screen.battery.set(false, scale, now);
             screen
                 .dash_state
@@ -3916,6 +3951,8 @@ impl App {
             screen.tray.close_now();
             screen.session.set(true, scale, now);
             screen.session_pinned = true;
+            screen.session_dismissed = false;
+            screen.session_dwell = None;
             self.session.focused = None;
         }
         screen.set_activatable(true);
@@ -3943,6 +3980,10 @@ impl App {
         self.state.bt_panel.problem = None;
         for screen in &mut self.screens {
             screen.launcher.set(false, scale, now);
+            if screen.session.wanted || screen.session_dwell.is_some() {
+                screen.session_dismissed = true;
+            }
+            screen.session_dwell = None;
             screen.session.set(false, scale, now);
             screen.session_pinned = false;
             screen.wifi.set(false, scale, now);
@@ -4520,8 +4561,9 @@ impl App {
         if !self.config.session.enabled {
             return;
         }
-        let open = self.screens.iter().any(|s| s.session.wanted);
-        if open {
+        // A click on the hover-open centre pins it; a second click closes it.
+        let pinned = self.screens.iter().any(|s| s.session.wanted && s.session_pinned);
+        if pinned {
             self.close_keyboard_drawers();
             self.return_focus();
         } else if let Some(i) = self.pointer_screen() {
@@ -6212,7 +6254,7 @@ impl App {
                     self.desk_poll();
                 }
             }
-            Event::Timer(id @ (TIMER_DWELL | TIMER_DASHBOARD_DWELL | TIMER_WINDOW_PEEK)) => {
+            Event::Timer(id @ (TIMER_DWELL | TIMER_DASHBOARD_DWELL | TIMER_WINDOW_PEEK | TIMER_CENTRE_DWELL)) => {
                 // SAFETY: One-shot: stop it.
                 unsafe {
                     let _ = KillTimer(Some(self.control), id);
@@ -6379,8 +6421,13 @@ impl App {
                 self.keep_desks_low();
                 self.repair_taskbar_visibility();
                 self.refresh_desktop_dock();
+                let was_covered = self.desks.iter().all(|d| d.covered && !d.raised());
                 for desk in &mut self.desks {
                     desk.check_covered();
+                }
+                let covered = self.desks.iter().all(|d| d.covered && !d.raised());
+                if covered != was_covered && !self.config.desktop.live_wallpaper.is_empty() {
+                    self.sync_live();
                 }
             }
             Event::Timer(TIMER_WALLPAPER) => {
@@ -7280,6 +7327,8 @@ impl App {
         let rounding = config.border.rounding;
         let mut wanted_previews: Option<Vec<isize>> = None;
         let mut wanted_tray = false;
+        let mut wanted_session = false;
+        let mut centre_wait: Option<Duration> = None;
         let mut wanted_dwell = false;
         let mut dashboard_wait: Option<Duration> = None;
         let mut wanted_keyboard = false;
@@ -7294,6 +7343,7 @@ impl App {
             let p = screen.placements;
             if screen.is_fullscreen {
                 screen.dashboard_dwell = None;
+                screen.session_dwell = None;
                 continue;
             }
             // Dashboard: the edge it opens from, and the drawer itself.
@@ -7510,15 +7560,44 @@ impl App {
                     }
                 }
             }
-            // The system control centre opens only on click or shortcut.
-            // Mere movement over a status indicator does not open a panel.
-            // The panels a click opens beside the bar: nothing covers them.
+            // Restore the original power-button hover, adapted to the
+            // new grouped capsule. Only its controls symbol starts the dwell;
+            // the panel and the full capsule keep it open while crossing.
+            if !screen.session_pinned {
+                let bar_shown = p.bar_width > config.border.thickness + 1.0
+                    && (config.bar.persistent || screen.bar_hovered);
+                let over_button = bar_shown && screen.bar_state.control_hover
+                    .is_some_and(|r| pointer.is_some_and(|(x, y)| r.contains(x, y)));
+                let over_panel = screen.session.wanted && free_for(BarSpot::Power)
+                    && (spot == Some(BarSpot::Power)
+                        || bubble_reached(pointer, p.session.content, screen.bar_state.power, bar_edge));
+                let held = screen.session.wanted && screen.drag.is_some();
+                let busy = !config.session.enabled || carrying || screen.wifi.wanted
+                    || screen.bluetooth.wanted || screen.battery.wanted || screen.mixer.wanted
+                    || screen.keyboard.wanted || launcher_blocks
+                    || (!screen.session.wanted && over_button && mouse_button_held());
+                let (want, wait) = control_centre_hover(
+                    &mut screen.session_dwell, &mut screen.session_dismissed,
+                    over_button, over_panel, held, busy, now,
+                );
+                if let Some(wait) = wait {
+                    centre_wait = Some(centre_wait.map_or(wait, |old| old.min(wait)));
+                }
+                if want != screen.session.wanted {
+                    wanted_session |= want;
+                    screen.session.set(want, scale, now);
+                    screen.dirty = true;
+                }
+            } else {
+                screen.session_dwell = None;
+            }
+            // Neither a hovered nor a pinned centre can overlap previews.
             let panel_open = screen.wifi.wanted
                 || screen.bluetooth.wanted
                 || screen.battery.wanted
                 || screen.keyboard.wanted
                 || launcher_blocks
-                || centre_stays;
+                || screen.session.wanted;
             // Windows panel: over an app tile (which one it lists follows
             // the pointer), or over the panel itself.
             {
@@ -7658,6 +7737,13 @@ impl App {
                 );
             }
         }
+        if let Some(wait) = centre_wait {
+            // SAFETY: One-shot on our own window; rechecks the live pointer.
+            unsafe {
+                SetTimer(Some(self.control), TIMER_CENTRE_DWELL,
+                    (wait.as_millis() as u32).saturating_add(1), None);
+            }
+        }
         if wanted_dwell {
             // SAFETY: One-shot timer on our window.
             unsafe {
@@ -7674,6 +7760,10 @@ impl App {
         }
         if wanted_tray {
             self.request_tray();
+        }
+        if wanted_session {
+            self.session.focused = None;
+            self.control_centre_opened();
         }
         self.update_window_peek(now);
     }
@@ -8075,6 +8165,32 @@ fn wake(control: isize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_centre_hover_dwell_pin_dismiss_and_leave() {
+        let now = Instant::now();
+        let mut since = None;
+        let mut dismissed = false;
+        assert_eq!(control_centre_hover(&mut since, &mut dismissed, true, false, false, false, now),
+            (false, Some(CENTRE_DWELL)));
+        assert_eq!(control_centre_hover(&mut since, &mut dismissed, true, false, false, false, now + CENTRE_DWELL),
+            (true, None));
+        assert_eq!(control_centre_hover(&mut since, &mut dismissed, false, true, false, false, now + CENTRE_DWELL),
+            (true, None));
+        assert_eq!(control_centre_hover(&mut since, &mut dismissed, false, false, true, false, now),
+            (true, None));
+        dismissed = true;
+        assert_eq!(control_centre_hover(&mut since, &mut dismissed, true, false, false, false, now),
+            (false, None));
+        assert_eq!(control_centre_hover(&mut since, &mut dismissed, false, false, false, false, now),
+            (false, None));
+        assert!(!dismissed);
+        assert_eq!(control_centre_hover(&mut since, &mut dismissed, true, false, false, true, now),
+            (false, None));
+        assert!(since.is_none());
+        assert_eq!(control_centre_hover(&mut since, &mut dismissed, true, false, false, false, now),
+            (false, Some(CENTRE_DWELL)));
+    }
 
     #[test]
     fn launcher_blocks_app_preview_until_closed() {

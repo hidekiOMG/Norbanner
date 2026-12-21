@@ -46,6 +46,8 @@ pub struct BarState {
     pub battery: Option<Rect>,
     /// The unified system control capsule last frame, for the session bubble.
     pub power: Option<Rect>,
+    /// Hover opens the centre from its controls symbol, not other status controls.
+    pub control_hover: Option<Rect>,
     /// The app folders' tiles last frame (with each folder's place), and
     /// the + that makes one.
     pub folder_tiles: Vec<(Rect, usize)>,
@@ -79,6 +81,7 @@ impl Default for BarState {
             keyboard: None,
             battery: None,
             power: None,
+            control_hover: None,
             folder_tiles: Vec::new(),
             add_folder: None,
             folder_open: None,
@@ -506,6 +509,7 @@ pub(crate) fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize,
     state.keyboard = None;
     state.battery = None;
     state.power = None;
+    state.control_hover = None;
     // The items sit in the frame itself, whole or gathered in the middle:
     // the bar is one with it, with no pane, edge or island of its own.
     for (entry, slot) in entries.iter().zip(&slots) {
@@ -1728,6 +1732,16 @@ fn status_icons(
                 Along::Horizontal => (centre, rect.center().1),
             }
         };
+        state.control_hover = Some(if !has_statuses {
+            rect
+        } else {
+            // Include the padding beside the symbol, but never the keyboard
+            // or other indicators earlier in the capsule.
+            match along {
+                Along::Vertical => Rect::new(rect.x, pos, rect.w, (rect.bottom() - pos).max(0.0)),
+                Along::Horizontal => Rect::new(pos, rect.y, (rect.right() - pos).max(0.0), rect.h),
+            }
+        });
         control_glyph(ui, cx, cy, t.icon.small, pal.on_surface);
     }
 }

@@ -303,6 +303,8 @@ pub struct Screen {
     /// The session bubble was opened by a click or a shortcut: it stays
     /// when the pointer leaves it.
     pub session_pinned: bool,
+    pub session_dismissed: bool,
+    pub session_dwell: Option<Instant>,
     /// A maximized window is on this screen.
     pub filled: bool,
     /// The visible window preventing desktop mode, only when the dock is enabled.
@@ -497,6 +499,8 @@ impl Screen {
             dashboard_pinned: false,
             dashboard_dwell: None,
             session_pinned: false,
+            session_dismissed: false,
+            session_dwell: None,
             filled: false,
             desktop_bar_blocker: Some("not checked".into()),
             corners: [[0.0; 4]; 4],
@@ -584,6 +588,9 @@ impl Screen {
         );
         if fullscreen {
             self.dashboard_dwell = None;
+            self.session_dwell = None;
+            self.session_pinned = false;
+            self.session_dismissed = false;
             self.dashboard.set(false, anim_scale, now);
             self.launcher.set(false, anim_scale, now);
             self.session.set(false, anim_scale, now);

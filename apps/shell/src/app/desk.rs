@@ -447,16 +447,10 @@ impl App {
                 .widgets
                 .iter()
                 .any(|w| w.kind == "lyrics" && w.style == "beautiful");
-        // A video wallpaper plays as smoothly as the screen allows.
-        let video = self
-            .live
-            .as_ref()
-            .is_some_and(|l| matches!(l, crate::live_wallpaper::Live::Video(_)) && l.moving());
-        let every = if video {
-            16
-        } else {
-            self.config.appearance.frame_ms(smooth)
-        };
+        // Video presentation obeys the performance profile too: Balanced
+        // normally draws at ~30 fps, Visual at ~60, and Max at ~20. A
+        // smooth lyric animation may still request a faster shared timer.
+        let every = self.config.appearance.frame_ms(smooth);
         // Fewer frames while the shell uses too much.
         let every = crate::pace::frame(every);
         if want == self.desk_anim && (!want || every == self.desk_anim_ms) {
