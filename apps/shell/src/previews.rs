@@ -116,3 +116,284 @@ pub fn capture(hwnd: isize) -> Option<IconImage> {
         image
     }
 }
+
+
+// ---- Live window peek ---------------------------------------------------
+//
+// Keep the real source's focus, position and minimized state untouched.
+// The compositor owns the live thumbnail; unlike the small row pictures it
+// needs no recurring PrintWindow calls or bitmap allocations.
+
+use std::time::{Duration, Instant};
+use windows::{
+    Win32::{
+        Foundation::{LPARAM, LRESULT, SIZE, WPARAM},
+        Graphics::Dwm::{
+            DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION,
+            DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmQueryThumbnailSourceSize,
+            DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
+        },
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindow, IsWindowVisible,
+            MA_NOACTIVATE, RegisterClassW, SetWindowPos, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+            WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        },
+    },
+    core::{BOOL, w},
+};
+
+const PEEK_DELAY: Duration = Duration::from_millis(300);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PeekKey {
+    source: isize,
+    shell: isize,
+}
+
+#[derive(Clone, Copy)]
+pub struct PeekRequest {
+    pub source: isize,
+    pub shell: HWND,
+    /// Available area in virtual-screen physical pixels.
+    pub work: RECT,
+}
+
+impl PeekRequest {
+    fn key(self) -> PeekKey {
+        PeekKey { source: self.source, shell: self.shell.0 as isize }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PeekDecision {
+    Hide,
+    Wait(Duration),
+    Show,
+    Keep,
+}
+
+#[derive(Default)]
+struct PeekDwell {
+    target: Option<PeekKey>,
+    entered: Option<Instant>,
+    fired: bool,
+}
+
+impl PeekDwell {
+    fn update(&mut self, target: Option<PeekKey>, now: Instant) -> PeekDecision {
+        if target != self.target {
+            *self = Self { target, entered: target.map(|_| now), fired: false };
+        }
+        let Some(entered) = self.entered else { return PeekDecision::Hide };
+        if self.fired {
+            return PeekDecision::Keep;
+        }
+        let left = PEEK_DELAY.saturating_sub(now.saturating_duration_since(entered));
+        if !left.is_zero() {
+            return PeekDecision::Wait(left);
+        }
+        self.fired = true;
+        PeekDecision::Show
+    }
+}
+
+/// One preview per shell, with a new dwell for a different thumbnail.
+#[derive(Default)]
+pub struct Peek {
+    dwell: PeekDwell,
+    live: Option<LivePeek>,
+}
+
+impl Peek {
+    pub fn update(&mut self, request: Option<PeekRequest>, now: Instant) -> Option<Duration> {
+        let key = request.map(PeekRequest::key);
+        if key != self.dwell.target {
+            self.live = None;
+        }
+        match self.dwell.update(key, now) {
+            PeekDecision::Hide => self.live = None,
+            PeekDecision::Wait(left) => return Some(left),
+            PeekDecision::Show => self.live = request.and_then(LivePeek::show),
+            PeekDecision::Keep => {
+                if self.live.as_ref().is_some_and(|p| !p.source_alive()) {
+                    self.live = None;
+                }
+            }
+        }
+        None
+    }
+
+    /// On click, focus change or another action do not peek again until the
+    /// pointer leaves the row (or picks a different row).
+    pub fn suppress(&mut self) {
+        self.live = None;
+        if self.dwell.target.is_some() {
+            self.dwell.fired = true;
+        }
+    }
+
+    pub fn remove_missing(&mut self, exists: impl Fn(isize) -> bool) {
+        if self.dwell.target.is_some_and(|key| !exists(key.source)) {
+            self.suppress();
+        }
+    }
+
+    pub fn foreground_changed(&mut self, front: isize) {
+        if self.live.as_ref().is_some_and(|p| p.foreground != front) {
+            self.suppress();
+        }
+    }
+}
+
+// Keep the aspect ratio even on another monitor or a screen with a
+// different scale. Use the original normal position when available.
+fn peek_rect(source: RECT, size: SIZE, work: RECT) -> Option<RECT> {
+    let sw = source.right.checked_sub(source.left)?;
+    let sh = source.bottom.checked_sub(source.top)?;
+    let ww = work.right.checked_sub(work.left)?;
+    let wh = work.bottom.checked_sub(work.top)?;
+    if [sw, sh, ww, wh, size.cx, size.cy].into_iter().any(|v| v <= 0) {
+        return None;
+    }
+    let scale = (sw as f64 / size.cx as f64)
+        .min(sh as f64 / size.cy as f64)
+        .min(ww as f64 / size.cx as f64)
+        .min(wh as f64 / size.cy as f64);
+    let w = ((size.cx as f64 * scale).round() as i32).clamp(1, ww);
+    let h = ((size.cy as f64 * scale).round() as i32).clamp(1, wh);
+    let x = source.left.saturating_add((sw - w) / 2).clamp(work.left, work.right - w);
+    let y = source.top.saturating_add((sh - h) / 2).clamp(work.top, work.bottom - h);
+    Some(RECT { left: x, top: y, right: x + w, bottom: y + h })
+}
+
+unsafe extern "system" fn peek_proc(
+    hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_NCHITTEST => LRESULT(-1), // HTTRANSPARENT
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+struct LivePeek {
+    host: HWND,
+    source: HWND,
+    thumbnail: Option<isize>,
+    foreground: isize,
+}
+
+impl LivePeek {
+    fn source_alive(&self) -> bool {
+        // SAFETY: Only querying window state; the handle can have gone away.
+        unsafe { IsWindow(Some(self.source)).as_bool() && IsWindowVisible(self.source).as_bool() }
+    }
+
+    fn show(request: PeekRequest) -> Option<Self> {
+        use norbanner_shell::tracker;
+        let source = HWND(request.source as *mut _);
+        let original = tracker::visible_rect(request.source)
+            .or_else(|| tracker::normal_rect(request.source))?;
+        // SAFETY: Create a private, nonactivating top-level tool window on
+        // the shell's UI thread. No source window mutations are involved.
+        unsafe {
+            if source == request.shell || !IsWindow(Some(source)).as_bool()
+                || !IsWindowVisible(source).as_bool()
+                || !IsWindow(Some(request.shell)).as_bool() {
+                return None;
+            }
+            let module = GetModuleHandleW(None).ok()?;
+            let class = w!("NorbannerWindowPeek");
+            static REGISTER: std::sync::Once = std::sync::Once::new();
+            REGISTER.call_once(|| {
+                RegisterClassW(&WNDCLASSW {
+                    lpfnWndProc: Some(peek_proc),
+                    hInstance: module.into(),
+                    lpszClassName: class,
+                    ..Default::default()
+                });
+            });
+            let host = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
+                class, w!(""), WS_POPUP,
+                request.work.left, request.work.top, 1, 1,
+                None, None, Some(module.into()), None,
+            ).ok()?;
+            let mut live = Self {
+                host,
+                source,
+                thumbnail: None,
+                foreground: tracker::foreground_window(),
+            };
+            let thumb = DwmRegisterThumbnail(host, source).ok()?;
+            live.thumbnail = Some(thumb);
+            let size = DwmQueryThumbnailSourceSize(thumb).ok()?;
+            let rect = peek_rect(original, size, request.work)?;
+            let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+            // Resize before registering the destination rectangle, while
+            // hidden. Insert beneath the shell so its drawers and neon keep
+            // their normal positions and the cursor stays over the row.
+            SetWindowPos(host, Some(request.shell), rect.left, rect.top, w, h, SWP_NOACTIVATE).ok()?;
+            DwmUpdateThumbnailProperties(thumb, &DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY
+                    | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
+                rcDestination: RECT { left: 0, top: 0, right: w, bottom: h },
+                opacity: 255,
+                fVisible: BOOL(1),
+                fSourceClientAreaOnly: BOOL(0),
+                ..Default::default()
+            }).ok()?;
+            SetWindowPos(host, Some(request.shell), rect.left, rect.top, w, h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW).ok()?;
+            Some(live)
+        }
+    }
+}
+
+impl Drop for LivePeek {
+    fn drop(&mut self) {
+        // SAFETY: Both resources were created here and remain on the UI thread.
+        unsafe {
+            if let Some(thumb) = self.thumbnail.take() {
+                let _ = DwmUnregisterThumbnail(thumb);
+            }
+            let _ = DestroyWindow(self.host);
+        }
+    }
+}
+
+#[cfg(test)]
+mod window_peek_tests {
+    use super::*;
+
+    #[test]
+    fn window_peek_dwell_cancels_switches_and_fires_once() {
+        let start = Instant::now();
+        let mut dwell = PeekDwell::default();
+        let a = PeekKey { source: 1, shell: 10 };
+        let b = PeekKey { source: 2, shell: 10 };
+        assert_eq!(dwell.update(Some(a), start), PeekDecision::Wait(PEEK_DELAY));
+        let middle = start + Duration::from_millis(150);
+        assert_eq!(dwell.update(None, middle), PeekDecision::Hide);
+        assert_eq!(dwell.update(Some(b), middle), PeekDecision::Wait(PEEK_DELAY));
+        let ready = middle + PEEK_DELAY;
+        assert_eq!(dwell.update(Some(b), ready), PeekDecision::Show);
+        assert_eq!(dwell.update(Some(b), ready), PeekDecision::Keep);
+        assert_eq!(dwell.update(Some(a), ready), PeekDecision::Wait(PEEK_DELAY));
+    }
+
+    #[test]
+    fn window_peek_geometry_fits_negative_monitor_without_distorting() {
+        let source = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let work = RECT { left: -1280, top: 0, right: 0, bottom: 720 };
+        let size = SIZE { cx: 1920, cy: 1080 };
+        let r = peek_rect(source, size, work).unwrap();
+        assert_eq!((r.left, r.top, r.right, r.bottom), (-1280, 0, 0, 720));
+        let small = RECT { left: -900, top: 50, right: -500, bottom: 275 };
+        let r = peek_rect(small, size, work).unwrap();
+        assert_eq!((r.left, r.top, r.right, r.bottom), (-900, 50, -500, 275));
+        assert!(peek_rect(small, SIZE { cx: 0, cy: 1080 }, work).is_none());
+    }
+}

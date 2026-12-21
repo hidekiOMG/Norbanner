@@ -140,6 +140,7 @@ const TIMER_START: usize = 43;
 const TIMER_NUMBERS: usize = 44;
 /// Rechecks the panel's activation strip when its hover delay expires.
 const TIMER_DASHBOARD_DWELL: usize = 45;
+const TIMER_WINDOW_PEEK: usize = 46;
 /// Start reaches the front a little before Windows says it is open.
 const START_CHECKS: u8 = 8;
 /// How long the launcher holds on to the keyboard after taking Start's
@@ -1323,6 +1324,7 @@ pub struct App {
     lyrics: Option<crate::lyrics::Fetcher>,
     /// Numbers the window pictures, for their image cache keys.
     preview_counter: u64,
+    peek: crate::previews::Peek,
     /// Whether the wave timer runs (an island shows a playing song).
     wave_running: bool,
     /// Timing corrections the user made per song this session, in ms.
@@ -1554,6 +1556,7 @@ impl App {
             app_key_launch: None,
             player_launch: None,
             preview_counter: 0,
+            peek: Default::default(),
             wave_running: false,
             desktops_watch: RegistryWatch::new(
                 desktops::WATCH_KEY,
@@ -2330,6 +2333,7 @@ impl App {
             .flatten()
             .flat_map(|app| app.windows.iter().copied())
             .collect();
+        self.peek.remove_missing(|hwnd| alive.contains(&hwnd));
         self.state.previews.retain(|hwnd, (key, _)| {
             let keep = alive.contains(hwnd);
             if !keep {
@@ -2479,6 +2483,7 @@ impl App {
     fn refresh_active(&mut self) {
         self.refresh_desktop_dock();
         let foreground = tracker::foreground_window();
+        self.peek.foreground_changed(foreground);
         let own = self.screens.iter().any(|s| s.id() == foreground)
             || foreground == self.control.0 as isize;
         if own {
@@ -4756,6 +4761,7 @@ impl App {
     // ---- actions -------------------------------------------------------
 
     pub fn perform(&mut self, action: Action) {
+        self.peek.suppress();
         let now = Instant::now();
         match action {
             Action::ToggleLauncher => self.toggle_launcher(),
@@ -5866,6 +5872,11 @@ impl App {
 
     pub fn handle(&mut self, event: Event) {
         let now = Instant::now();
+        if matches!(&event, Event::MouseDown { .. } | Event::PointerPressed { .. }
+            | Event::Key { .. } | Event::SuperTap | Event::Workspace(_) | Event::AppKey { .. }
+            | Event::DisplayChange | Event::Quit | Event::Foreground) {
+            self.peek.suppress();
+        }
         // The desktop's own windows.
         match event {
             Event::MouseMove { hwnd, x, y } if let Some(i) = self.desk_index(hwnd) => {
@@ -6197,7 +6208,7 @@ impl App {
                     self.desk_poll();
                 }
             }
-            Event::Timer(id @ (TIMER_DWELL | TIMER_DASHBOARD_DWELL)) => {
+            Event::Timer(id @ (TIMER_DWELL | TIMER_DASHBOARD_DWELL | TIMER_WINDOW_PEEK)) => {
                 // SAFETY: One-shot: stop it.
                 unsafe {
                     let _ = KillTimer(Some(self.control), id);
@@ -7694,6 +7705,63 @@ impl App {
         if wanted_session {
             self.session.focused = None;
             self.control_centre_opened();
+        }
+        self.update_window_peek(now);
+    }
+
+    /// Peek only over a real window row, not its close/monitor buttons,
+    /// another drawer, or a stale hit map from another monitor.
+    fn update_window_peek(&mut self, now: Instant) {
+        if mouse_button_held() {
+            self.peek.suppress();
+            return;
+        }
+        let mut pt = POINT::default();
+        let wanted = if self.state.overlay.is_some() || crate::popup::active()
+            || self.desk_icon_drag.is_some()
+            || unsafe { GetCursorPos(&mut pt) }.is_err() {
+            None
+        } else {
+            self.screens.iter().find(|s| {
+                pt.x >= s.rect.left && pt.x < s.rect.right
+                    && pt.y >= s.rect.top && pt.y < s.rect.bottom
+            }).and_then(|s| {
+                if !s.windows.wanted || s.is_fullscreen || s.covered
+                    || s.launcher.wanted || s.dashboard.wanted || s.session.wanted
+                    || s.wifi.wanted || s.bluetooth.wanted || s.battery.wanted
+                    || s.drag.is_some() || s.pressed.is_some() || s.bar_drop.is_some() {
+                    return None;
+                }
+                let (x, y) = s.to_logical(pt.x - s.rect.left, pt.y - s.rect.top);
+                if !s.placements.windows.clip.contains(x, y) {
+                    return None;
+                }
+                let hit = s.hit_at(x, y, |_| true)?;
+                let HitKind::Click(Action::FocusWindow(hwnd)) = &hit.kind else {
+                    return None;
+                };
+                if !s.window_app.as_ref()?.1.windows.contains(hwnd) {
+                    return None;
+                }
+                let area = s.placements.layout_inner;
+                let work = RECT {
+                    left: (s.rect.left + (area.x * s.scale).round() as i32).max(s.rect.left),
+                    top: (s.rect.top + (area.y * s.scale).round() as i32).max(s.rect.top),
+                    right: (s.rect.left + (area.right() * s.scale).round() as i32).min(s.rect.right),
+                    bottom: (s.rect.top + (area.bottom() * s.scale).round() as i32).min(s.rect.bottom),
+                };
+                Some(crate::previews::PeekRequest { source: *hwnd, shell: s.hwnd, work })
+            })
+        };
+        let wait = self.peek.update(wanted, now);
+        // SAFETY: One-shot timer on our UI thread, including stationary pointers.
+        unsafe {
+            if let Some(left) = wait {
+                SetTimer(Some(self.control), TIMER_WINDOW_PEEK,
+                    (left.as_millis() as u32).saturating_add(1), None);
+            } else {
+                let _ = KillTimer(Some(self.control), TIMER_WINDOW_PEEK);
+            }
         }
     }
 
