@@ -15,7 +15,7 @@ use windows::Win32::{
     System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
 };
 
-use super::{App, Work, wake};
+use super::{App, Work, wake, wallpaper_proxy::{Choice, Notice as ProxyNotice}};
 use crate::{
     live_wallpaper::Live,
     modules::{
@@ -209,7 +209,8 @@ impl App {
         // Its still shows, and gives the colours, until the first frame.
         self.read_wallpaper();
         self.sync_live();
-        if !self.config.desktop.live_wallpaper.is_empty() {
+        // Optimized videos announce preparation/completion themselves.
+        if self.live.is_some() {
             self.tell(
                 Kind::Done,
                 word("wall_live_on"),
@@ -237,6 +238,7 @@ impl App {
     /// back.
     fn live_failed(&mut self, why: &str) {
         self.live = None;
+        self.live_proxy.clear();
         self.state.live = false;
         self.save_live(String::new());
         self.read_wallpaper();
@@ -287,63 +289,97 @@ impl App {
         }
     }
 
-    /// Starts, changes or stops the animated wallpaper to match the
-    /// settings: never while Wallpaper Engine shows one, paused while every
-    /// desktop is covered.
+    fn proxy_notice(&mut self) {
+        if let Some(notice) = self.live_proxy.take_notice() {
+            let (kind, title, body) = match notice {
+                ProxyNotice::Preparing => (Kind::Info, "wall_proxy_preparing", "wall_proxy_preparing_body"),
+                ProxyNotice::Ready => (Kind::Done, "wall_proxy_ready", "wall_proxy_ready_body"),
+                ProxyNotice::Failed => (Kind::Failed, "wall_proxy_failed", "wall_proxy_failed_body"),
+                ProxyNotice::TooHeavy => (Kind::Failed, "wall_proxy_heavy", "wall_proxy_heavy_body"),
+            };
+            self.tell(kind, word(title), word(body));
+        }
+    }
+
+    fn drop_live_decoder(&mut self) {
+        if self.live.take().is_some() {
+            self.state.live = false;
+            self.gpu.rest();
+            norbanner_shell::power::release_heap();
+            self.mark_desks_dirty();
+        }
+    }
+
+    /// Keep the original selection in the config. Only the actual playback
+    /// path may be a finished optimized copy; no decoder runs while it is prepared.
     pub(super) fn sync_live(&mut self) {
         let path = self.live_path().to_string();
         if path.is_empty() {
-            // Until the picture that replaces it is read, it stays.
-            let waits = self
-                .wall_reading
-                .is_some_and(|since| since.elapsed() < HANDOVER)
+            self.live_proxy.clear();
+            let waits = self.wall_reading.is_some_and(|since| since.elapsed() < HANDOVER)
                 && self.config.desktop.wallpaper;
-            if !waits && self.live.take().is_some() {
-                self.state.live = false;
-                self.mark_desks_dirty();
+            if !waits {
+                self.drop_live_decoder();
             }
             return;
         }
-        let want = !self.state.engine && !self.desks.is_empty();
-        let same = self
-            .live
-            .as_ref()
-            .is_some_and(|l| l.path() == Path::new(&path));
-        if (!want || !same) && self.live.take().is_some() {
-            self.state.live = false;
-            self.mark_desks_dirty();
-        }
-        if !want {
+        if self.state.engine || self.desks.is_empty() {
+            self.live_proxy.clear();
+            self.drop_live_decoder();
             return;
         }
+        let source = Path::new(&path);
+        if !source.is_file() {
+            self.drop_live_decoder();
+            return self.live_failed("wall_live_gone_body");
+        }
         let covered = self.desks.iter().all(|d| d.covered && !d.raised());
-        // Don't instantiate a decoder on a wholly covered desktop. Polling
-        // will start it as soon as any desktop is visible again.
+        let side = self.desks.iter()
+            .map(|d| (d.rect.right - d.rect.left).max(d.rect.bottom - d.rect.top))
+            .max().unwrap_or(1920).max(2) as u32;
+        let choice = self.live_proxy.choose(source, self.config.desktop.live_wallpaper_quality, side, !covered);
+        self.proxy_notice();
+        let actual = match choice {
+            Choice::Ready(path) => path,
+            Choice::Pending | Choice::Failed => {
+                self.drop_live_decoder();
+                return;
+            }
+        };
+        let optimized = actual.as_path() != source;
+        if self.live.as_ref().is_some_and(|l| l.path() != actual.as_path()) {
+            self.drop_live_decoder();
+        }
         if self.live.is_none() && covered {
             return;
         }
         if self.live.is_none() {
-            let side = self
-                .desks
-                .iter()
-                .map(|d| (d.rect.right - d.rect.left).max(d.rect.bottom - d.rect.top))
-                .max()
-                .unwrap_or(0);
-            self.live = Live::open(&path, side.max(0) as u32, &self.gpu);
+            self.live = Live::open(&actual.to_string_lossy(), side, &self.gpu);
             if self.live.is_none() {
-                let gone = !Path::new(&path).is_file();
-                return self.live_failed(if gone {
-                    "wall_live_gone_body"
-                } else {
-                    "wall_live_failed_body"
-                });
+                if optimized {
+                    self.live_proxy.fail_output(&actual);
+                    self.proxy_notice();
+                    return;
+                }
+                return self.live_failed("wall_live_failed_body");
             }
         }
         if self.live.as_ref().is_some_and(Live::failed) {
+            self.drop_live_decoder();
+            if optimized {
+                self.live_proxy.fail_output(&actual);
+                self.proxy_notice();
+                return;
+            }
             return self.live_failed("wall_live_failed_body");
         }
         if let Some(live) = self.live.as_mut() {
-            live.set_paused(covered);
+            if live.set_paused(covered) {
+                // The video decoder is now gone. Release only unused graphics
+                // caches and free heap allocations, not the retained last frame.
+                self.gpu.rest();
+                norbanner_shell::power::release_heap();
+            }
         }
     }
 

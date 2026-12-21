@@ -831,6 +831,16 @@ section!(
     }
 );
 
+/// Playback source quality: optimized copies or the unchanged legacy video.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LiveWallpaperQuality {
+    Performance,
+    #[default]
+    Balanced,
+    Original,
+}
+
 section!(
     /// Norbanner's own desktop: widgets over the wallpaper, behind windows.
     Desktop {
@@ -875,6 +885,8 @@ section!(
         /// while it runs, always comes first.
         #[serde(skip_serializing_if = "String::is_empty")]
         live_wallpaper: String = String::new(),
+        /// Prepare a lighter local MP4 for performance/balanced modes.
+        live_wallpaper_quality: LiveWallpaperQuality = LiveWallpaperQuality::Balanced,
         /// Arrangements the user saved as themes.
         themes: Vec<DesktopTheme> = Vec::new(),
         /// The widgets of each arrangement of screens (keyed by their sizes,
@@ -1553,6 +1565,19 @@ mod tests {
         assert!(config.bar.persistent);
         let _ = fs::remove_dir_all(dir);
         Ok(())
+    }
+
+    #[test]
+    fn wallpaper_quality_round_trip() {
+        let config: Config = serde_json::from_value(serde_json::json!({"desktop": {"liveWallpaper": "original.mp4"}})).unwrap();
+        assert_eq!(config.desktop.live_wallpaper_quality, LiveWallpaperQuality::Balanced);
+        assert_eq!(config.desktop.live_wallpaper, "original.mp4");
+        for (name, quality) in [("performance", LiveWallpaperQuality::Performance), ("balanced", LiveWallpaperQuality::Balanced), ("original", LiveWallpaperQuality::Original)] {
+            let config: Config = serde_json::from_value(serde_json::json!({"desktop": {"liveWallpaper": "original.mp4", "liveWallpaperQuality": name}})).unwrap();
+            assert_eq!(config.desktop.live_wallpaper_quality, quality);
+            assert_eq!(config.desktop.live_wallpaper, "original.mp4");
+            assert_eq!(serde_json::to_value(config).unwrap()["desktop"]["liveWallpaperQuality"], name);
+        }
     }
 
     #[test]

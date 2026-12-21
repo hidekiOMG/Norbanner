@@ -108,10 +108,18 @@ impl Live {
     }
 
     /// Pauses (covered desktops) or plays on.
-    pub fn set_paused(&mut self, paused: bool) {
+    /// True just when a paused decoder has been released; the caller can trim caches.
+    pub fn set_paused(&mut self, paused: bool) -> bool {
         match self {
-            Self::Gif(gif) => gif.paused = paused,
+            Self::Gif(gif) => { gif.paused = paused; false },
             Self::Video(video) => video.set_paused(paused),
+        }
+    }
+
+    pub fn safe_to_trim(&self) -> bool {
+        match self {
+            Self::Gif(gif) => gif.paused,
+            Self::Video(video) => video.paused && video.decoder.is_none(),
         }
     }
 
@@ -482,7 +490,7 @@ impl Drop for VideoDecoder {
     }
 }
 
-const VIDEO_IDLE_RELEASE: Duration = Duration::from_secs(15);
+const VIDEO_IDLE_RELEASE: Duration = Duration::from_secs(5);
 
 fn video_idle_release(paused_at: Option<Instant>, now: Instant) -> bool {
     paused_at.is_some_and(|since| now.saturating_duration_since(since) >= VIDEO_IDLE_RELEASE)
@@ -587,7 +595,7 @@ impl Video {
         })
     }
 
-    fn set_paused(&mut self, paused: bool) {
+    fn set_paused(&mut self, paused: bool) -> bool {
         let now = Instant::now();
         if paused != self.paused {
             self.paused = paused;
@@ -609,7 +617,10 @@ impl Video {
             self.last = -1;
             // Dropping decoder releases its decode buffers and MF resources.
             // The existing texture remains so revealing the desktop doesn't flash.
+            drop(decoder);
+            return true;
         }
+        false
     }
 
     fn failed(&self) -> bool {

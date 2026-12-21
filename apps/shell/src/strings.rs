@@ -529,6 +529,78 @@ const WORDS: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
+        "wall_proxy_preparing",
+        [
+            "Optimizing animated wallpaper",
+            "Optimizando fondo animado",
+            "Optimisation du fond animé",
+            "Otimizando fundo animado",
+        ],
+    ),
+    (
+        "wall_proxy_preparing_body",
+        [
+            "Preparing a local copy in the background. The first time may take a while.",
+            "Preparando una copia local en segundo plano. La primera vez puede tardar.",
+            "Préparation d'une copie locale en arrière-plan. Cela peut prendre un moment.",
+            "Preparando uma cópia local em segundo plano. A primeira vez pode demorar.",
+        ],
+    ),
+    (
+        "wall_proxy_ready",
+        [
+            "Optimized wallpaper ready",
+            "Fondo optimizado listo",
+            "Fond optimisé prêt",
+            "Fundo otimizado pronto",
+        ],
+    ),
+    (
+        "wall_proxy_ready_body",
+        [
+            "The original video has not been modified.",
+            "El vídeo original no se ha modificado.",
+            "La vidéo originale n'a pas été modifiée.",
+            "O vídeo original não foi modificado.",
+        ],
+    ),
+    (
+        "wall_proxy_failed",
+        [
+            "Could not optimize the video",
+            "No se pudo optimizar el vídeo",
+            "Impossible d'optimiser la vidéo",
+            "Não foi possível otimizar o vídeo",
+        ],
+    ),
+    (
+        "wall_proxy_failed_body",
+        [
+            "A still image is shown. Try a different MP4, or choose Original quality in Settings.",
+            "Se muestra una imagen fija. Prueba otro MP4 o elige calidad Original en Ajustes.",
+            "Une image fixe est affichée. Essayez un autre MP4 ou choisissez Original dans les paramètres.",
+            "Uma imagem fixa é exibida. Tente outro MP4 ou escolha Original nos ajustes.",
+        ],
+    ),
+    (
+        "wall_proxy_heavy",
+        [
+            "Video too demanding to optimize safely",
+            "Vídeo demasiado exigente para optimizarlo",
+            "Vidéo trop exigeante pour l'optimisation",
+            "Vídeo muito exigente para otimizar",
+        ],
+    ),
+    (
+        "wall_proxy_heavy_body",
+        [
+            "The video exceeds the size, duration or preparation limit. Choose a shorter or smaller video.",
+            "Supera el límite de resolución, duración o preparación. Elige un vídeo más corto o ligero.",
+            "La vidéo dépasse la limite de résolution, durée ou préparation. Choisissez une vidéo plus courte ou légère.",
+            "O vídeo excede o limite de resolução, duração ou preparação. Escolha um vídeo mais curto ou leve.",
+        ],
+    ),
+    (
         "wall_live_on",
         [
             "Animated wallpaper on",

@@ -85,6 +85,7 @@ use crate::{
 mod desk;
 mod desk_icons;
 mod wallpaper;
+mod wallpaper_proxy;
 
 pub const HEALTH_CHECK: u32 = WM_APP + 1;
 pub const WM_AUDIO: u32 = WM_APP + 10;
@@ -1462,6 +1463,7 @@ pub struct App {
     renaming_folder: Option<usize>,
     /// The animated wallpaper playing behind the desktop, if any.
     live: Option<crate::live_wallpaper::Live>,
+    live_proxy: wallpaper_proxy::ProxyState,
     /// The launcher commands with a shortcut (id, keys), in the order they
     /// were registered, and the shortcuts Windows refused.
     shortcuts: Vec<(String, String)>,
@@ -1643,6 +1645,7 @@ impl App {
             return_to_windows: false,
             renaming_folder: None,
             live: None,
+            live_proxy: wallpaper_proxy::ProxyState::default(),
             shortcuts: Vec::new(),
             shortcuts_taken: Vec::new(),
             wall_setting: None,
@@ -2712,6 +2715,7 @@ impl App {
                 d.wallpaper,
                 d.sample_screen,
                 d.live_wallpaper.clone(),
+                d.live_wallpaper_quality,
             )
         };
         let wallpaper_changed = wallpaper(&config) != wallpaper(&self.config);
@@ -2888,6 +2892,7 @@ impl App {
                 self.config.desktop.arrange = saved.desktop.arrange;
                 self.config.desktop.fences = saved.desktop.fences;
                 self.config.desktop.live_wallpaper = saved.desktop.live_wallpaper;
+                self.config.desktop.live_wallpaper_quality = saved.desktop.live_wallpaper_quality;
                 self.config.desktop.layouts = saved.desktop.layouts;
                 self.config.desktop.layout_key = saved.desktop.layout_key;
                 self.config.desktop.icon_categories = saved.desktop.icon_categories;
@@ -7096,8 +7101,8 @@ impl App {
             self.rest_at = Some(now + REST_AFTER);
         } else if self.rest_at.is_some_and(|at| now >= at) {
             self.rest_at = None;
-            // A video needs what it has.
-            if self.live.is_none() {
+            // Reclaim caches only without an active GPU video decoder.
+            if self.live.as_ref().is_none_or(crate::live_wallpaper::Live::safe_to_trim) {
                 self.gpu.rest();
             }
             norbanner_shell::power::release_heap();
