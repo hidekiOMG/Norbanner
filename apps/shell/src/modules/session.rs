@@ -1,4 +1,4 @@
-//! The control centre beside the user's picture in the bar: the Wi-Fi and
+//! The control centre beside the system capsule in the bar: the Wi-Fi and
 //! what plays as two large cards, the brightness and the volume to slide,
 //! capture, mute, Bluetooth and Settings as tiles, a timer, and the session
 //! buttons (lock, sleep, restart, shut down; signing out by the name).
@@ -156,9 +156,35 @@ fn header(ui: &mut Ui, r: Rect, u: f32, session: &SessionState) {
     }
     let out = Rect::new(r.right() - side - 4.0 * u, picture.y, side, side);
     let x = picture.right() + 11.0 * u;
+    // The battery details remain one click away inside the centre, even
+    // though the old separate battery status click now opens the centre.
+    let mut name_end = out.x;
+    if let Some(battery) = ui.state.battery {
+        let chip = Rect::new(out.x - 83.0 * u, r.y + 3.0 * u, 75.0 * u, r.h - 6.0 * u);
+        name_end = chip.x;
+        let ink = if battery.percent <= 15 && !battery.charging { pal.error } else { pal.on_surface };
+        ui.p.rect(chip, chip.h / 2.0, ui.layer);
+        ui.click(chip, Action::ToggleBattery);
+        if ui.hovered(chip) {
+            ui.p.outline(chip, chip.h / 2.0, 1.0, ink.with_alpha(0.25));
+        }
+        let body = Rect::new(chip.x + 10.0 * u, chip.center().1 - 5.0 * u, 19.0 * u, 10.0 * u);
+        ui.p.outline(body, 2.5 * u, u.max(1.0), ink);
+        ui.p.rect(Rect::new(body.right(), body.y + 3.0 * u, 2.5 * u, 4.0 * u), u, ink);
+        let fill = body.inset(2.0 * u);
+        let level = fill.w * f32::from(battery.percent.min(100)) / 100.0;
+        if level > 0.0 {
+            ui.p.rect(Rect::new(fill.x, fill.y, level, fill.h), u,
+                if battery.charging { pal.primary } else { ink });
+        }
+        ui.p.text(&format!("{}%", battery.percent),
+            Rect::new(body.right() + 5.0 * u, chip.y,
+                chip.right() - body.right() - 7.0 * u, chip.h),
+            TextStyle::new(12.0 * u).weight(700.0).center(), ink);
+    }
     ui.p.text(
         &ui.state.user_name,
-        Rect::new(x, r.y, (out.x - x - 8.0 * u).max(0.0), r.h),
+        Rect::new(x, r.y, (name_end - x - 8.0 * u).max(0.0), r.h),
         TextStyle::new(16.0 * u).weight(700.0),
         pal.on_surface,
     );

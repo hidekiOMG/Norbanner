@@ -69,7 +69,7 @@
     "music": "Música",
     "clock": "Reloj",
     "statusIcons": "Iconos de estado",
-    "power": "Apagado"
+    "power": "Centro de control"
   },
   "moveUp": "Subir",
   "moveDown": "Bajar",
@@ -150,7 +150,7 @@
   "mixer": "Mezclador de volumen",
   "mixerHint": "El volumen de cada app junto al general; un clic en su icono la silencia.",
   "session": "Centro de control",
-  "sessionHint": "Junto a tu foto en la barra: Wi‑Fi, Bluetooth, música, brillo, volumen, temporizador y los botones de apagado. Se abre al pasar el puntero o con un clic.",
+  "sessionHint": "Abre los controles del sistema con un clic en la cápsula de cristal: Wi‑Fi, Bluetooth, música, brillo, volumen, batería, temporizador y opciones de apagado.",
   "border": "Marco",
   "borderThickness": "Grosor",
   "borderRounding": "Redondeo de esquinas",

@@ -69,7 +69,7 @@
     "music": "Musique",
     "clock": "Horloge",
     "statusIcons": "Icônes d'état",
-    "power": "Alimentation"
+    "power": "Centre de contrôle"
   },
   "moveUp": "Monter",
   "moveDown": "Descendre",
@@ -150,7 +150,7 @@
   "mixer": "Mélangeur de volume",
   "mixerHint": "Le volume de chaque application à côté du volume général ; un clic sur son icône la coupe.",
   "session": "Centre de contrôle",
-  "sessionHint": "À côté de votre photo dans la barre : Wi‑Fi, Bluetooth, musique, luminosité, volume, minuteur et boutons d'alimentation. S'ouvre au survol ou d'un clic.",
+  "sessionHint": "Ouvrez les commandes système d’un clic sur la capsule de verre : Wi‑Fi, Bluetooth, musique, luminosité, volume, batterie, minuteur et alimentation.",
   "border": "Cadre",
   "borderThickness": "Épaisseur",
   "borderRounding": "Arrondi des coins",

@@ -166,7 +166,7 @@ static POINTER_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// Raw mouse input could not be had: the pointer poll always runs.
 static NO_RAW_MOUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Read button packets only while the launcher is open (no idle overhead).
-static WATCH_LAUNCHER_CLICKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WATCH_DRAWER_CLICKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Lines show this much early, so their slide is under way as they are
 /// sung (the word sweep itself follows the exact position).
 const LYRICS_LEAD: Duration = Duration::from_millis(80);
@@ -270,7 +270,7 @@ unsafe extern "system" fn control_proc(
         }
         // The mouse moved or was pressed, anywhere (raw input).
         windows::Win32::UI::WindowsAndMessaging::WM_INPUT => {
-            if WATCH_LAUNCHER_CLICKS.load(Ordering::Relaxed) && !crate::popup::active() {
+            if WATCH_DRAWER_CLICKS.load(Ordering::Relaxed) && !crate::popup::active() {
                 if let Some(primary) = raw_mouse_press(lparam) {
                     let mut point = POINT::default();
                     // SAFETY: The out-pointer is a valid local.
@@ -3862,7 +3862,7 @@ impl App {
 
     fn open_keyboard_drawer(&mut self, index: usize, launcher: bool) {
         self.close_keyboard_languages();
-        WATCH_LAUNCHER_CLICKS.store(launcher, Ordering::Relaxed);
+        WATCH_DRAWER_CLICKS.store(true, Ordering::Relaxed);
         let now = Instant::now();
         let scale = self.config.appearance.anim();
         for (i, screen) in self.screens.iter_mut().enumerate() {
@@ -3905,10 +3905,15 @@ impl App {
         } else {
             screen.launcher.set(false, scale, now);
             // The other panels on that side make way for it.
-            screen.wifi.set(false, scale, now);
-            screen.bluetooth.set(false, scale, now);
-            screen.battery.set(false, scale, now);
-            screen.mixer.set(false, scale, now);
+            screen.wifi.close_now();
+            screen.bluetooth.close_now();
+            screen.battery.close_now();
+            screen.mixer.close_now();
+            // The centre is click-opened; previews and tray bubbles must
+            // not overlap it, including during their closing animation.
+            screen.windows.close_now();
+            screen.folder.close_now();
+            screen.tray.close_now();
             screen.session.set(true, scale, now);
             screen.session_pinned = true;
             self.session.focused = None;
@@ -3926,7 +3931,7 @@ impl App {
     }
 
     fn close_keyboard_drawers(&mut self) {
-        WATCH_LAUNCHER_CLICKS.store(false, Ordering::Relaxed);
+        WATCH_DRAWER_CLICKS.store(false, Ordering::Relaxed);
         let now = Instant::now();
         let scale = self.config.appearance.anim();
         self.close_keyboard_languages();
@@ -4428,8 +4433,8 @@ impl App {
     /// Dismiss on a click beyond the visible drawer, not just on a focus
     /// change. In particular the custom desktop and bar do not always take
     /// the keyboard. Never restore the old app's focus over the clicked one.
-    fn dismiss_launcher_at(&mut self, x: i32, y: i32, primary: bool) {
-        if !self.screens.iter().any(|s| s.launcher.wanted) {
+    fn dismiss_click_drawers_at(&mut self, x: i32, y: i32, primary: bool) {
+        if !self.screens.iter().any(|s| s.launcher.wanted || s.session.wanted) {
             return;
         }
         for screen in &self.screens {
@@ -4438,10 +4443,14 @@ impl App {
                 continue;
             }
             let point = screen.to_logical(x - screen.rect.left, y - screen.rect.top);
-            let on_toggle = primary && screen.hit_at(point.0, point.1, |k| matches!(k, HitKind::Click(_)))
-                .is_some_and(|hit| matches!(&hit.kind, HitKind::Click(Action::ToggleLauncher)));
-            let visible = screen.launcher.wanted.then_some(screen.placements.launcher.clip);
-            if !launcher_click_outside(visible, point, on_toggle) {
+            let action = screen.hit_at(point.0, point.1, |k| matches!(k, HitKind::Click(_)))
+                .and_then(|hit| match &hit.kind { HitKind::Click(action) => Some(action), _ => None });
+            let on_launcher = primary && action == Some(&Action::ToggleLauncher);
+            let on_centre = primary && action == Some(&Action::ToggleSession);
+            let launcher = screen.launcher.wanted.then_some(screen.placements.launcher.clip);
+            let centre = screen.session.wanted.then_some(screen.placements.session.clip);
+            if !launcher_click_outside(launcher, point, on_launcher)
+                || !launcher_click_outside(centre, point, on_centre) {
                 return;
             }
         }
@@ -4511,17 +4520,12 @@ impl App {
         if !self.config.session.enabled {
             return;
         }
-        // Opened by the pointer over the power button: the click keeps it.
-        let pinned = self
-            .screens
-            .iter()
-            .any(|s| s.session.wanted && s.session_pinned);
-        if pinned {
+        let open = self.screens.iter().any(|s| s.session.wanted);
+        if open {
             self.close_keyboard_drawers();
-            for screen in &mut self.screens {
-                screen.session_dismissed = true;
-            }
+            self.return_focus();
         } else if let Some(i) = self.pointer_screen() {
+            self.close_keyboard_drawers();
             self.open_keyboard_drawer(i, false);
             self.control_centre_opened();
         }
@@ -5884,7 +5888,7 @@ impl App {
             }
             Event::MouseDown { hwnd, x, y, right } if let Some(i) = self.desk_index(hwnd) => {
                 let rect = self.desks[i].rect;
-                self.dismiss_launcher_at(rect.left + x, rect.top + y, !right);
+                self.dismiss_click_drawers_at(rect.left + x, rect.top + y, !right);
                 return self.desk_mouse_down(i, x, y, right);
             }
             Event::MouseUp { hwnd, x, y, right } if let Some(i) = self.desk_index(hwnd) => {
@@ -5919,7 +5923,7 @@ impl App {
                     return;
                 };
                 let rect = self.screens[i].rect;
-                self.dismiss_launcher_at(rect.left + x, rect.top + y, !right);
+                self.dismiss_click_drawers_at(rect.left + x, rect.top + y, !right);
                 let (lx, ly) = self.screens[i].to_logical(x, y);
                 let screen = &mut self.screens[i];
                 screen.pointer = Some((lx, ly));
@@ -6179,7 +6183,7 @@ impl App {
                 self.request_shelf_thumbs();
                 self.mark_all_dirty();
             }
-            Event::PointerPressed { x, y, primary } => self.dismiss_launcher_at(x, y, primary),
+            Event::PointerPressed { x, y, primary } => self.dismiss_click_drawers_at(x, y, primary),
             Event::PointerMoved => {
                 POINTER_PENDING.store(false, Ordering::Release);
                 let now = Instant::now();
@@ -7276,7 +7280,6 @@ impl App {
         let rounding = config.border.rounding;
         let mut wanted_previews: Option<Vec<isize>> = None;
         let mut wanted_tray = false;
-        let mut wanted_session = false;
         let mut wanted_dwell = false;
         let mut dashboard_wait: Option<Duration> = None;
         let mut wanted_keyboard = false;
@@ -7507,38 +7510,8 @@ impl App {
                     }
                 }
             }
-            // Session bubble: over the power button or the bubble, unless a
-            // click or a shortcut opened it (then it stays).
-            if config.session.enabled && !screen.session_pinned {
-                let bubble = p.session.content;
-                let over_button = screen
-                    .bar_state
-                    .power
-                    .is_some_and(|r| pointer.is_some_and(|(x, y)| r.contains(x, y)));
-                let over_bubble = screen.session.wanted
-                    && free_for(BarSpot::Power)
-                    && bubble_reached(pointer, bubble, screen.bar_state.power, bar_edge);
-                // Not over another open panel (Wi-Fi, Bluetooth, the mixer,
-                // the launcher): the two would draw over each other.
-                let busy = screen.wifi.wanted
-                    || screen.bluetooth.wanted
-                    || screen.mixer.wanted
-                    || screen.keyboard.wanted
-                    || launcher_blocks;
-                // Held by one of its sliders, wherever the pointer goes.
-                let held = screen.session.wanted && screen.drag.is_some();
-                // Closed by a click: not again until the pointer has left.
-                if !over_button {
-                    screen.session_dismissed = false;
-                }
-                let want =
-                    !busy && !screen.session_dismissed && (over_button || over_bubble || held);
-                if want != screen.session.wanted {
-                    wanted_session |= want;
-                    screen.session.set(want, scale, now);
-                    screen.dirty = true;
-                }
-            }
+            // The system control centre opens only on click or shortcut.
+            // Mere movement over a status indicator does not open a panel.
             // The panels a click opens beside the bar: nothing covers them.
             let panel_open = screen.wifi.wanted
                 || screen.bluetooth.wanted
@@ -7701,10 +7674,6 @@ impl App {
         }
         if wanted_tray {
             self.request_tray();
-        }
-        if wanted_session {
-            self.session.focused = None;
-            self.control_centre_opened();
         }
         self.update_window_peek(now);
     }

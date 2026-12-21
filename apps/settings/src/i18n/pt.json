@@ -69,7 +69,7 @@
     "music": "Música",
     "clock": "Relógio",
     "statusIcons": "Ícones de status",
-    "power": "Energia"
+    "power": "Central de controle"
   },
   "moveUp": "Subir",
   "moveDown": "Descer",
@@ -150,7 +150,7 @@
   "mixer": "Mixer de volume",
   "mixerHint": "O volume de cada app ao lado do geral; um clique no ícone silencia o app.",
   "session": "Central de controle",
-  "sessionHint": "Ao lado da sua foto na barra: Wi‑Fi, Bluetooth, música, brilho, volume, temporizador e os botões de energia. Abre ao passar o ponteiro ou com um clique.",
+  "sessionHint": "Abra os controles do sistema com um clique na cápsula de vidro: Wi‑Fi, Bluetooth, música, brilho, volume, bateria, temporizador e opções de energia.",
   "border": "Moldura",
   "borderThickness": "Espessura",
   "borderRounding": "Arredondamento",

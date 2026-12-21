@@ -69,7 +69,7 @@
     "music": "Music",
     "clock": "Clock",
     "statusIcons": "Status icons",
-    "power": "Power"
+    "power": "Control centre"
   },
   "moveUp": "Move up",
   "moveDown": "Move down",
@@ -150,7 +150,7 @@
   "mixer": "Volume mixer",
   "mixerHint": "Each app's volume beside the main one; click an app's icon to mute it.",
   "session": "Control centre",
-  "sessionHint": "Beside your picture in the bar: Wi-Fi, Bluetooth, music, brightness, volume, a timer and the power buttons. Opens under the pointer or with a click.",
+  "sessionHint": "Open the system controls with one click on the glass capsule: Wi-Fi, Bluetooth, music, brightness, volume, battery, timer and power options.",
   "border": "Frame",
   "borderThickness": "Thickness",
   "borderRounding": "Corner rounding",

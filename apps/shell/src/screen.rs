@@ -303,9 +303,6 @@ pub struct Screen {
     /// The session bubble was opened by a click or a shortcut: it stays
     /// when the pointer leaves it.
     pub session_pinned: bool,
-    /// The control centre was just closed by a click on its button: the
-    /// pointer still over it does not open it again until it has left.
-    pub session_dismissed: bool,
     /// A maximized window is on this screen.
     pub filled: bool,
     /// The visible window preventing desktop mode, only when the dock is enabled.
@@ -500,7 +497,6 @@ impl Screen {
             dashboard_pinned: false,
             dashboard_dwell: None,
             session_pinned: false,
-            session_dismissed: false,
             filled: false,
             desktop_bar_blocker: Some("not checked".into()),
             corners: [[0.0; 4]; 4],
@@ -808,7 +804,7 @@ impl Screen {
         let center_x = inner.x + inner.w / 2.0;
         let center_y = inner.y + inner.h / 2.0;
         let session_p = self.session.progress(now);
-        // The session bubble comes out beside the power button; without one
+        // The session bubble comes out beside the control capsule; without one
         // in the bar, on the edge the sliders use.
         let side_edge = indicator_edge(config.bar.side);
         let (session_place, session_apart) = match self.bar_state.power {
@@ -992,7 +988,7 @@ impl Screen {
             battery: {
                 let (bw, bh) = battery::size(ctx);
                 let along = hug_along(
-                    self.bar_state.battery.map_or(center_along, along_of),
+                    self.bar_state.battery.or(self.bar_state.power).map_or(center_along, along_of),
                     across(bh, bw),
                 );
                 melt_into_frame(

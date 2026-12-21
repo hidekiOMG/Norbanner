@@ -1,7 +1,7 @@
 //! The vertical bar on the left edge.
 //!
-//! Its look is Norbanner's own: two gradient orbs (the logo and power) close
-//! the bar at each end; workspaces are numbered orbs, the current one glowing
+//! Its look is Norbanner's own: a gradient logo and a compact system control
+//! group; workspaces are numbered orbs, the current one glowing
 //! in the wallpaper's colours, each with tiles for the apps on it; a record
 //! disc for what is playing, with its progress ring; large gradient clock
 //! digits; and a battery drawn as a capsule of liquid. Everything takes its
@@ -15,7 +15,7 @@ use norbanner_core::{
     sdf::Blob,
 };
 use norbanner_shell::status::Network;
-use norbanner_theme::{Color, Palette};
+use norbanner_theme::Color;
 
 use crate::{
     actions::Action,
@@ -44,8 +44,7 @@ pub struct BarState {
     pub keyboard: Option<Rect>,
     /// The battery icon last frame, for the battery panel.
     pub battery: Option<Rect>,
-    /// The power button (the user's picture) last frame, for the session
-    /// bubble.
+    /// The unified system control capsule last frame, for the session bubble.
     pub power: Option<Rect>,
     /// The app folders' tiles last frame (with each folder's place), and
     /// the + that makes one.
@@ -101,6 +100,7 @@ pub fn width(ui_inner: f32, border: f32, padding_small: f32) -> f32 {
     ui_inner + padding_small.max(border) * 2.0
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Entry {
     Logo,
     Workspaces,
@@ -110,6 +110,8 @@ enum Entry {
     Weather,
     Clock,
     StatusIcons,
+    /// Legacy status and power entries share one capsule.
+    GroupedStatus,
     Power,
     Music,
 }
@@ -128,6 +130,23 @@ fn entry(id: &str) -> Option<Entry> {
         "music" => Entry::Music,
         _ => return None,
     })
+}
+
+/// Keep the saved order and visibility switches. When both entries are
+/// enabled, use the status entry's position and omit the separate power orb.
+fn group_control_entries(entries: Vec<Entry>, centre_enabled: bool) -> Vec<Entry> {
+    let merge = centre_enabled && entries.contains(&Entry::Power)
+        && entries.contains(&Entry::StatusIcons);
+    let mut grouped = false;
+    let mut standalone = false;
+    entries.into_iter().filter_map(|entry| match entry {
+        Entry::Power if !centre_enabled || merge => None,
+        Entry::Power if standalone => None,
+        Entry::Power => { standalone = true; Some(Entry::Power) }
+        Entry::StatusIcons if merge && grouped => None,
+        Entry::StatusIcons if merge => { grouped = true; Some(Entry::GroupedStatus) }
+        _ => Some(entry),
+    }).collect()
 }
 
 /// What the bar leaves out when the screen is too short for everything.
@@ -272,6 +291,7 @@ pub(crate) fn plan(ui: &mut Ui, bar: Rect, monitor: isize, dock_progress: f32) -
         .filter(|e| e.enabled)
         .filter_map(|e| entry(&e.id))
         .collect();
+    let entries = group_control_entries(entries, ui.config.session.enabled);
 
     // Heights of fixed entries. The active window takes what its name
     // needs (up to what is left); spacers share the rest. Entries with
@@ -313,7 +333,8 @@ pub(crate) fn plan(ui: &mut Ui, bar: Rect, monitor: isize, dock_progress: f32) -
                     Entry::Tray => Some(if fit.no_tray { 0.0 } else { inner * 0.6 }),
                     Entry::Weather => Some(weather_len),
                     Entry::Clock => Some(clock_height(ui, fit)),
-                    Entry::StatusIcons => Some(status_height(ui, along)),
+                    Entry::StatusIcons => Some(status_height(ui, along, false)),
+                    Entry::GroupedStatus => Some(status_height(ui, along, true)),
                     Entry::Power => Some(inner),
                 })
                 .collect()
@@ -503,11 +524,9 @@ pub(crate) fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize,
             }
             Entry::Weather => super::weather::chip(ui, rect, vertical),
             Entry::Clock => clock(ui, rect, fit, along),
-            Entry::StatusIcons => status_icons(ui, rect, state, along),
-            Entry::Power => {
-                state.power = Some(rect);
-                power_button(ui, rect);
-            }
+            Entry::StatusIcons => status_icons(ui, rect, state, along, false, true),
+            Entry::GroupedStatus => status_icons(ui, rect, state, along, true, true),
+            Entry::Power => status_icons(ui, rect, state, along, true, false),
             Entry::Music => music(ui, rect, along),
         }
     }
@@ -1381,6 +1400,21 @@ enum Status {
     Battery,
 }
 
+// The capsule itself already owns the grouped action. Keep dedicated text
+// input and microphone settings accessible without opening a second panel.
+fn status_action(status: Status, grouped: bool) -> Option<Action> {
+    match status {
+        Status::KbLayout => Some(Action::ToggleKeyboard),
+        Status::Microphone => Some(Action::OpenSoundSettings),
+        Status::Lock => None,
+        _ if grouped => None,
+        Status::Audio => Some(Action::ToggleMute),
+        Status::Network => Some(Action::ToggleWifi),
+        Status::Bluetooth => Some(Action::ToggleBluetooth),
+        Status::Battery => Some(Action::ToggleBattery),
+    }
+}
+
 fn statuses(ui: &Ui) -> Vec<Status> {
     ui.config
         .bar
@@ -1417,15 +1451,19 @@ fn status_row(t: &crate::tokens::Tokens, status: Status, along: Along) -> f32 {
     }
 }
 
-fn status_height(ui: &Ui, along: Along) -> f32 {
+fn control_glyph_length(t: &crate::tokens::Tokens) -> f32 {
+    t.icon.small + t.spacing.small
+}
+
+fn status_height(ui: &Ui, along: Along, grouped: bool) -> f32 {
     let t = ui.t;
     let shown = statuses(ui);
-    // With nothing to show, the group takes no place.
-    if shown.is_empty() {
+    if shown.is_empty() && !grouped {
         return 0.0;
     }
     let rows: f32 = shown.iter().map(|&s| status_row(t, s, along)).sum();
-    rows.max(t.icon.small) + t.padding.medium * 2.0
+    let controls = if grouped { control_glyph_length(t) } else { 0.0 };
+    (rows + controls).max(t.icon.small) + t.padding.medium * 2.0
 }
 
 pub fn network_icon(network: Option<Network>) -> char {
@@ -1586,13 +1624,28 @@ fn battery_capsule(ui: &mut Ui, area: Rect, percent: u8, charging: bool, along: 
     );
 }
 
-fn status_icons(ui: &mut Ui, rect: Rect, state: &mut BarState, along: Along) {
+fn status_icons(
+    ui: &mut Ui, rect: Rect, state: &mut BarState, along: Along,
+    grouped: bool, show_statuses: bool,
+) {
     let t = *ui.t;
     let pal = *ui.pal;
     let (a, _) = accents(ui);
     ui.p.rect(rect, t.full, ui.layer);
+    // Only an outline changes on hover: the glass keeps its normal tint.
+    // Register the shared action first so the dedicated keyboard/mic
+    // hits (registered below) take priority over it.
+    if grouped {
+        state.power = Some(rect);
+        ui.click(rect, Action::ToggleSession);
+        if ui.hovered(rect) {
+            ui.p.outline(rect, t.full, 1.0, pal.on_surface.with_alpha(0.24));
+        }
+    }
+    let shown = if show_statuses { statuses(ui) } else { Vec::new() };
+    let has_statuses = !shown.is_empty();
     let mut pos = along.span(rect).0 + t.padding.medium;
-    for status in statuses(ui) {
+    for status in shown {
         let len = status_row(&t, status, along);
         let (cell, cx, cy) = match along {
             Along::Vertical => (
@@ -1616,11 +1669,9 @@ fn status_icons(ui: &mut Ui, rect: Rect, state: &mut BarState, along: Along) {
                     .volume
                     .map_or((0.0, true), |v| (f32::from(v.percent) / 100.0, v.muted));
                 ui.p.icon(volume_icon(percent, muted), cx, cy, t.icon.small, 1.0, a);
-                ui.click(cell, Action::ToggleMute);
             }
             Status::Microphone => {
                 ui.p.icon(icons::MIC, cx, cy, t.icon.small, 1.0, a);
-                ui.click(cell, Action::OpenSoundSettings);
             }
             Status::KbLayout => {
                 let code = ui.state.keyboard.code().unwrap_or_default();
@@ -1634,7 +1685,6 @@ fn status_icons(ui: &mut Ui, rect: Rect, state: &mut BarState, along: Along) {
                 ui.p.text(code, cell, style, a);
                 // The languages come out beside it.
                 state.keyboard = Some(cell);
-                ui.click(cell, Action::ToggleKeyboard);
             }
             Status::Network => {
                 let online = !matches!(ui.state.network, Some(Network::Offline) | None);
@@ -1643,7 +1693,6 @@ fn status_icons(ui: &mut Ui, rect: Rect, state: &mut BarState, along: Along) {
                 ui.p.icon(icon, cx, cy, t.icon.small, 1.0, colour);
                 // The Wi-Fi panel comes out beside it.
                 state.network = Some(cell);
-                ui.click(cell, Action::ToggleWifi);
             }
             Status::Bluetooth => {
                 let (icon, colour) = if ui.state.bluetooth == Some(true) {
@@ -1654,17 +1703,45 @@ fn status_icons(ui: &mut Ui, rect: Rect, state: &mut BarState, along: Along) {
                 ui.p.icon(icon, cx, cy, t.icon.small, 1.0, colour);
                 // The Bluetooth panel comes out beside it.
                 state.bluetooth = Some(cell);
-                ui.click(cell, Action::ToggleBluetooth);
             }
             Status::Battery => {
                 if let Some(battery) = ui.state.battery {
                     battery_capsule(ui, cell, battery.percent, battery.charging, along);
                     state.battery = Some(cell);
-                    ui.click(cell, Action::ToggleBattery);
                 }
             }
         }
+        if let Some(action) = status_action(status, grouped) {
+            ui.click(cell, action);
+        }
         pos += len;
+    }
+    if grouped {
+        // The controls symbol is always present, even on a desktop PC or
+        // with every status indicator hidden by the user's settings.
+        let (cx, cy) = if !has_statuses {
+            rect.center()
+        } else {
+            let centre = pos + control_glyph_length(&t) / 2.0;
+            match along {
+                Along::Vertical => (rect.center().0, centre),
+                Along::Horizontal => (centre, rect.center().1),
+            }
+        };
+        control_glyph(ui, cx, cy, t.icon.small, pal.on_surface);
+    }
+}
+
+/// Two compact slider tracks, drawn directly instead of using a power icon.
+/// The knobs and strokes share a single legible theme colour.
+fn control_glyph(ui: &mut Ui, cx: f32, cy: f32, side: f32, ink: Color) {
+    let length = side * 0.88;
+    let stroke = (side * 0.105).max(1.0);
+    let knob = side * 0.17;
+    for (dy, dx) in [(-side * 0.23, -side * 0.18), (side * 0.23, side * 0.18)] {
+        ui.p.rect(Rect::new(cx - length / 2.0, cy + dy - stroke / 2.0,
+            length, stroke), stroke / 2.0, ink);
+        ui.p.circle(cx + dx, cy + dy, knob, ink);
     }
 }
 
@@ -1693,90 +1770,44 @@ pub fn avatar(
     );
 }
 
-// The glass container roles are translucent; over the opaque accent ring
-// they would obscure an accent-coloured glyph. Use opaque matching roles.
-fn power_button_colors(pal: Palette, hovered: bool) -> (Color, Color) {
-    if hovered {
-        (pal.error_container.with_alpha(1.0), pal.on_error_container.with_alpha(1.0))
-    } else {
-        (pal.surface.with_alpha(1.0), pal.on_surface.with_alpha(1.0))
-    }
-}
-
-/// The power button: the user's picture in a ring, or, without
-/// one, a dark well with the power symbol drawn in. The pointer over it
-/// opens the control centre beside it; a click keeps it open.
-pub fn power_button(ui: &mut Ui, rect: Rect) {
-    let pal = *ui.pal;
-    let (a, b) = accents(ui);
-    let hovered = ui.hovered(rect);
-    ui.click(rect, Action::ToggleSession);
-    let side = rect.w.min(rect.h) * 0.9;
-    let shape = rect.centered(side, side);
-    let (cx, cy) = shape.center();
-    if let Some(picture) = ui.state.avatar.clone() {
-        avatar(ui, shape, &picture, (a, b), hovered);
-        return;
-    }
-    // A gradient ring around a dark well; under the pointer the well turns
-    // to the error colour, warning that this ends the session.
-    let (inner, ink) = power_button_colors(pal, hovered);
-    if hovered {
-        ui.p.glow(shape, side / 2.0, pal.error, 10.0);
-    }
-    ui.p.rect_gradient(shape, side / 2.0, a, b);
-    ui.p.circle(cx, cy, side / 2.0 - 2.5, inner);
-    // The power symbol, drawn: an open ring and a stem through its gap.
-    let r = side * 0.24;
-    let stroke = (side * 0.075).max(2.0);
-    let gap = 0.75;
-    ui.p.arc(
-        cx,
-        cy,
-        r,
-        gap,
-        std::f32::consts::TAU - gap * 2.0,
-        stroke,
-        ink,
-    );
-    ui.p.rect(
-        Rect::new(cx - stroke / 2.0, cy - r * 1.3, stroke, r * 1.1),
-        stroke / 2.0,
-        ink,
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn power_button_contrast_in_glass_and_solid_themes() {
-        use norbanner_theme::{Theme, Variant};
-        let linear = |v: f32| {
-            if v <= 0.04045 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        let luminance = |c: Color| {
-            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
-        };
-        for source in [0xff6699, 0x55cc44, 0x4477ee] {
-            for dark in [true, false] {
-                let palette = Theme::from_source(source, dark, Variant::TonalSpot).palette;
-                for pal in [palette, palette.liquid(dark)] {
-                    for hovered in [true, false] {
-                        let (background, ink) = power_button_colors(pal, hovered);
-                        assert_eq!(background.a, 1.0);
-                        assert_eq!(ink.a, 1.0);
-                        let (a, b) = (luminance(background), luminance(ink));
-                        assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
-                    }
-                }
-            }
+    fn control_centre_group_merges_without_changing_saved_order() {
+        assert_eq!(
+            group_control_entries(vec![Entry::Logo, Entry::Power, Entry::Clock,
+                Entry::StatusIcons, Entry::Tray], true),
+            vec![Entry::Logo, Entry::Clock, Entry::GroupedStatus, Entry::Tray]
+        );
+        assert_eq!(
+            group_control_entries(vec![Entry::StatusIcons, Entry::Clock], true),
+            vec![Entry::StatusIcons, Entry::Clock]
+        );
+        assert_eq!(
+            group_control_entries(vec![Entry::Power], true),
+            vec![Entry::Power]
+        );
+        assert_eq!(
+            group_control_entries(vec![Entry::StatusIcons, Entry::Power], false),
+            vec![Entry::StatusIcons]
+        );
+        assert_eq!(
+            group_control_entries(vec![Entry::Power, Entry::StatusIcons, Entry::Power,
+                Entry::StatusIcons], true),
+            vec![Entry::GroupedStatus]
+        );
+    }
+
+    #[test]
+    fn control_centre_group_preserves_language_and_legacy_shortcuts() {
+        for status in [Status::Network, Status::Audio, Status::Bluetooth, Status::Battery] {
+            assert!(status_action(status, true).is_none());
+            assert!(status_action(status, false).is_some());
         }
+        assert_eq!(status_action(Status::KbLayout, true), Some(Action::ToggleKeyboard));
+        assert_eq!(status_action(Status::Microphone, true), Some(Action::OpenSoundSettings));
     }
 
     #[test]
