@@ -1,0 +1,58 @@
+name: Verify exact adaptive wallpaper artifact without executing
+
+on:
+  push:
+    branches: [verify-adaptive-artifact-0.2.10]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download exact GitHub Actions archive and verify immutable digest
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: e332d335ed3cf67be001904d8304eeda9aea0d39da754f56808895ffafb26f3d
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/vnd.github+json" }
+          Invoke-WebRequest -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/artifacts/17452768443/zip" -Headers $headers -OutFile exact.zip
+          $hash = (Get-FileHash -LiteralPath exact.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "Exact archive SHA256: $hash"
+          if ($hash -ne $env:EXPECTED_SHA) { throw 'Archive digest mismatch: do not distribute.' }
+      - name: Scan the exact downloaded archive
+        shell: pwsh
+        run: ./scripts/Assert-ReleaseAntivirus.ps1 -Path @('exact.zip') -ReportDirectory antivirus-archive
+      - name: Verify the internal manifest and scan each executable without running
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive -LiteralPath exact.zip -DestinationPath checked
+          $files = @(Get-ChildItem -LiteralPath checked -Force)
+          $expected = @('norbanner.exe', 'norbanner-settings.exe', 'SHA256.txt')
+          if ($files.Count -ne $expected.Count -or @($files | Where-Object { $_.PSIsContainer -or $_.Name -notin $expected }).Count -gt 0) { throw 'Unexpected archive contents.' }
+          $manifest = Get-Content -LiteralPath checked/SHA256.txt
+          foreach ($name in @('norbanner.exe', 'norbanner-settings.exe')) {
+            $hash = (Get-FileHash -LiteralPath "checked/$name" -Algorithm SHA256).Hash
+            if (-not ($manifest | Where-Object { $_ -match "^$hash\s+$([regex]::Escape($name))$" })) { throw "Hash mismatch for $name." }
+            Write-Host "$name SHA256: $hash"
+          }
+          ./scripts/Assert-ReleaseAntivirus.ps1 -Path @('checked/norbanner.exe','checked/norbanner-settings.exe') -ReportDirectory antivirus-executables
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Adaptive-Video-Artifact-Security-Report
+          path: |
+            antivirus-archive/antivirus-report.json
+            antivirus-executables/antivirus-report.json
+          if-no-files-found: warn
+          retention-days: 14
