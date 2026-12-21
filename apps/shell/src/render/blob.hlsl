@@ -8,7 +8,7 @@ cbuffer Scene : register(b0)
     float4 params;       // hole radius, smoothing, shadow size, shadow alpha
     float4 surfaceColor; // premultiplied
     float4 shadowColor;  // straight rgb
-    float4 counts;       // x: blob count, y: outline width (px), z: how much the frame shares the glass of an open panel (0-1)
+    float4 counts;       // x: blob count, y: outline width (px), z: how much the frame shares the glass of an open panel (0-1), w: dock morph progress (0 = absent)
     float4 glass;        // x: wallpaper behind (0/1), y: tint over it
     float4 cover;        // wallpaper uv = pixel * xy + zw
     float4 outlineColor; // straight rgb, a = strength (0: none)
@@ -107,7 +107,9 @@ float field(float2 p)
     [loop]
     for (int b = 0; b < count; b++)
     {
-        d = smoothMin(d, roundedBox(p, blobs[b], blobRadii[b].x), params.y);
+        float shape = roundedBox(p, blobs[b], blobRadii[b].x);
+        // The morph is one real silhouette; never dissolve two sheets.
+        d = (counts.w > 0.0 && b == count - 1) ? min(d, shape) : smoothMin(d, shape, params.y);
     }
     return d;
 }
@@ -165,7 +167,7 @@ float carried(float2 p, float hole)
         return 0.0;
     float2 q = clamp(p, inner.xy + 4.0, inner.xy + inner.zw - 4.0);
     float d = 1.0e4;
-    int count = (int)counts.x;
+    int count = (int)counts.x - (counts.w > 0.0 ? 1 : 0);
     [loop]
     for (int b = 0; b < count; b++)
     {
@@ -181,7 +183,17 @@ float drawn(float2 p, float d)
 {
     if (inner.z <= 0.0 || inner.w <= 0.0)
         return 1.0;
-    return smoothstep(0.0, 6.0, -roundedBox(p, inner, params.x) - d);
+    float result = smoothstep(0.0, 6.0, -roundedBox(p, inner, params.x) - d);
+    if (counts.w > 0.0)
+    {
+        int b = (int)counts.x - 1;
+        float dock = roundedBox(p, blobs[b], blobRadii[b].x);
+        // As the strip becomes a capsule its glass gains a bevel, on the
+        // same surface, rather than fading in a second lens.
+        if (abs(d - dock) < 0.001)
+            result *= counts.w;
+    }
+    return result;
 }
 
 // What is behind (`a` of it) with the tint and the solid colour of one kind

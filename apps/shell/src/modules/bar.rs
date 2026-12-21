@@ -12,6 +12,7 @@ use std::time::Instant;
 use norbanner_core::{
     anim::{Anim, Curve},
     geom::Rect,
+    sdf::Blob,
 };
 use norbanner_shell::status::Network;
 use norbanner_theme::{Color, Palette};
@@ -57,6 +58,7 @@ pub struct BarState {
     pub hidden: Vec<(usize, DesktopApp)>,
     /// Rounded desktop bar's actual visible and interactive bounds.
     pub floating_rect: Option<Rect>,
+    pub floating_radius: f32,
 }
 
 /// The place, among the app folders', of the button that shows the apps the
@@ -83,6 +85,7 @@ impl Default for BarState {
             folder_open: None,
             hidden: Vec::new(),
             floating_rect: None,
+            floating_radius: 0.0,
         }
     }
 }
@@ -201,6 +204,35 @@ pub fn floating_bar_contains(rect: Rect, x: f32, y: f32) -> bool {
     norbanner_core::sdf::rounded_box(x, y, &rect, rect.w.min(rect.h) / 2.0) <= 0.0
 }
 
+/// One outline, not two overlaid panels: its long sides contract towards
+/// the occupied items while its corners round and its outer margins grow.
+fn floating_bar_shape(strip: Rect, pill: Rect, progress: f32) -> Blob {
+    let t = progress.clamp(0.0, 1.0);
+    let lerp = |a: f32, b: f32| if t == 0.0 { a } else if t == 1.0 { b } else { a + (b - a) * t };
+    Blob {
+        rect: Rect::new(lerp(strip.x, pill.x), lerp(strip.y, pill.y),
+            lerp(strip.w, pill.w), lerp(strip.h, pill.h)),
+        radius: pill.w.min(pill.h) / 2.0 * t,
+    }
+}
+
+/// The normal strip is part of an infinite outer frame. Extend just its
+/// outside edges off screen so the shader's neon never traces a false seam
+/// along the monitor edge just before the morph finishes.
+fn floating_bar_normal_outline(strip: Rect, side: norbanner_config::Side) -> Rect {
+    let bleed = strip.w.min(strip.h).max(1.0);
+    match side {
+        norbanner_config::Side::Left =>
+            Rect::new(strip.x - bleed, strip.y - bleed, strip.w + bleed, strip.h + 2.0 * bleed),
+        norbanner_config::Side::Right =>
+            Rect::new(strip.x, strip.y - bleed, strip.w + bleed, strip.h + 2.0 * bleed),
+        norbanner_config::Side::Top =>
+            Rect::new(strip.x - bleed, strip.y - bleed, strip.w + 2.0 * bleed, strip.h + bleed),
+        norbanner_config::Side::Bottom =>
+            Rect::new(strip.x - bleed, strip.y, strip.w + 2.0 * bleed, strip.h + bleed),
+    }
+}
+
 /// Keep each visible item tied to the same animated slot while alignment changes.
 fn floating_bar_interpolate_slots(
     normal: &[Option<(f32, f32)>],
@@ -216,12 +248,22 @@ fn floating_bar_interpolate_slots(
     }).collect()
 }
 
-pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize, dock_progress: f32) {
+pub(crate) struct BarPlan {
+    entries: Vec<Entry>,
+    apps: Vec<Vec<DesktopApp>>,
+    fit: Fit,
+    slots: Vec<Option<(f32, f32)>>,
+    pill: Option<Rect>,
+    pub shape: Option<Blob>,
+}
+
+/// Measure the slots before the GPU draws the surface, so the material and
+/// the controls use exactly the same shape and animation sample.
+pub(crate) fn plan(ui: &mut Ui, bar: Rect, monitor: isize, dock_progress: f32) -> BarPlan {
     let t = *ui.t;
     let inner = t.bar_inner;
     let along = Along::of(bar);
-    let (cross_start, cross_len) = along.cross(bar);
-    let cross = cross_start + (cross_len - inner) / 2.0;
+    let (_, cross_len) = along.cross(bar);
     let entries: Vec<Entry> = ui
         .config
         .bar
@@ -362,7 +404,7 @@ pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize, dock_p
         (fit, floating_bar_interpolate_slots(&normal, &dock, progress))
     };
     // An unoccupied flexible spacer is never part of the capsule outline.
-    state.floating_rect = if progress > 0.0 {
+    let pill = if progress > 0.0 {
         let occupied: Vec<_> = entries.iter().zip(&slots)
             .map(|(entry, slot)| if matches!(entry, Entry::Spacer) { None } else { *slot })
             .collect();
@@ -370,26 +412,37 @@ pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize, dock_p
     } else {
         None
     };
-    if let Some(pill) = state.floating_rect {
-        let radius = pill.w.min(pill.h) / 2.0;
-        let opacity = ui.p.opacity;
-        ui.p.opacity *= progress;
-        if !ui.p.lens(pill, radius) {
-            let alpha = if ui.config.appearance.transparency.enabled {
-                ui.config.appearance.transparency.base.clamp(0.4, 1.0)
-            } else {
-                1.0
-            };
-            ui.p.rect(pill, radius, ui.pal.surface.with_alpha(alpha));
-            ui.p.outline(pill, radius, 1.0, ui.pal.primary.with_alpha(0.45));
-        }
-        ui.p.opacity = opacity;
-    }
+    let normal_outline = floating_bar_normal_outline(bar, ui.config.bar.side);
+    let shape = if progress > 0.0 {
+        // With no enabled entries, contract away rather than leaving a strip.
+        let end = pill.unwrap_or_else(|| Rect::new(bar.x + bar.w / 2.0,
+            bar.y + bar.h / 2.0, 0.0, 0.0));
+        let shape = floating_bar_shape(normal_outline, end, progress);
+        (shape.rect.w > 0.5 && shape.rect.h > 0.5).then_some(shape)
+    } else {
+        None
+    };
+    BarPlan { entries, apps, fit, slots, pill, shape }
+}
+
+pub(crate) fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize,
+    dock_progress: f32, plan: BarPlan)
+{
+    let BarPlan { entries, apps, fit, slots, pill, shape } = plan;
+    let t = *ui.t;
+    let inner = t.bar_inner;
+    let along = Along::of(bar);
+    let vertical = matches!(along, Along::Vertical);
+    let (cross_start, cross_len) = along.cross(bar);
+    let cross = cross_start + (cross_len - inner) / 2.0;
+    let progress = dock_progress.clamp(0.0, 1.0);
+    state.floating_rect = shape.map(|b| b.rect);
+    state.floating_radius = shape.map_or(0.0, |b| b.radius);
 
     // Scrolling: workspaces over the workspace island, volume over the
     // first half, brightness over the second. Keep the two rounded ends
     // and the transparent margins free of rectangular scroll hits.
-    let scroll_bar = if let Some(pill) = state.floating_rect {
+    let scroll_bar = if let Some(pill) = pill {
         let (start, span) = along.span(pill);
         let cap = pill.w.min(pill.h) / 2.0;
         let (normal_start, normal_span) = along.span(bar);
@@ -1799,6 +1852,45 @@ mod floating_bar_tests {
 #[cfg(test)]
 mod floating_bar_motion_tests {
     use super::*;
+
+    #[test]
+    fn floating_bar_outline_morphs_on_all_four_edges() {
+        for strip in [
+            Rect::new(0.0, 700.0, 1000.0, 60.0),
+            Rect::new(0.0, 0.0, 1000.0, 60.0),
+            Rect::new(0.0, 0.0, 60.0, 1000.0),
+            Rect::new(940.0, 0.0, 60.0, 1000.0),
+        ] {
+            let pill = floating_bar_rect(strip, &[Some((300.0, 400.0))]).unwrap();
+            let normal = floating_bar_shape(strip, pill, 0.0);
+            let half = floating_bar_shape(strip, pill, 0.5);
+            let compact = floating_bar_shape(strip, pill, 1.0);
+            let along = Along::of(strip);
+            assert_eq!(normal.rect, strip);
+            assert_eq!(normal.radius, 0.0);
+            assert_eq!(compact.rect, pill);
+            assert_eq!(compact.radius, pill.w.min(pill.h) / 2.0);
+            assert!(along.span(normal.rect).1 > along.span(half.rect).1);
+            assert!(along.span(half.rect).1 > along.span(compact.rect).1);
+            assert!((half.radius - compact.radius * 0.5).abs() < 0.01);
+            let (cross, len) = along.cross(strip);
+            let p = along.rect((500.0, 0.0), (cross + len / 2.0, 0.0));
+            assert!(norbanner_core::sdf::rounded_box(p.x, p.y, &half.rect, half.radius) < 0.0);
+        }
+    }
+
+    #[test]
+    fn floating_bar_neon_has_no_new_seam_at_normal_screen_edge() {
+        let strip = Rect::new(0.0, 700.0, 1000.0, 60.0);
+        let extended = floating_bar_normal_outline(strip, norbanner_config::Side::Bottom);
+        assert_eq!(extended.y, strip.y);
+        assert!(extended.x < strip.x && extended.right() > strip.right());
+        assert!(extended.bottom() > strip.bottom());
+        let pill = floating_bar_rect(strip, &[Some((300.0, 400.0))]).unwrap();
+        let nearly_normal = floating_bar_shape(extended, pill, 0.001);
+        assert!(norbanner_core::sdf::rounded_box(500.0, 759.0,
+            &nearly_normal.rect, nearly_normal.radius) < -10.0);
+    }
 
     #[test]
     fn floating_bar_items_move_between_normal_and_compact_slots() {

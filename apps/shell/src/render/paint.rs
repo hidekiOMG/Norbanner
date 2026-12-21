@@ -393,6 +393,12 @@ impl<'a> Painter<'a> {
         // SAFETY: Resets the device context's transform for this frame.
         unsafe { gpu.dc.SetTransform(&Matrix3x2::identity()) };
         with_cache(Cache::next_frame);
+        Self::measurement(gpu)
+    }
+
+    /// A text-measuring painter for layout before the main GPU surface pass.
+    /// Does not begin a draw or advance the frame cache.
+    pub(crate) fn measurement(gpu: &'a Gpu) -> Self {
         Self {
             gpu,
             transforms: Vec::new(),

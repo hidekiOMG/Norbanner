@@ -56,7 +56,7 @@ use crate::{
         session::{self, SessionState},
         tray, update, wifi, window_list,
     },
-    render::{BlobScene, Gpu, Liquid, Picture, Surface},
+    render::{BlobScene, Gpu, Liquid, Painter, Picture, Surface},
     state::SystemState,
     tokens::Tokens,
     ui::{Ctx, Hit, HitKind, Ui},
@@ -656,7 +656,7 @@ impl Screen {
         self.covered
             || owns_frame_pixel(&self.scene, self.placements.border, x, y)
             || (self.placements.floating_bar && self.bar_state.floating_rect
-                .is_some_and(|r| bar::floating_bar_contains(r, x, y)))
+                .is_some_and(|r| norbanner_core::sdf::rounded_box(x, y, &r, self.bar_state.floating_radius) <= 0.0))
             || self.hits.iter().any(|h| h.rect.contains(x, y))
     }
 
@@ -1206,12 +1206,14 @@ impl Screen {
         .iter()
         .filter_map(|p| p.blob)
         .collect();
-        // Only the rendered surface morphs. Layout anchors and Windows'
-        // reserved work area remain exactly the same throughout.
-        let scene_inner = interpolate_dock_rect(
-            inner, Rect::new(border, border, (w - 2.0 * border).max(0.0), (h - 2.0 * border).max(0.0)),
-            dock_progress,
-        );
+        // The screen frame stays put. During the morph the bar itself is
+        // a single independently sized shape in the same surface shader.
+        // Keep the original normal frame exactly at the normal endpoint.
+        let scene_inner = if dock_progress > 0.0 && bar_w > config.border.thickness + 1.0 {
+            Rect::new(border, border, (w - 2.0 * border).max(0.0), (h - 2.0 * border).max(0.0))
+        } else {
+            inner
+        };
         self.scene = Scene {
             screen: Rect::new(0.0, 0.0, w, h),
             inner: scene_inner,
@@ -1305,7 +1307,40 @@ impl Screen {
         } else {
             palette.surface_container
         };
+        let placements = self.placements;
+        let (w, h) = placements.size;
+        let bar_rect = match config.bar.side {
+            Side::Left => Rect::new(0.0, 0.0, placements.bar_width, h),
+            Side::Right => Rect::new(w - placements.bar_width, 0.0, placements.bar_width, h),
+            Side::Top => Rect::new(0.0, 0.0, w, placements.bar_width),
+            Side::Bottom => Rect::new(0.0, h - placements.bar_width, w, placements.bar_width),
+        };
+        let full = bar::width(tokens.bar_inner, config.border.thickness, tokens.padding.small);
+        let reveal = ((placements.bar_width - config.border.thickness)
+            / (full - config.border.thickness).max(1.0)).clamp(0.0, 1.0);
+        let full_rect = match config.bar.side {
+            Side::Left => Rect::new(placements.bar_width - full, 0.0, full, h),
+            Side::Right => Rect::new(w - placements.bar_width, 0.0, full, h),
+            Side::Top => Rect::new(0.0, placements.bar_width - full, w, full),
+            Side::Bottom => Rect::new(0.0, h - placements.bar_width, w, full),
+        };
+        let mut bar_plan = if placements.bar_width > config.border.thickness + 1.0 {
+            let mut p = Painter::measurement(gpu);
+            let mut hits = Vec::new();
+            let mut ui = Ui {
+                p: &mut p, pal: palette, t: tokens, config, state, hits: &mut hits,
+                pointer: self.pointer, pressed: self.pressed.is_some() || self.drag.is_some(),
+                now, layer,
+            };
+            Some(bar::plan(&mut ui, full_rect, self.monitor, placements.dock_progress))
+        } else {
+            None
+        };
         let s = self.scale;
+        let dock = bar_plan.as_ref().and_then(|plan| plan.shape).map(|b| (
+            Blob { rect: b.rect.scale(s), radius: b.radius * s },
+            placements.dock_progress,
+        ));
         let physical = Scene {
             screen: self.scene.screen.scale(s),
             inner: self.scene.inner.scale(s),
@@ -1323,6 +1358,7 @@ impl Screen {
         };
         let blob_scene = BlobScene {
             scene: physical,
+            dock,
             color: surface,
             shadow: palette.shadow,
             shadow_size: 14.0 * s,
@@ -1376,7 +1412,6 @@ impl Screen {
         }
         let parts = self.music_parts(config, state, &blob_scene, now);
         let in_parts = self.surface.in_parts(fresh, &parts);
-        let placements = self.placements;
         // The main monitor sits at the virtual screen's origin.
         let primary = self.rect.left == 0 && self.rect.top == 0;
         // The area inside the frame, in logical pixels.
@@ -1415,40 +1450,24 @@ impl Screen {
                 now,
                 layer,
             };
-            let (w, h) = placements.size;
-            let bar_rect = match config.bar.side {
-                Side::Left => Rect::new(0.0, 0.0, placements.bar_width, h),
-                Side::Right => Rect::new(w - placements.bar_width, 0.0, placements.bar_width, h),
-                Side::Top => Rect::new(0.0, 0.0, w, placements.bar_width),
-                Side::Bottom => Rect::new(0.0, h - placements.bar_width, w, placements.bar_width),
-            };
             bar_state.floating_rect = None;
-            if placements.bar_width > config.border.thickness + 1.0 {
-                let full = bar::width(
-                    tokens.bar_inner,
-                    config.border.thickness,
-                    tokens.padding.small,
-                );
-                let reveal = ((placements.bar_width - config.border.thickness)
-                    / (full - config.border.thickness).max(1.0))
-                .clamp(0.0, 1.0);
+            bar_state.floating_radius = 0.0;
+            if let Some(plan) = bar_plan.take() {
                 ui.p.clip(bar_rect);
-                let full_rect = match config.bar.side {
-                    Side::Left => Rect::new(placements.bar_width - full, 0.0, full, h),
-                    Side::Right => Rect::new(w - placements.bar_width, 0.0, full, h),
-                    Side::Top => Rect::new(0.0, placements.bar_width - full, w, full),
-                    Side::Bottom => Rect::new(0.0, h - placements.bar_width, w, full),
-                };
                 let before = ui.p.opacity;
                 ui.p.opacity = before * reveal;
-                bar::draw(&mut ui, full_rect, bar_state, monitor, placements.dock_progress);
+                bar::draw(&mut ui, full_rect, bar_state, monitor, placements.dock_progress, plan);
                 ui.p.opacity = before;
                 ui.p.unclip();
             }
             // An app held over the bar: the bar lights up where it lands.
             if drop_hint == Some(BarDrop::Pins) {
                 let lit = bar_state.floating_rect.unwrap_or(bar_rect).inset(3.0);
-                let radius = lit.w.min(lit.h) / 2.0;
+                let radius = if bar_state.floating_rect.is_some() {
+                    (bar_state.floating_radius - 3.0).max(0.0)
+                } else {
+                    lit.w.min(lit.h) / 2.0
+                };
                 ui.p.glow(lit, radius, palette.primary.with_alpha(0.55), 14.0);
                 ui.p.rect(lit, radius, palette.primary.with_alpha(0.14));
             }
@@ -1606,7 +1625,9 @@ impl Screen {
             )
         };
         let inner = self.scene.inner;
-        let bar = p.bar_width.ceil();
+        // Include the capsule's exterior light/shadow in partial redraws,
+        // not just the pixels inside the previous strip.
+        let bar = p.bar_width.ceil() + if p.floating_bar { light.unwrap_or(0.0).max(16.0) } else { 0.0 };
         let side = config.bar.side;
         // Each edge's strip, the round corners included.
         let deep = |outer: f32, edge: Side| {
@@ -1914,7 +1935,7 @@ mod floating_bar_stability_tests {
     }
 
     #[test]
-    fn floating_bar_frame_morph_has_exact_endpoints_and_middle() {
+    fn floating_bar_panel_interpolation_has_exact_endpoints_and_middle() {
         let normal = Rect::new(0.0, 0.0, 1366.0, 708.0);
         let desktop = Rect::new(0.0, 0.0, 1366.0, 768.0);
         assert_eq!(interpolate_dock_rect(normal, desktop, 0.0), normal);

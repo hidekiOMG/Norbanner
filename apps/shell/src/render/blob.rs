@@ -4,7 +4,7 @@
 use std::{cell::RefCell, sync::Arc};
 
 use anyhow::{Context, Result, bail};
-use norbanner_core::sdf::Scene;
+use norbanner_core::sdf::{Blob, Scene};
 use norbanner_shell::icons::IconImage;
 use norbanner_theme::Color;
 use windows::{
@@ -37,6 +37,8 @@ pub const MAX_BLOBS: usize = 24;
 #[derive(Clone, Debug, Default)]
 pub struct BlobScene {
     pub scene: Scene,
+    /// The bar's single changing outline, and its roundness progress.
+    pub dock: Option<(Blob, f32)>,
     pub color: Color,
     pub shadow: Color,
     pub shadow_size: f32,
@@ -409,15 +411,24 @@ impl Pipeline {
             blobs: [[0.0; 4]; MAX_BLOBS],
             radii: [[0.0; 4]; MAX_BLOBS],
         };
+        let dock = scene.dock.filter(|(b, p)| b.rect.w > 0.5 && b.rect.h > 0.5 && *p > 0.0);
         let mut count = 0;
         for blob in s
             .blobs
             .iter()
             .filter(|b| b.rect.w > 0.5 && b.rect.h > 0.5)
-            .take(MAX_BLOBS)
+            .take(MAX_BLOBS - usize::from(dock.is_some()))
         {
             constants.blobs[count] = [blob.rect.x, blob.rect.y, blob.rect.w, blob.rect.h];
             constants.radii[count] = [blob.radius, 0.0, 0.0, 0.0];
+            count += 1;
+        }
+        // The last shape joins with a regular minimum, not the drawer
+        // smoothing: the small gap under the capsule must stay transparent.
+        if let Some((blob, progress)) = dock {
+            constants.blobs[count] = [blob.rect.x, blob.rect.y, blob.rect.w, blob.rect.h];
+            constants.radii[count] = [blob.radius, 0.0, 0.0, 0.0];
+            constants.counts[3] = progress;
             count += 1;
         }
         constants.counts[0] = count as f32;
