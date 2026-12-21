@@ -377,6 +377,8 @@ pub struct BluetoothView {
 /// The Wi-Fi panel's state.
 #[derive(Default)]
 pub struct WifiView {
+    /// First visible network in the scrollable list.
+    pub first: usize,
     /// The last scan.
     pub report: Option<norbanner_shell::wifi::Report>,
     pub scanning: bool,

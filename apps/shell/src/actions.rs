@@ -89,6 +89,8 @@ pub enum Action {
     ToggleWifi,
     /// Looks for networks again.
     WifiRefresh,
+    /// Scroll to the requested first visible network (with the current capacity).
+    WifiListScroll { first: usize, rows: usize },
     /// Turns the Wi-Fi radio on or off.
     WifiRadio(bool),
     /// Opens (or closes) a network's row in the Wi-Fi panel.

@@ -189,6 +189,9 @@ impl App {
         let live = !self.config.desktop.live_wallpaper.is_empty();
         if live {
             self.save_live(String::new());
+            // Cancel an in-flight optimized copy now, not on the next desktop
+            // tick. sync_live keeps the prior frame during a pending handover.
+            self.sync_live();
         }
         self.tell(
             Kind::Done,

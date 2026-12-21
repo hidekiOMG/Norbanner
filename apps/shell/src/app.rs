@@ -4061,6 +4061,7 @@ impl App {
         };
         let before = self.leave_control_centre(i);
         let (scale, now) = (self.config.appearance.anim(), Instant::now());
+        self.state.wifi.first = 0;
         self.state.wifi.problem = None;
         self.state.wifi.asks_password = false;
         let screen = &mut self.screens[i];
@@ -5284,7 +5285,27 @@ impl App {
                     self.mark_all_dirty();
                 }
             }
+            Action::WifiListScroll { first, rows } => {
+                let view = &mut self.state.wifi;
+                if let Some(report) = &view.report {
+                    let first = first.min(report.networks.len().saturating_sub(rows));
+                    // Collapse a row scrolled out of sight rather than leaving an
+                    // invisible password field or connection button active.
+                    if view.selected.as_deref().is_some_and(|ssid| {
+                        !report.networks.iter().skip(first).take(rows).any(|n| n.ssid == ssid)
+                    }) {
+                        view.selected = None;
+                        view.password.clear();
+                        view.asks_password = false;
+                        view.reveal = false;
+                        view.problem = None;
+                    }
+                    view.first = first;
+                    self.mark_all_dirty();
+                }
+            }
             Action::WifiRadio(on) => {
+                self.state.wifi.first = 0;
                 if let Some(report) = &mut self.state.wifi.report {
                     report.on = on;
                     if !on {
@@ -6186,6 +6207,10 @@ impl App {
                     Some(Action::CalendarMonth(_)) => self.perform(Action::CalendarMonth(-step)),
                     Some(Action::LyricsOffset(_)) => self.perform(Action::LyricsOffset(step)),
                     Some(Action::ShelfScroll(_)) => self.perform(Action::ShelfScroll(-step)),
+                    Some(Action::WifiListScroll { first, rows }) => {
+                        let first = if up { first.saturating_sub(1) } else { first.saturating_add(1) };
+                        self.perform(Action::WifiListScroll { first, rows });
+                    }
                     Some(Action::LauncherListScroll(_)) => {
                         self.perform(Action::LauncherListScroll(-step));
                     }
@@ -6942,6 +6967,7 @@ impl App {
                     {
                         view.selected = None;
                     }
+                    view.first = view.first.min(report.networks.len().saturating_sub(1));
                     view.report = Some(report);
                     self.mark_all_dirty();
                 }

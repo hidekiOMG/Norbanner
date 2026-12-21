@@ -17,7 +17,7 @@ use crate::{
     ui::{Ctx, Ui},
 };
 
-/// The most networks it lists.
+/// Limit visible rows, never the number of available networks.
 const MAX_ROWS: usize = 7;
 
 fn width(t: &Tokens) -> f32 {
@@ -97,32 +97,54 @@ fn detail_height(ctx: &Ctx, network: &Network) -> f32 {
     h
 }
 
-fn networks(ctx: &Ctx) -> Vec<Network> {
-    ctx.state
-        .wifi
-        .report
-        .as_ref()
-        .map(|r| r.networks.iter().take(MAX_ROWS).cloned().collect())
-        .unwrap_or_default()
+fn networks<'a>(ctx: &Ctx<'a>) -> &'a [Network] {
+    ctx.state.wifi.report.as_ref().map(|r| r.networks.as_slice()).unwrap_or_default()
 }
 
-pub fn size(ctx: &Ctx) -> (f32, f32) {
-    let t = ctx.t;
-    let mut body = 0.0;
-    if let Some((_, button)) = message(ctx) {
-        body += row_height(t) * 1.4;
-        if button.is_some() {
-            body += button_height(t) + t.spacing.medium;
-        }
-    } else {
-        let selected = ctx.state.wifi.selected.as_deref();
-        for network in networks(ctx) {
-            body += row_height(t);
-            if selected == Some(network.ssid.as_str()) {
-                body += detail_height(ctx, &network);
-            }
-        }
+#[derive(Debug, PartialEq, Eq)]
+struct ListWindow {
+    first: usize,
+    rows: usize,
+    total: usize,
+}
+
+fn wifi_list_window(total: usize, first: usize, capacity: usize, selected: Option<usize>) -> ListWindow {
+    let rows = total.min(capacity.max(1));
+    let mut first = first.min(total.saturating_sub(rows));
+    // Keep controls visible after a scan or when expanding a password field.
+    if let Some(selected) = selected.filter(|i| *i < total) {
+        if selected < first { first = selected; }
+        else if selected >= first + rows { first = selected + 1 - rows; }
     }
+    ListWindow { first, rows, total }
+}
+
+fn navigation_height(t: &Tokens) -> f32 {
+    button_height(t) + t.spacing.small * 2.0
+}
+
+fn list_layout(ctx: &Ctx, height: f32) -> (ListWindow, f32) {
+    let t = ctx.t;
+    let list = networks(ctx);
+    let selected = ctx.state.wifi.selected.as_deref()
+        .and_then(|ssid| list.iter().position(|n| n.ssid == ssid));
+    let detail = selected.map_or(0.0, |i| detail_height(ctx, &list[i]));
+    let available = height - header_height(t) - footer_height(t) - t.padding.medium * 2.0 - detail;
+    let capacity = |space: f32| (((space + 0.01) / row_height(t)).floor() as usize).clamp(1, MAX_ROWS);
+    let cap = capacity(available);
+    let cap = if list.len() > cap { capacity(available - navigation_height(t)) } else { cap };
+    (wifi_list_window(list.len(), ctx.state.wifi.first, cap, selected), detail)
+}
+
+pub fn size(ctx: &Ctx, available_height: f32) -> (f32, f32) {
+    let t = ctx.t;
+    let body = if let Some((_, button)) = message(ctx) {
+        row_height(t) * 1.4 + if button.is_some() { button_height(t) + t.spacing.medium } else { 0.0 }
+    } else {
+        let (window, detail) = list_layout(ctx, available_height);
+        row_height(t) * window.rows as f32 + detail
+            + if window.total > window.rows { navigation_height(t) } else { 0.0 }
+    };
     (
         width(t) + t.padding.medium * 2.0,
         header_height(t) + body + footer_height(t) + t.padding.medium * 2.0,
@@ -134,7 +156,9 @@ pub fn draw(ui: &mut Ui, rect: Rect) {
     let pal = *ui.pal;
     let area = rect.inset(t.padding.medium);
     let msg = message(&ui.ctx());
-    let list = networks(&ui.ctx());
+    let (window, _) = list_layout(&ui.ctx(), rect.h);
+    let list: Vec<Network> = networks(&ui.ctx()).iter()
+        .skip(window.first).take(window.rows).cloned().collect();
     let report_on = ui.state.wifi.report.as_ref().is_some_and(|r| r.on);
     let adapter = ui.state.wifi.report.as_ref().is_none_or(|r| r.adapter);
     let busy = ui.state.wifi.scanning || ui.state.wifi.joining.is_some();
@@ -210,6 +234,10 @@ pub fn draw(ui: &mut Ui, rect: Rect) {
         }
     } else {
         let selected = ui.state.wifi.selected.clone();
+        if window.total > window.rows {
+            let scroll_area = Rect::new(area.x, y, area.w, (area.bottom() - footer_height(&t) - y).max(0.0));
+            ui.scroll(scroll_area, Action::WifiListScroll { first: window.first, rows: window.rows });
+        }
         for network in list {
             let row = Rect::new(area.x, y, area.w, row_height(&t));
             let open = selected.as_deref() == Some(network.ssid.as_str());
@@ -220,6 +248,10 @@ pub fn draw(ui: &mut Ui, rect: Rect) {
                 detail(ui, Rect::new(area.x, y, area.w, h), &network);
                 y += h;
             }
+        }
+        if window.total > window.rows {
+            let nav = Rect::new(area.x, y, area.w, navigation_height(&t));
+            draw_navigation(ui, nav, &window);
         }
     }
 
@@ -266,6 +298,36 @@ pub fn draw(ui: &mut Ui, rect: Rect) {
         Rect::new(link.x + t.icon.small * 1.3, link.y, lw + 4.0, link.h),
         style,
         pal.primary,
+    );
+}
+
+/// Visible, clickable alternative to the wheel.
+fn draw_navigation(ui: &mut Ui, nav: Rect, window: &ListWindow) {
+    let t = *ui.t;
+    let pal = *ui.pal;
+    let h = button_height(&t);
+    let w = h * 1.8;
+    let y = nav.y + t.spacing.small;
+    let prev = Rect::new(nav.x + t.spacing.small, y, w, h);
+    let next = Rect::new(nav.right() - t.spacing.small - w, y, w, h);
+    let end = window.first + window.rows;
+    let max_first = window.total - window.rows;
+    for (button, label, enabled, first) in [
+        (prev, "↑", window.first > 0, window.first.saturating_sub(window.rows)),
+        (next, "↓", end < window.total, (window.first + window.rows).min(max_first)),
+    ] {
+        if enabled {
+            pill(ui, button, label, true, Action::WifiListScroll { first, rows: window.rows });
+        } else {
+            ui.p.text(label, button, TextStyle::new(t.font.small).center(), pal.on_surface_variant.with_alpha(0.35));
+        }
+    }
+    let range = format!("{}–{} / {}", window.first + 1, end, window.total);
+    ui.p.text(
+        &range,
+        Rect::new(prev.right(), y, (next.x - prev.right()).max(0.0), h),
+        TextStyle::new(t.font.smaller).center(),
+        pal.on_surface_variant,
     );
 }
 
@@ -572,4 +634,33 @@ pub(crate) fn pill(ui: &mut Ui, r: Rect, label: &str, primary: bool, action: Act
         TextStyle::new(t.font.smaller).weight(650.0).center(),
         ink,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wifi_list_reaches_every_network_and_keeps_rows_bounded() {
+        for total in [0, 1, 7, 8, 17, 51] {
+            for capacity in [1, 3, MAX_ROWS] {
+                let mut covered = vec![false; total];
+                for requested in 0..=total {
+                    let w = wifi_list_window(total, requested, capacity, None);
+                    assert!(w.rows <= capacity);
+                    assert!(w.first + w.rows <= total);
+                    covered[w.first..w.first + w.rows].fill(true);
+                }
+                assert!(covered.into_iter().all(|seen| seen));
+            }
+        }
+    }
+
+    #[test]
+    fn wifi_list_keeps_selected_row_visible_after_resize_or_scan() {
+        assert_eq!(wifi_list_window(20, 0, 7, Some(19)).first, 13);
+        assert_eq!(wifi_list_window(20, 10, 3, Some(3)).first, 3);
+        assert_eq!(wifi_list_window(20, 10, 3, Some(12)).first, 10);
+        assert_eq!(wifi_list_window(2, 12, 7, None).first, 0);
+    }
 }

@@ -405,4 +405,25 @@ mod tests {
         key.length += 1;
         assert_ne!(first, key.filename());
     }
+
+    #[test]
+    fn wallpaper_proxy_discard_late_result_after_static_selection() {
+        let key = Key { source: PathBuf::from("old.mp4"), length: 100, modified: None, quality: Balanced, side: 1366 };
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut state = ProxyState {
+            key: Some(key.clone()),
+            job: Some(Job { key, cancel: cancel.clone(), rx }),
+            result: None,
+            notice: Some(Notice::Preparing),
+        };
+        state.clear();
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(state.take_notice().is_none());
+        assert!(tx.send(Ok(PathBuf::from("old-optimized.mp4"))).is_ok());
+        state.poll();
+        assert!(state.job.is_none());
+        assert!(state.result.is_none());
+        assert!(state.take_notice().is_none());
+    }
 }

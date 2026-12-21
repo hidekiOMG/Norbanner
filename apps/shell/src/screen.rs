@@ -980,7 +980,7 @@ impl Screen {
                 )
             },
             wifi: {
-                let (fw, fh) = wifi::size(ctx);
+                let (fw, fh) = wifi::size(ctx, inner.h);
                 let along = hug_along(
                     self.bar_state
                         .network
