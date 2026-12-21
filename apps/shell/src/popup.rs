@@ -26,12 +26,13 @@ use windows::{
                 VK_RIGHT, VK_SPACE, VK_UP,
             },
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
                 GetForegroundWindow, IDC_ARROW, LWA_ALPHA, LoadCursorW, MSG,
                 MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassW,
                 SW_SHOWNOACTIVATE, SetLayeredWindowAttributes, ShowWindow, TranslateMessage,
-                WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_QUIT,
-                WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WNDCLASSW, WS_EX_LAYERED,
+                WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
+                WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
+                WM_RBUTTONUP, WM_SYSKEYDOWN, WNDCLASSW, WS_EX_LAYERED,
                 WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
@@ -108,6 +109,9 @@ struct Level {
     card: RECT,
     scale: f32,
     hover: Option<usize>,
+    /// The row in the preceding level whose submenu this actually is.
+    /// Hover can move to a different row before this child closes.
+    parent_row: Option<usize>,
     opened: Instant,
     dirty: bool,
 }
@@ -212,7 +216,40 @@ struct Menu<'a> {
     look: Look,
     levels: Vec<Level>,
     /// A submenu to open once the pointer has rested on its item.
-    pending: Option<(usize, usize, Instant)>,
+    pending: Option<(SubmenuTarget, Instant)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SubmenuTarget {
+    Open { level: usize, row: usize },
+    Close { level: usize },
+}
+
+/// Hover is not the owner of an open child. Children remember their real
+/// parent row, so moving to a sibling always starts a new dwell.
+fn submenu_target(level: usize, row: Option<usize>, opens: bool, child: Option<usize>) -> Option<SubmenuTarget> {
+    match (row, opens, child) {
+        (Some(row), true, Some(owner)) if row == owner => None,
+        (Some(row), true, _) => Some(SubmenuTarget::Open { level, row }),
+        (_, _, Some(_)) => Some(SubmenuTarget::Close { level }),
+        _ => None,
+    }
+}
+
+/// Moving within the same row must not restart its timer. A move into a
+/// child or out of the menu cancels a pending operation on another level.
+fn schedule_submenu(pending: &mut Option<(SubmenuTarget, Instant)>, target: Option<SubmenuTarget>, now: Instant) {
+    if pending.as_ref().map(|(old, _)| *old) != target {
+        *pending = target.map(|target| (target, now));
+    }
+}
+
+fn due_submenu(pending: &mut Option<(SubmenuTarget, Instant)>, now: Instant) -> Option<SubmenuTarget> {
+    if pending.as_ref().is_some_and(|(_, since)| now.saturating_duration_since(*since) >= SUBMENU_DELAY) {
+        pending.take().map(|(target, _)| target)
+    } else {
+        None
+    }
 }
 
 /// How the pointer or a key changed the menu.
@@ -225,7 +262,7 @@ enum Step {
 impl Menu<'_> {
     /// Opens a level showing `items`: at `at` for the first, beside
     /// `parent` (its item's rectangle on screen) for a submenu.
-    fn open(&mut self, items: Vec<Node>, at: POINT, parent: Option<RECT>) -> Option<()> {
+    fn open(&mut self, items: Vec<Node>, at: POINT, parent: Option<(RECT, usize)>) -> Option<()> {
         // SAFETY: Read-only monitor queries.
         let (work, scale) = unsafe {
             let monitor = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
@@ -244,7 +281,7 @@ impl Menu<'_> {
         // item; flipped where the screen ends.
         let (mut left, mut top) = match parent {
             None => (at.x, at.y),
-            Some(item) => (
+            Some((item, _)) => (
                 item.right - (4.0 * scale) as i32,
                 item.top - (PAD * scale) as i32,
             ),
@@ -252,7 +289,7 @@ impl Menu<'_> {
         if left + cw > work.right {
             left = match parent {
                 None => at.x - cw,
-                Some(item) => item.left - cw + (4.0 * scale) as i32,
+                Some((item, _)) => item.left - cw + (4.0 * scale) as i32,
             };
         }
         if top + ch > work.bottom {
@@ -316,12 +353,14 @@ impl Menu<'_> {
             hwnd,
             surface,
             behind,
-            // Icons may be under it: always the stronger one.
-            veil: live.map_or(0.0, |_| crate::ui::VEIL_APP),
+            // Keep the desktop's own glass tone; only an actual app
+            // behind the menu needs the stronger readability veil.
+            veil: live.unwrap_or(0.0),
             items,
             card,
             scale,
             hover: None,
+            parent_row: parent.map(|(_, row)| row),
             opened: Instant::now(),
             dirty: true,
         };
@@ -519,6 +558,12 @@ impl Menu<'_> {
 
     /// Opens the submenu of a row, closing deeper ones.
     fn open_sub(&mut self, level: usize, row: usize, fill: &mut dyn FnMut(isize) -> Vec<Node>) {
+        self.set_hover(level, Some(row));
+        // Double-clicking the same parent must not recreate its child or
+        // disturb the selection and dwell of an already open branch.
+        if self.levels.get(level + 1).and_then(|child| child.parent_row) == Some(row) {
+            return;
+        }
         self.levels.truncate(level + 1);
         let item = &mut self.levels[level].items[row];
         if let Some(handle) = item.lazy.take() {
@@ -535,66 +580,61 @@ impl Menu<'_> {
                 x: rect.right,
                 y: rect.top,
             },
-            Some(rect),
+            Some((rect, row)),
         );
     }
 
-    fn pointer(&mut self, msg: u32, fill: &mut dyn FnMut(isize) -> Vec<Node>) -> Step {
-        let mut point = POINT::default();
-        // SAFETY: Out-pointer is a valid local.
-        unsafe {
-            let _ = GetCursorPos(&mut point);
-        }
+    fn pointer(&mut self, msg: u32, point: POINT, fill: &mut dyn FnMut(isize) -> Vec<Node>) -> Step {
         let hit = self.at(point);
         match msg {
             WM_MOUSEMOVE => {
-                if let Some((level, row)) = hit {
-                    self.set_hover(level, row);
-                    // Resting on an item with a submenu opens it; on
-                    // another item, deeper menus close after a moment.
-                    match row {
-                        Some(r) if self.levels[level].items[r].opens() => {
-                            let already = self.levels.len() > level + 1
-                                && self.pending.is_none()
-                                && self.levels[level].hover == Some(r);
-                            if !already || self.levels.len() == level + 1 {
-                                self.pending = Some((level, r, Instant::now()));
-                            }
-                        }
-                        _ => {
-                            if self.levels.len() > level + 1 {
-                                self.pending = Some((level, usize::MAX, Instant::now()));
-                            }
+                let target = hit.and_then(|(level, row)| {
+                    // A pointer returning to an open child restores the
+                    // highlight of its real parent, not a pending sibling.
+                    for depth in 1..=level {
+                        if let Some(owner) = self.levels[depth].parent_row {
+                            self.set_hover(depth - 1, Some(owner));
                         }
                     }
-                }
+                    self.set_hover(level, row);
+                    let opens = row.is_some_and(|r| self.levels[level].items[r].opens());
+                    let child = self.levels.get(level + 1).and_then(|child| child.parent_row);
+                    submenu_target(level, row, opens, child)
+                });
+                schedule_submenu(&mut self.pending, target, Instant::now());
                 Step::Stay
             }
-            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN |
+            WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK | WM_MBUTTONDBLCLK => {
+                self.pending = None;
                 if hit.is_none() {
                     Step::Close
                 } else {
                     Step::Stay
                 }
             }
-            WM_LBUTTONUP | WM_RBUTTONUP => match hit {
-                Some((level, Some(row))) => {
-                    let item = &self.levels[level].items[row];
-                    if item.opens() {
-                        self.pending = None;
-                        self.open_sub(level, row, fill);
-                        Step::Stay
-                    } else {
-                        Step::Choose(item.id)
+            WM_LBUTTONUP | WM_RBUTTONUP => {
+                self.pending = None;
+                match hit {
+                    Some((level, Some(row))) => {
+                        self.set_hover(level, Some(row));
+                        let item = &self.levels[level].items[row];
+                        if item.opens() {
+                            self.open_sub(level, row, fill);
+                            Step::Stay
+                        } else {
+                            Step::Choose(item.id)
+                        }
                     }
+                    _ => Step::Stay,
                 }
-                _ => Step::Stay,
-            },
+            }
             _ => Step::Stay,
         }
     }
 
     fn key(&mut self, vk: u16, fill: &mut dyn FnMut(isize) -> Vec<Node>) -> Step {
+        self.pending = None;
         let vk = windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY(vk);
         let level = self.levels.len() - 1;
         let count = self.levels[level].items.len();
@@ -669,10 +709,13 @@ impl Menu<'_> {
                 }
                 let step = match msg.message {
                     m @ (WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN
-                    | WM_RBUTTONUP | WM_MBUTTONDOWN)
+                    | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_LBUTTONDBLCLK
+                    | WM_RBUTTONDBLCLK | WM_MBUTTONDBLCLK)
                         if self.ours(msg.hwnd) =>
                     {
-                        Some(self.pointer(m, fill))
+                        // Use the queued event's screen position, not the
+                        // latest cursor position for every older message.
+                        Some(self.pointer(m, msg.pt, fill))
                     }
                     WM_KEYDOWN | WM_SYSKEYDOWN if self.ours(msg.hwnd) => {
                         Some(self.key(msg.wParam.0 as u16, fill))
@@ -700,16 +743,16 @@ impl Menu<'_> {
                     return None;
                 }
             }
-            if let Some((level, row, since)) = self.pending
-                && since.elapsed() >= SUBMENU_DELAY
-            {
-                self.pending = None;
-                if level < self.levels.len() {
-                    if row == usize::MAX {
-                        self.levels.truncate(level + 1);
-                    } else {
+            if let Some(target) = due_submenu(&mut self.pending, Instant::now()) {
+                match target {
+                    SubmenuTarget::Open { level, row } if level < self.levels.len()
+                        && self.levels[level].hover == Some(row) => {
                         self.open_sub(level, row, fill);
                     }
+                    SubmenuTarget::Close { level } if level < self.levels.len() => {
+                        self.levels.truncate(level + 1);
+                    }
+                    _ => {}
                 }
             }
             let mut animating = false;
@@ -720,12 +763,63 @@ impl Menu<'_> {
                 }
                 animating |= fading;
             }
-            if !animating && self.pending.is_none() {
+            if !animating {
+                // Wait for input or the hover deadline, rather than
+                // spinning a CPU core while the pointer rests on a row.
+                let wait_ms = self.pending.as_ref().map_or(50, |(_, since)| {
+                    SUBMENU_DELAY.saturating_sub(since.elapsed()).as_millis().clamp(1, 50) as u32
+                });
                 // SAFETY: Waits for the next message.
                 unsafe {
-                    MsgWaitForMultipleObjects(None, false, 50, QS_ALLINPUT);
+                    MsgWaitForMultipleObjects(None, false, wait_ms, QS_ALLINPUT);
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod submenu_hover_tests {
+    use super::*;
+
+    #[test]
+    fn sibling_hover_switches_an_existing_child_without_clicking() {
+        assert_eq!(submenu_target(0, Some(4), true, Some(2)),
+            Some(SubmenuTarget::Open { level: 0, row: 4 }));
+        assert_eq!(submenu_target(0, Some(2), true, Some(2)), None);
+        assert_eq!(submenu_target(0, Some(3), false, Some(2)),
+            Some(SubmenuTarget::Close { level: 0 }));
+        assert_eq!(submenu_target(0, Some(3), false, None), None);
+    }
+
+    #[test]
+    fn moving_within_the_same_row_does_not_restart_dwell() {
+        let now = Instant::now();
+        let target = Some(SubmenuTarget::Open { level: 0, row: 4 });
+        let mut pending = None;
+        schedule_submenu(&mut pending, target, now);
+        schedule_submenu(&mut pending, target, now + Duration::from_millis(90));
+        assert_eq!(due_submenu(&mut pending, now + Duration::from_millis(179)), None);
+        assert_eq!(due_submenu(&mut pending, now + SUBMENU_DELAY), target);
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn moving_to_another_row_or_child_cancels_old_dwell() {
+        let now = Instant::now();
+        let first = Some(SubmenuTarget::Open { level: 0, row: 4 });
+        let second = Some(SubmenuTarget::Open { level: 0, row: 5 });
+        let mut pending = None;
+        schedule_submenu(&mut pending, first, now);
+        schedule_submenu(&mut pending, second, now + Duration::from_millis(100));
+        assert_eq!(due_submenu(&mut pending, now + SUBMENU_DELAY), None);
+        assert_eq!(due_submenu(&mut pending, now + Duration::from_millis(100) + SUBMENU_DELAY), second);
+
+        // Moving from an ordinary parent row into its still-open child
+        // prevents a delayed truncation from destroying that child.
+        schedule_submenu(&mut pending, Some(SubmenuTarget::Close { level: 0 }), now);
+        let child_target = submenu_target(1, Some(1), false, None);
+        schedule_submenu(&mut pending, child_target, now + Duration::from_millis(50));
+        assert_eq!(due_submenu(&mut pending, now + SUBMENU_DELAY), None);
     }
 }

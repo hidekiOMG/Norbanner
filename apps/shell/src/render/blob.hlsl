@@ -177,6 +177,16 @@ float carried(float2 p, float hole)
     return (1.0 - smoothstep(-4.0, params.y + 8.0, d)) * (1.0 - smoothstep(10.0, 40.0, hole));
 }
 
+// A dock is not a drawer. Its geometry still gains its bevel with the
+// morph, but a different panel must never change its background or tint.
+bool dockOwns(float2 p, float d)
+{
+    if (counts.w <= 0.0)
+        return false;
+    int b = (int)counts.x - 1;
+    return abs(d - roundedBox(p, blobs[b], blobRadii[b].x)) < 0.001;
+}
+
 // 1 where a drawer makes the surface's edge, 0 where it is only the frame's
 // own, around the windows; `d` is the whole surface's distance.
 float drawn(float2 p, float d)
@@ -184,15 +194,9 @@ float drawn(float2 p, float d)
     if (inner.z <= 0.0 || inner.w <= 0.0)
         return 1.0;
     float result = smoothstep(0.0, 6.0, -roundedBox(p, inner, params.x) - d);
-    if (counts.w > 0.0)
-    {
-        int b = (int)counts.x - 1;
-        float dock = roundedBox(p, blobs[b], blobRadii[b].x);
-        // As the strip becomes a capsule its glass gains a bevel, on the
-        // same surface, rather than fading in a second lens.
-        if (abs(d - dock) < 0.001)
-            result *= counts.w;
-    }
+    // Keep the same geometry and bevel progression of the morph.
+    if (dockOwns(p, d))
+        result *= counts.w;
     return result;
 }
 
@@ -242,17 +246,22 @@ float4 liquidGlass(float2 p, float d)
     float clear = liquidHas.w * (1.0 - liquidTint.w);
     // A clear frame has no glass to carry a drawer's on with: there it would
     // be a stain on the bar, so the drawer ends on the windows' line.
-    float within = lerp(smoothstep(3.0, -3.0, hole), smoothstep(0.5, -0.5, hole), clear) * drawn(p, d);
-    // 1 on a drawer, 0 on the frame, between them where they meet.
-    float panel = max(within, carried(p, hole) * max(liquidHas.y, step(0.001, liquidFrame.w)) * (1.0 - clear));
+    float drawerEdge = drawn(p, d);
+    float dock = dockOwns(p, d) ? 1.0 : 0.0;
+    float lone = liquidTint.w;
+    float within = lerp(smoothstep(3.0, -3.0, hole), smoothstep(0.5, -0.5, hole), clear) * drawerEdge;
+    // The local junction can still meet seamlessly. A separate floating
+    // bar cannot inherit the snapshot or live veil of an open drawer.
+    float panel = max(within, carried(p, hole) * max(liquidHas.y, step(0.001, liquidFrame.w)) * (1.0 - clear) * (1.0 - dock));
+    float localBehind = liquidHas.y * lerp(panel * (1.0 - dock), 1.0, lone);
     // Never the picture of the windows where a window's square corner is.
     float corner = squareCorner(p);
-    float window = liquidHas.y * max(panel, 1.0 - liquidHas.x) * (1.0 - corner);
-    float blur = liquid.w * lerp(0.3, 1.0, x) * lerp(0.4, 1.0, liquidHas.y * panel);
+    float window = localBehind * (1.0 - corner);
+    float blur = liquid.w * lerp(0.3, 1.0, x) * lerp(0.4, 1.0, localBehind * panel);
     // The frame and the bar are one flat sheet from the screen's edge to the
     // windows: no bevel along them, only the line around the windows.
     // Only drawers and lone panes are thick.
-    float raised = max(panel * drawn(p, d), liquidTint.w);
+    float raised = max(panel * drawerEdge, liquidTint.w);
     float frosted = liquidFrame.y * (1.0 - max(panel, liquidTint.w));
     travel *= raised;
     blur = lerp(lerp(liquid.w * 0.4, blur, raised), liquid.w * 3.0, frosted);
@@ -283,19 +292,18 @@ float4 liquidGlass(float2 p, float d)
         ? behind.SampleLevel(linearClamp, unframed(p, 32.0) * behindCover.xy + behindCover.zw, 5.0).rgb
         : wallpaper.SampleLevel(linearClamp, p * cover.xy + cover.zw, 5.0).rgb;
     float luma = dot(wide, float3(0.2126, 0.7152, 0.0722))
-        * max(liquidHas.x, liquidHas.y);
+        * max(liquidHas.x, localBehind);
     bool dark = liquidTint.y > 0.5;
     float clash = dark ? smoothstep(0.2, 0.75, luma) : 1.0 - smoothstep(0.25, 0.8, luma);
     float3 ink = dark ? surfaceColor.rgb * 0.6 : lerp(surfaceColor.rgb, float3(1.0, 1.0, 1.0), 0.6);
     float bare = clear * (1.0 - panel) * (1.0 - corner);
     // Each kind of glass whole, then one over into the other: mixing their
     // parts instead leaves a pale line where they meet.
-    float lone = liquidTint.w;
-    float4 result = toned(seen, lerp(live, 1.0, liquidHas.y), clash, max(liquidHas.y, lone),
+    float4 result = toned(seen, lerp(live, 1.0, localBehind), clash, max(localBehind, lone),
         0.0, 0.0, ink);
     // A panel with no picture behind it lets everything through live, as it
     // moves, under a veil its words read on.
-    float veiled = liquidFrame.w * (1.0 - lone);
+    float veiled = liquidFrame.w * (1.0 - lone) * (1.0 - dock);
     result = float4(ink * veiled, veiled) + result * (1.0 - veiled);
     [branch]
     if (panel < 0.999)
@@ -311,9 +319,9 @@ float4 liquidGlass(float2 p, float d)
         // its words they get a shade, fading out before the windows.
         float scrim = bare * clash * 0.55 * smoothstep(0.0, 2.0 * bezel, hole);
         frame = float4(ink * scrim, scrim) + frame * (1.0 - scrim);
-        // While a panel is open the bar and the frame are of its very glass:
-        // one sheet, with no change of colour where they meet.
-        result = lerp(frame, result, max(panel, counts.z * (1.0 - lone)));
+        // Mix only at the actual junction; never dim the whole frame
+        // just because the pointer opened an unrelated panel.
+        result = lerp(frame, result, panel);
     }
     // A pane with no picture at all behind it (a moving wallpaper, which
     // shows through live) keeps its words readable with a veil.
@@ -345,8 +353,8 @@ float4 liquidGlass(float2 p, float d)
     float sheen = k4 * (0.05 + 0.2 * facing * facing);
     // The windows' frame keeps its line of light, and nothing else.
     glint = max(glint, edge * 0.4 * (1.0 - raised));
-    // Past a drawer too, where a clear frame ends it, unless they share it.
-    glint = max(glint, saturate(1.0 - abs(hole - 1.1) / 1.3) * 0.4 * clear * (1.0 - counts.z) * smoothstep(2.0, 6.0, -d));
+    // Past a drawer too, where a clear frame ends it.
+    glint = max(glint, saturate(1.0 - abs(hole - 1.1) / 1.3) * 0.4 * clear * smoothstep(2.0, 6.0, -d));
     float shine = saturate(glint * 0.85 + sheen * raised);
     result = float4(shine, shine, shine, shine) + result * (1.0 - shine);
     // The far side of the bevel, a touch darker: thickness.
