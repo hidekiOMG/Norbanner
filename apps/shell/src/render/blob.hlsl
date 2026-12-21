@@ -13,7 +13,7 @@ cbuffer Scene : register(b0)
     float4 cover;        // wallpaper uv = pixel * xy + zw
     float4 outlineColor; // straight rgb, a = strength (0: none)
     float4 neonColor;    // straight rgb, a = strength (0: none)
-    float4 neonParams;   // x: tube width (px), y: glow reach (px)
+    float4 neonParams;   // x: tube width (px), y: glow reach (px), zw: monitor target size (0 for a lone lens)
     float4 liquid;       // x: liquid glass (0/1), y: bezel (px), z: depth (px), w: blur (px)
     float4 liquidTint;   // x: tint 0-1, y: dark theme (0/1), z: opacity, w: lone lens (0/1)
     float4 behindCover;  // behind uv = pixel * xy + zw
@@ -362,6 +362,55 @@ float4 liquidGlass(float2 p, float d)
     return float4(result.rgb * (1.0 - shade), result.a + shade * (1.0 - result.a));
 }
 
+// The perimeter is independent of the frame's signed distance. It is a
+// purely visual tube just inside the physical raster, including at zero
+// frame thickness and during the dock's morph. No new surface or hit area.
+float perimeterDistance(float2 p)
+{
+    if (min(neonParams.z, neonParams.w) <= 0.0)
+        return 1.0e4;
+    float2 edge = min(p, neonParams.zw - p);
+    float inset = clamp(neonParams.x * 0.5, 1.0, 2.0);
+    return abs(min(edge.x, edge.y) - inset);
+}
+
+// The partial-redraw strips cover the largest possible 5.5-reach halo.
+// Beyond that the residual light is subpixel; skip the expensive exponent.
+float neonFalloff(float dist, float reach)
+{
+    return dist <= reach * 5.5 ? exp(-dist / reach) : 0.0;
+}
+
+// Keep the existing glass/drawer/bar outline as well as the monitor ring.
+// Combine with a maximum, not additive blending: where the two meet there
+// is no double brightness and no flash while the bar grows into the frame.
+float4 applyNeon(float4 base, float2 p, float d, bool liquidMode)
+{
+    [branch]
+    if (neonColor.a <= 0.0)
+        return base;
+    float width = max(neonParams.x, 0.5);
+    float reach = max(neonParams.y, 1.0);
+    float surfaceDistance = abs(d);
+    float edgeDistance = perimeterDistance(p);
+    [branch]
+    if (min(surfaceDistance, edgeDistance) > max(width, reach * 5.5))
+        return base;
+
+    float surfaceTube = saturate(1.0 - surfaceDistance / width);
+    float edgeTube = saturate(1.0 - edgeDistance / width);
+    // As before, a clear glass frame shows its hairline without a veil.
+    float haloEnabled = liquidMode ? (1.0 - liquidHas.w * (1.0 - liquidTint.w)) : 1.0;
+    float surfaceHalo = liquidMode
+        ? neonFalloff(surfaceDistance, reach) * (d > 0.0 ? 0.45 : 0.6) * haloEnabled
+        : neonFalloff(max(d, 0.0), reach) * step(-0.5, d) * 0.45;
+    float edgeHalo = neonFalloff(edgeDistance, reach) * 0.45 * haloEnabled;
+    float strength = saturate(max(surfaceTube + surfaceHalo, edgeTube + edgeHalo)) * neonColor.a;
+    float3 lit = lerp(neonColor.rgb, float3(1.0, 1.0, 1.0),
+        max(surfaceTube, edgeTube) * 0.35);
+    return float4(lit * strength, strength) + base * (1.0 - strength);
+}
+
 float4 ps(VsOut i) : SV_Target
 {
     float2 p = i.pos.xy;
@@ -378,17 +427,7 @@ float4 ps(VsOut i) : SV_Target
         float cast = params.w * (1.0 - away) * (1.0 - away) * step(0.0, d)
             * (1.0 - max(liquidHas.w, liquidFrame.y * (1.0 - drawn(p, d))) * (1.0 - liquidTint.w));
         float4 glassy = pane * inside + float4(shadowColor.rgb * cast, cast) * (1.0 - inside);
-        if (neonColor.a > 0.0)
-        {
-            float tube = saturate(1.0 - abs(d) / max(neonParams.x, 0.5));
-            // Glass carries the light inwards too.
-            float halo = exp(-abs(d) / max(neonParams.y, 1.0)) * (d > 0.0 ? 0.45 : 0.6)
-                // A clear frame keeps only the line of light.
-                * (1.0 - liquidHas.w * (1.0 - liquidTint.w));
-            float n = saturate(tube + halo) * neonColor.a;
-            float3 lit = lerp(neonColor.rgb, float3(1.0, 1.0, 1.0), tube * 0.35);
-            glassy = float4(lit * n, n) + glassy * (1.0 - n);
-        }
+        glassy = applyNeon(glassy, p, d, true);
         glassy = backed(glassy, p, squareCorner(p) * inside, liquidHas.x > 0.5);
         return glassy * liquidTint.z;
     }
@@ -407,15 +446,6 @@ float4 ps(VsOut i) : SV_Target
     float fall = saturate(d / max(params.z, 1.0));
     float shadow = params.w * (1.0 - fall) * (1.0 - fall) * step(0.0, d);
     float4 result = surface * inside + float4(shadowColor.rgb * shadow, shadow) * (1.0 - inside);
-    // The neon frame: a lit tube along the whole edge (the frame and every
-    // bubble merged with it), its glow falling off into the windows' area.
-    if (neonColor.a > 0.0)
-    {
-        float tube = saturate(1.0 - abs(d) / max(neonParams.x, 0.5));
-        float halo = exp(-max(d, 0.0) / max(neonParams.y, 1.0)) * step(-0.5, d);
-        float n = saturate(tube + halo * 0.45) * neonColor.a;
-        float3 lit = lerp(neonColor.rgb, float3(1.0, 1.0, 1.0), tube * 0.35);
-        result = float4(lit * n, n) + result * (1.0 - n);
-    }
+    result = applyNeon(result, p, d, false);
     return backed(result, p, squareCorner(p) * inside, glass.x > 0.5);
 }

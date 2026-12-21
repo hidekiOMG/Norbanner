@@ -1393,13 +1393,14 @@ impl Screen {
                 ..look.clone()
             }),
         };
-        // The neon frame along the whole edge, bubbles included; not where
-        // there is no frame around the windows.
+        // The monitor perimeter is a visual effect in the shader, not a
+        // physical frame. The existing surface neon still outlines the dock
+        // and bubbles; both disappear with fullscreen apps and paused music.
         let mut blob_scene = blob_scene;
         if let Some(light) = crate::modules::neon::light(config, state, now)
             && self.scene.inner.w > 0.0
         {
-            blob_scene.neon = light.colour;
+            blob_scene.neon = light.colour.fade(1.0 - fs);
             blob_scene.neon_width = (light.width * s).max(1.0);
             blob_scene.neon_reach = light.reach * s;
         }
@@ -1607,15 +1608,12 @@ impl Screen {
         let clear = scene.liquid.as_ref().is_some_and(|l| l.clear);
         let light = if scene.neon.a <= 0.0 {
             None
-        } else if clear {
-            Some(scene.neon_width / s + 2.0)
         } else {
-            // Falls off as e^-x: nothing is left of it there.
-            Some(
-                (6.0 + 10.0 * config.appearance.neon_expand.clamp(0.0, 3.0))
-                    * config.appearance.neon_height.clamp(0.25, 4.0)
-                    * 5.5,
-            )
+            // Use the maximum configured reach, not the current beat:
+            // every pixel lit by the previous beat must be cleared too.
+            let max_reach = (6.0 + 10.0 * config.appearance.neon_expand.clamp(0.0, 3.0))
+                * config.appearance.neon_height.clamp(0.25, 4.0) * s;
+            Some(neon_redraw_band(scene.neon_width, max_reach, clear) / s)
         };
         let inner = self.scene.inner;
         // Include the capsule's exterior light/shadow in partial redraws,
@@ -1744,6 +1742,14 @@ impl Screen {
     }
 }
 
+/// Physical pixels needed for the widest possible perimeter light, including
+/// its inset and subpixel fringe. Mirrors the shader's tube/halo limits.
+fn neon_redraw_band(width: f32, reach: f32, clear: bool) -> f32 {
+    let inset = (width * 0.5).clamp(1.0, 2.0);
+    let halo = if clear { 0.0 } else { reach.max(1.0) * 5.5 };
+    inset + width.max(0.5).max(halo) + 2.0
+}
+
 /// The anti-alias fringe of a zero-width edge has no interactive surface.
 fn owns_frame_pixel(scene: &Scene, border: f32, x: f32, y: f32) -> bool {
     if border <= 0.0 {
@@ -1863,6 +1869,16 @@ mod preview;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neon_perimeter_redraw_covers_the_tube_and_maximum_halo() {
+        assert_eq!(neon_redraw_band(1.6, 6.0, false), 36.0);
+        assert_eq!(neon_redraw_band(8.0, 2.0, true), 12.0);
+        assert!(neon_redraw_band(8.0, 2.0, false) >= 12.0);
+        // At higher DPI the whole ring is included in every edge strip;
+        // a disabled glow never changes the scene's hit testing.
+        assert!(neon_redraw_band(2.4, 30.0, false) >= 167.0);
+    }
 
     #[test]
     fn borderless_mode_releases_corners_but_not_the_bar_or_drawers() {

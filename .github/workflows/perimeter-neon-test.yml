@@ -1,0 +1,102 @@
+name: Norbanner 0.2.10 - Independent monitor perimeter neon
+
+on:
+  push:
+    branches: [perimeter-neon-0.2.10]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/settings/pnpm-lock.yaml
+      - uses: Swatinem/rust-cache@v2
+      - name: Test and build settings interface
+        working-directory: apps/settings
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm build
+      - name: Test floating bar geometry and transparent margins
+        run: cargo test --locked --release -p norbanner floating_bar
+      - name: Compile surface shaders and verify constant buffer
+        run: cargo test --locked --release -p norbanner render::blob::tests
+      - name: Test monitor perimeter neon and partial redraw coverage
+        run: cargo test --locked --release -p norbanner neon_perimeter
+      - name: Test submenu hover dwell and sibling switching
+        run: cargo test --locked --release -p norbanner submenu_hover_tests
+      - name: Test native taskbar visibility and restoration
+        run: cargo test --locked --release -p norbanner-shell taskbar::tests
+      - name: Test floating bar setting compatibility
+        run: cargo test --locked --release -p norbanner-config floating_bar
+      - name: Test music palette option and base source preservation
+        run: cargo test --locked --release -p norbanner-config music_palette
+      - name: Test active music palette selection and fallback
+        run: cargo test --locked --release -p norbanner music_palette
+      - name: Test desktop category header click and resize priority
+        run: cargo test --locked --release -p norbanner fence_header_click
+      - name: Test music widget open and minimize behavior
+        run: cargo test --locked --release -p norbanner music_widget_toggle
+      - name: Test that app previews do not overlap the launcher
+        run: cargo test --locked --release -p norbanner launcher_blocks_app_preview
+      - name: Test unified control centre grouping and status visibility
+        run: cargo test --locked --release -p norbanner control_centre_group
+      - name: Test zero and one pixel frame configuration
+        run: cargo test --locked --release -p norbanner-config borderless_mode
+      - name: Test borderless hit testing and Windows reservations
+        run: cargo test --locked --release -p norbanner borderless_mode
+      - name: Test screenshot visibility setting
+        run: cargo test --locked --release -p norbanner-config capture_visibility
+      - name: Test screenshot overlay recognition
+        run: cargo test --locked --release -p norbanner-shell capture_visibility
+      - name: Test dashboard configuration defaults and bounds
+        run: cargo test --locked --release -p norbanner-config dashboard_hover_delay
+      - name: Test dashboard hover timing
+        run: cargo test --locked --release -p norbanner dashboard_hover_delay
+      - name: Test closed, paused and lost media sessions and lightweight recovery
+        run: cargo test --locked --release -p norbanner media_session_lifecycle
+      - name: Test window peek dwell, cancellation and aspect-ratio geometry
+        run: cargo test --locked --release -p norbanner window_peek
+      - name: Preserve launcher dismissal and drag-drop regressions
+        run: |
+          cargo test --locked --release -p norbanner launcher_outside_click
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner dragdrop::tests
+      - name: Build portable experimental shell and settings (no installer)
+        run: cargo build --locked --release -p norbanner -p norbanner-settings
+      - name: Record executable checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force portable | Out-Null
+          Copy-Item target/release/norbanner.exe, target/release/norbanner-settings.exe portable/
+          Get-ChildItem portable/*.exe | ForEach-Object {
+            (Get-FileHash $_.FullName -Algorithm SHA256).Hash + '  ' + $_.Name
+          } | Set-Content -Encoding ascii portable/SHA256.txt
+          Compress-Archive -Path portable/* -DestinationPath portable-scan.zip
+      - name: Microsoft Defender scan (no execution)
+        shell: pwsh
+        run: |
+          ./scripts/Assert-ReleaseAntivirus.ps1 -Path @('portable/norbanner.exe','portable/norbanner-settings.exe','portable-scan.zip') -ReportDirectory antivirus-report
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Norbanner-0.2.10-Perimeter-Neon-Test
+          path: portable/
+          if-no-files-found: error
+          retention-days: 14

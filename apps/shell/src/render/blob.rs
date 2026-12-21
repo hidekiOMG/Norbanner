@@ -50,8 +50,8 @@ pub struct BlobScene {
     /// A line along the surface's edge (alpha 0: none), and its width.
     pub outline: Color,
     pub outline_width: f32,
-    /// The neon frame along the edge (alpha 0: none), its tube's width and
-    /// how far its glow reaches, in physical pixels.
+    /// The monitor perimeter and surface neon (alpha 0: none), its tube's
+    /// width and how far its glow reaches, in physical pixels.
     pub neon: Color,
     pub neon_width: f32,
     pub neon_reach: f32,
@@ -128,6 +128,14 @@ struct Constants {
     corners: [[f32; 4]; 4],
     blobs: [[f32; 4]; MAX_BLOBS],
     radii: [[f32; 4]; MAX_BLOBS],
+}
+
+// Reuse the two reserved components in the existing constant buffer.
+// The viewport's physical size describes all four edges even if their
+// glass has zero thickness. A lone lens must not redraw the monitor ring.
+fn neon_parameters(scene: &BlobScene, width: u32, height: u32, lone: bool) -> [f32; 4] {
+    let (w, h) = if lone { (0.0, 0.0) } else { (width as f32, height as f32) };
+    [scene.neon_width, scene.neon_reach, w, h]
 }
 
 pub struct Pipeline {
@@ -401,7 +409,7 @@ impl Pipeline {
                 scene.outline.a,
             ],
             neon: [scene.neon.r, scene.neon.g, scene.neon.b, scene.neon.a],
-            neon_params: [scene.neon_width, scene.neon_reach, 0.0, 0.0],
+            neon_params: neon_parameters(scene, width, height, lens.is_some()),
             liquid: [0.0; 4],
             liquid_tint: [0.0, 0.0, 1.0, 0.0],
             behind_cover: [0.0; 4],
@@ -578,6 +586,14 @@ mod tests {
         compile(SOURCE, s!("vs"), s!("vs_4_0"))?;
         compile(SOURCE, s!("ps"), s!("ps_4_0"))?;
         Ok(())
+    }
+
+    #[test]
+    fn neon_perimeter_uses_physical_monitor_size_without_lens() {
+        let scene = BlobScene { neon_width: 2.4, neon_reach: 16.0, ..Default::default() };
+        assert_eq!(neon_parameters(&scene, 1366, 768, false), [2.4, 16.0, 1366.0, 768.0]);
+        assert_eq!(neon_parameters(&scene, 2560, 1440, false), [2.4, 16.0, 2560.0, 1440.0]);
+        assert_eq!(neon_parameters(&scene, 1366, 768, true), [2.4, 16.0, 0.0, 0.0]);
     }
 
     /// The constants the shader reads, in its order and size.
