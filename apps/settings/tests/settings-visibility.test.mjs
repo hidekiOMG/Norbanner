@@ -19,7 +19,7 @@ test("grouped and disabled control centre preserve its saved independent positio
 });
 test("removed duplicates and destructive shortcuts are no longer displayed or searchable", () => {
   const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
-  for (const id of ["quick-actions", "performance-quick", "swapAppsNameButton"]) assert.ok(!source.includes(id));
+  for (const id of ["quick-actions", "performance-quick", "swapAppsNameButton", "QuickActions", "t.quickActions"]) assert.ok(!source.includes(id));
   assert.ok(source.includes('id !== "kbLayout"'));
   assert.ok(source.includes('entry.available !== false'));
 });

@@ -1201,8 +1201,6 @@ export function App() {
               <div className="search-popover" role="dialog" aria-label={t.searchPlaceholder}
                 onMouseDown={(event) => event.preventDefault()}>
                 {query === "" ? <>
-                  <p className="search-heading">{t.quickActions}</p>
-                  <QuickActions t={t} config={config} change={change} />
                   <p className="search-heading">{t.searchSections}</p>
                   <div className="search-sections">
                     {SECTIONS.map((id) => (
