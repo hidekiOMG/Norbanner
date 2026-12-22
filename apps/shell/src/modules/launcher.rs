@@ -472,6 +472,44 @@ impl LauncherState {
         self.selected = next.clamp(0, last) as usize;
     }
 
+    /// Refresh in place when an app is installed, removed or renamed:
+    /// keep the user's current search and selection by identity, not index.
+    pub fn refresh_catalogue(&mut self, apps: &[App], config: &Config) {
+        let selected = self.items.get(self.selected).and_then(|item| {
+            // A search with no applications yet defaults to WebSearch. If
+            // the app appears during refresh, prefer its newly found result.
+            if matches!(&item.kind, Kind::Run(Action::WebSearch(_))) {
+                None
+            } else {
+                Some(item.kind.clone())
+            }
+        });
+        let category = match self.view {
+            View::Category(i) => self.categories.get(i).map(|(category, _)| *category),
+            _ => None,
+        };
+        let list_first = self.list_first;
+        self.refresh(apps, config);
+        if let Some(category) = category {
+            self.view = self.categories.iter().position(|(c, _)| *c == category)
+                .map_or(View::Categories, View::Category);
+        } else if matches!(self.view, View::Category(_)) {
+            self.view = View::Categories;
+        }
+        if self.home {
+            self.list_first = list_first;
+            self.scroll_list(0);
+        }
+        if let Some(selected) = selected {
+            self.selected = self.items.iter().position(|item| item.kind == selected).unwrap_or(0);
+        } else {
+            self.selected = 0;
+        }
+        if !self.home {
+            self.move_selection(0);
+        }
+    }
+
     /// Rebuilds the rows for the current query.
     pub fn refresh(&mut self, apps: &[App], config: &Config) {
         let prefix = config.launcher.action_prefix.as_str();
@@ -1790,6 +1828,28 @@ fn strip(ui: &mut Ui, rect: Rect, m: &Metrics) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launcher_catalogue_updates_existing_search_without_reopening() {
+        let config = Config::default();
+        let spotify = App {
+            id: "shell:AppsFolder\\Spotify.Test".into(),
+            name: "Spotify".into(),
+            search: "spotify".into(),
+        };
+        let mut launcher = LauncherState {
+            query: "spotify".into(),
+            ..Default::default()
+        };
+        launcher.refresh(&[], &config);
+        assert!(!launcher.items.iter().any(|item| matches!(&item.kind, Kind::App(_))));
+        launcher.refresh_catalogue(std::slice::from_ref(&spotify), &config);
+        assert_eq!(launcher.query, "spotify");
+        assert_eq!(launcher.items[launcher.selected].kind, Kind::App(spotify.id.clone()));
+        launcher.refresh_catalogue(&[], &config);
+        assert!(!launcher.items.iter().any(|item| matches!(&item.kind, Kind::App(_))));
+    }
+
 
     fn rows(count: usize) -> LauncherState {
         let item = || command("row", "", icons::APPS, Kind::Complete(String::new()));

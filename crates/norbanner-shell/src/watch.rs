@@ -157,18 +157,32 @@ pub struct FileWatch {
 impl FileWatch {
     #[must_use]
     pub fn new(folder: &std::path::Path, hwnd: isize, message: u32) -> Option<Self> {
+        Self::watch_folder(folder, hwnd, message, false)
+    }
+
+    /// Includes nested program groups, folder renames, and shortcut edits.
+    #[must_use]
+    pub fn recursive(folder: &std::path::Path, hwnd: isize, message: u32) -> Option<Self> {
+        Self::watch_folder(folder, hwnd, message, true)
+    }
+
+    fn watch_folder(folder: &std::path::Path, hwnd: isize, message: u32, recursive: bool) -> Option<Self> {
         use windows::Win32::Storage::FileSystem::{
-            FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+            FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
             FindFirstChangeNotificationW,
         };
+        let mut filter = FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME;
+        if recursive {
+            filter |= FILE_NOTIFY_CHANGE_DIR_NAME;
+        }
         // SAFETY: The path lives for the call; the handle is closed in `Drop`.
         // A wallpaper file may be rewritten in place or replaced atomically,
         // so both a write and a rename count.
         let change = unsafe {
             FindFirstChangeNotificationW(
                 &windows::core::HSTRING::from(folder.as_os_str()),
-                false,
-                FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME,
+                recursive,
+                filter,
             )
         }
         .ok()?;
@@ -197,9 +211,11 @@ impl FileWatch {
             if !self.wait.is_invalid() {
                 let _ = UnregisterWaitEx(self.wait, Some(INVALID_HANDLE_VALUE));
                 self.wait = HANDLE::default();
-            }
-            if FindNextChangeNotification(self.change).is_err() {
-                return false;
+                // FindFirst already begins watching; advance only after
+                // the first notification has actually been delivered.
+                if FindNextChangeNotification(self.change).is_err() {
+                    return false;
+                }
             }
             RegisterWaitForSingleObject(
                 &mut self.wait,

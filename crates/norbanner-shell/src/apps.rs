@@ -9,7 +9,8 @@ use windows::{
     Win32::{
         System::Com::CoTaskMemFree,
         UI::Shell::{
-            BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName,
+            BHID_EnumItems, FOLDERID_CommonStartMenu, FOLDERID_StartMenu, IEnumShellItems,
+            IShellItem, KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderPath,
             SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
         },
     },
@@ -39,10 +40,33 @@ unsafe fn take(text: PWSTR) -> Option<String> {
     }
 }
 
+/// Windows may redirect either Start menu to another location. Watch the
+/// known folders, including their subfolders, instead of assuming a path.
+#[must_use]
+pub fn start_menu_folders() -> Vec<std::path::PathBuf> {
+    [FOLDERID_StartMenu, FOLDERID_CommonStartMenu]
+        .iter()
+        .filter_map(|id| {
+            // SAFETY: The returned string is copied, then freed.
+            unsafe {
+                let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+                take(path).map(std::path::PathBuf::from)
+            }
+        })
+        .collect()
+}
+
 /// Lists the apps, sorted by name. Takes tens of milliseconds: call it off
 /// the UI thread or once at startup. Requires COM on the calling thread.
 #[must_use]
 pub fn list() -> Vec<App> {
+    try_list().unwrap_or_default()
+}
+
+/// Unlike an empty catalogue, an unavailable shell namespace must not
+/// erase a catalogue which has already been populated.
+#[must_use]
+pub fn try_list() -> Option<Vec<App>> {
     let mut apps = Vec::new();
     // SAFETY: Shell enumeration through documented interfaces; every string
     // is copied and freed.
@@ -50,15 +74,18 @@ pub fn list() -> Vec<App> {
         let Ok(folder) =
             SHCreateItemFromParsingName::<_, _, IShellItem>(w!("shell:AppsFolder"), None)
         else {
-            return apps;
+            return None;
         };
         let Ok(items) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else {
-            return apps;
+            return None;
         };
         loop {
             let mut item = [None];
             let mut fetched = 0;
-            if items.Next(&mut item, Some(&mut fetched)).is_err() || fetched == 0 {
+            if items.Next(&mut item, Some(&mut fetched)).is_err() {
+                return None;
+            }
+            if fetched == 0 {
                 break;
             }
             let Some(item) = item[0].take() else { break };
@@ -98,7 +125,7 @@ pub fn list() -> Vec<App> {
     }
     apps.sort_by(|a, b| a.search.cmp(&b.search));
     apps.dedup_by(|a, b| a.id == b.id);
-    apps
+    Some(apps)
 }
 
 /// Same folding as the launcher's search (`norbanner_core::fuzzy::fold`),

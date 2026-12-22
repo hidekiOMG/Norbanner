@@ -110,6 +110,8 @@ pub const WM_LYRICS: u32 = WM_APP + 20;
 const WM_SYSTEM_OSD: u32 = WM_APP + 21;
 /// Windows' language switcher came up and was hidden.
 const WM_LANGUAGE: u32 = WM_APP + 43;
+/// A user/common Start menu directory changed.
+const WM_APPS_CHANGED: u32 = WM_APP + 44;
 
 const TIMER_POLL: usize = 1;
 const TIMER_SECOND: usize = 2;
@@ -179,15 +181,66 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static CONFIG_CHANGED: AtomicU32 = AtomicU32::new(0);
 
 /// Results from background workers.
+/// Catalogue workers are serialized, and a burst of installer notifications
+/// requests one scan. Opening the launcher checks freshness without polling
+/// the catalogue when it is idle.
+#[derive(Default)]
+struct CatalogueRefresh {
+    running: bool,
+    requested: Option<Instant>,
+    last: Option<Instant>,
+}
+
+impl CatalogueRefresh {
+    const CHANGE_DELAY: Duration = Duration::from_millis(800);
+    const OPEN_AGE: Duration = Duration::from_secs(2);
+    const VISIBLE_AGE: Duration = Duration::from_secs(30);
+
+    fn changed(&mut self, now: Instant) {
+        // Bounded debounce: a noisy installer cannot postpone the first
+        // refresh indefinitely. Changes during a scan queue one follow-up.
+        self.requested.get_or_insert(now + Self::CHANGE_DELAY);
+    }
+
+    fn request(&mut self, now: Instant) {
+        self.requested = Some(now);
+    }
+
+    fn if_stale(&mut self, now: Instant, max_age: Duration) {
+        if !self.running && self.requested.is_none()
+            && self.last.is_none_or(|last| now.saturating_duration_since(last) >= max_age)
+        {
+            self.request(now);
+        }
+    }
+
+    fn start(&mut self, now: Instant) -> bool {
+        if self.running || self.requested.is_none_or(|due| now < due) {
+            return false;
+        }
+        self.requested = None;
+        self.running = true;
+        true
+    }
+
+    fn finished(&mut self, now: Instant) {
+        self.running = false;
+        self.last = Some(now);
+    }
+}
+
+struct CatalogueSnapshot {
+    apps: Vec<norbanner_shell::apps::App>,
+    pins: Vec<norbanner_shell::pins::Pin>,
+    // A user changing pin order while this worker runs wins over its result.
+    pins_config: Option<Vec<String>>,
+    used: std::collections::HashMap<String, u32>,
+}
+
 enum Work {
     Theme(u64, u32),
-    /// Every app, the ids of those pinned to Windows' taskbar, and how
-    /// much Windows has seen each used.
-    Apps(
-        Vec<norbanner_shell::apps::App>,
-        Vec<norbanner_shell::pins::Pin>,
-        std::collections::HashMap<String, u32>,
-    ),
+    /// None means the shell namespace could not be enumerated.
+    Apps(Option<CatalogueSnapshot>),
     Avatar(IconImage),
     Logo(IconImage),
     Backdrop(u64, IconImage),
@@ -1453,6 +1506,9 @@ pub struct App {
     win_hooks: Vec<HWINEVENTHOOK>,
     work_tx: Sender<Work>,
     work_rx: Receiver<Work>,
+    catalogue: CatalogueRefresh,
+    catalogue_pending: Option<CatalogueSnapshot>,
+    catalogue_watches: Vec<FileWatch>,
     brightness_tx: Option<Sender<(isize, Option<f32>)>>,
     /// When Settings last looked for a newer version in the background,
     /// and the version whose bubble the user closed.
@@ -1673,6 +1729,9 @@ impl App {
             win_hooks: Vec::new(),
             work_tx,
             work_rx,
+            catalogue: CatalogueRefresh::default(),
+            catalogue_pending: None,
+            catalogue_watches: Vec::new(),
             brightness_tx: None,
             update_check: UpdateCheck::load(&update_check_path(&config_path)),
             update_done: None,
@@ -1805,12 +1864,19 @@ impl App {
             }
         };
         self.load_backdrop(self.wallpaper_generation);
-        // Apps, the account picture and the logo, once.
+        // Watch both Windows Start-menu roots, including program groups.
+        // The check on launcher open also covers virtual/packaged apps and
+        // missing or inaccessible directories.
+        self.catalogue_watches = norbanner_shell::apps::start_menu_folders()
+            .iter()
+            .filter_map(|folder| FileWatch::recursive(folder, control, WM_APPS_CHANGED))
+            .collect();
+        self.reload_apps();
+        // Account picture and logo, once, independently of app enumeration.
         let tx = self.work_tx.clone();
         let logo_path = self.config.bar.logo.clone();
-        let own_pins = self.config.bar.pins.clone();
         let _ = thread::Builder::new()
-            .name("catalogue".into())
+            .name("identity".into())
             .spawn(move || {
                 // SAFETY: COM for this worker thread only.
                 let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -1822,15 +1888,6 @@ impl App {
                 {
                     let _ = tx.send(Work::Avatar(avatar));
                 }
-                notify();
-                let apps = norbanner_shell::apps::list();
-                // The bar's own pins once it has them, else the taskbar's.
-                let pins = match &own_pins {
-                    Some(ids) => norbanner_shell::pins::configured(ids),
-                    None => norbanner_shell::pins::taskbar(&apps),
-                };
-                let used = norbanner_shell::userassist::scores(&apps);
-                let _ = tx.send(Work::Apps(apps, pins, used));
                 notify();
             });
         // Brightness over DDC/CI is slow: one worker owns it.
@@ -2918,23 +2975,80 @@ impl App {
         }
     }
 
-    /// Lists the apps again (a plugin was installed or removed).
-    fn reload_apps(&self) {
+    /// Explicit catalogue reload (also used by the plugin manager).
+    fn reload_apps(&mut self) {
+        let now = Instant::now();
+        self.catalogue.request(now);
+        self.start_catalogue_refresh(now);
+    }
+
+    fn start_catalogue_refresh(&mut self, now: Instant) {
+        if self.catalogue_pending.is_some() || !self.catalogue.start(now) {
+            return;
+        }
         let tx = self.work_tx.clone();
         let control = self.control.0 as isize;
         let own_pins = self.config.bar.pins.clone();
-        let _ = thread::Builder::new().name("apps".into()).spawn(move || {
+        let worker = thread::Builder::new().name("apps".into()).spawn(move || {
             // SAFETY: COM for this worker thread only.
-            let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-            let apps = norbanner_shell::apps::list();
-            let pins = match &own_pins {
-                Some(ids) => norbanner_shell::pins::configured(ids),
-                None => norbanner_shell::pins::taskbar(&apps),
+            let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            let snapshot = if com.is_ok() {
+                norbanner_shell::apps::try_list().map(|apps| {
+                    let pins = match &own_pins {
+                        Some(ids) => norbanner_shell::pins::configured(ids),
+                        None => norbanner_shell::pins::taskbar(&apps),
+                    };
+                    let used = norbanner_shell::userassist::scores(&apps);
+                    CatalogueSnapshot { apps, pins, pins_config: own_pins, used }
+                })
+            } else {
+                None
             };
-            let used = norbanner_shell::userassist::scores(&apps);
-            let _ = tx.send(Work::Apps(apps, pins, used));
+            if com.is_ok() {
+                // SAFETY: Balance the successful initialization on this thread.
+                unsafe { windows::Win32::System::Com::CoUninitialize() };
+            }
+            let _ = tx.send(Work::Apps(snapshot));
             wake(control);
         });
+        if worker.is_err() {
+            self.catalogue.finished(now);
+        }
+    }
+
+    fn apply_catalogue(&mut self) {
+        if self.catalogue_pending.is_none() {
+            return;
+        }
+        // Result indices are click targets. Never replace them while a row
+        // is pressed/dragged or while showing an unrelated wallpaper gallery.
+        let launcher_open = self.screens.iter().any(|screen| screen.launcher.wanted);
+        if launcher_open && (mouse_button_held() || self.launcher.in_gallery()
+            || self.screens.iter().any(|screen| screen.launcher.wanted
+                && (screen.pressed.is_some() || screen.launch_drag.is_some())))
+        {
+            return;
+        }
+        let Some(snapshot) = self.catalogue_pending.take() else { return; };
+        let apps_changed = self.state.apps.as_slice() != snapshot.apps.as_slice();
+        let pins_changed = self.config.bar.pins == snapshot.pins_config && self.pins != snapshot.pins;
+        self.launcher.windows_usage = snapshot.used;
+        if !apps_changed && !pins_changed {
+            return;
+        }
+        if apps_changed {
+            self.state.apps = Arc::new(snapshot.apps);
+        }
+        if pins_changed {
+            self.launcher.taskbar = snapshot.pins.iter().map(|pin| pin.id.clone()).collect();
+            self.pins = snapshot.pins;
+        }
+        self.refresh_desktops();
+        self.launcher.refresh_catalogue(&self.state.apps, &self.config);
+        if launcher_open {
+            self.request_visible_icons();
+        }
+        self.mark_all_dirty();
     }
 
     fn save_config(&mut self, edit: impl FnOnce(&mut Config)) {
@@ -3991,6 +4105,11 @@ impl App {
         self.prepare_primary_panel();
         WATCH_DRAWER_CLICKS.store(true, Ordering::Relaxed);
         let now = Instant::now();
+        if launcher {
+            self.apply_catalogue();
+            self.catalogue.if_stale(now, CatalogueRefresh::OPEN_AGE);
+            self.start_catalogue_refresh(now);
+        }
         let scale = self.config.appearance.anim();
         for (i, screen) in self.screens.iter_mut().enumerate() {
             if i != index {
@@ -6952,6 +7071,12 @@ impl App {
                 }
                 self.show_osd();
             }
+            WM_APPS_CHANGED => {
+                // Re-arm fired directory waits; a failed watch falls back to
+                // the normal on-open freshness check.
+                self.catalogue_watches.retain_mut(|watch| watch.arm());
+                self.catalogue.changed(Instant::now());
+            }
             WM_CONFIG => {
                 self.reload_config();
                 self.sync_lyrics();
@@ -6986,10 +7111,12 @@ impl App {
                     self.wallpaper_source = Some(source);
                     self.recompute_theme();
                 }
-                Work::Apps(apps, pins, used) => {
-                    self.state.apps = Arc::new(apps);
-                    self.launcher.windows_usage = used;
-                    self.set_pins(pins);
+                Work::Apps(snapshot) => {
+                    self.catalogue.finished(now);
+                    if let Some(snapshot) = snapshot {
+                        self.catalogue_pending = Some(snapshot);
+                        self.apply_catalogue();
+                    }
                 }
                 Work::Pins(pins) => self.set_pins(pins),
                 Work::Wallpaper(generation, image) => {
@@ -7357,6 +7484,13 @@ impl App {
         // Invalidate only that page on its visible tick; the renderer does
         // not need an animation frame for every playing track.
         let now = Instant::now();
+        self.apply_catalogue();
+        // Store apps can change the virtual AppsFolder without a .lnk
+        // file change. A fallback runs only while the launcher is visible.
+        if self.screens.iter().any(|screen| screen.launcher.wanted) {
+            self.catalogue.if_stale(now, CatalogueRefresh::VISIBLE_AGE);
+        }
+        self.start_catalogue_refresh(now);
         let media_visible = self.screens.iter().any(|screen| {
             screen.dashboard.wanted
                 && matches!(
@@ -8449,6 +8583,49 @@ fn wake(control: isize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalogue_refresh_debounces_bursts_and_never_overlaps_workers() {
+        let now = Instant::now();
+        let mut refresh = CatalogueRefresh::default();
+        assert!(!refresh.start(now));
+        refresh.changed(now);
+        refresh.changed(now + Duration::from_millis(300));
+        let due = now + CatalogueRefresh::CHANGE_DELAY;
+        assert!(!refresh.start(due - Duration::from_millis(1)));
+        assert!(refresh.start(due));
+        refresh.changed(due);
+        let later = due + CatalogueRefresh::CHANGE_DELAY;
+        assert!(!refresh.start(later));
+        refresh.finished(later);
+        assert!(refresh.start(later));
+        refresh.finished(later);
+        assert!(!refresh.start(later + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn catalogue_refresh_checks_staleness_only_when_requested() {
+        let now = Instant::now();
+        let mut refresh = CatalogueRefresh::default();
+        refresh.if_stale(now, CatalogueRefresh::OPEN_AGE);
+        assert!(refresh.start(now));
+        refresh.finished(now);
+        refresh.if_stale(now + Duration::from_secs(1), CatalogueRefresh::OPEN_AGE);
+        assert!(!refresh.start(now + Duration::from_secs(1)));
+        let opened = now + CatalogueRefresh::OPEN_AGE;
+        refresh.if_stale(opened, CatalogueRefresh::OPEN_AGE);
+        assert!(refresh.start(opened));
+        refresh.finished(opened);
+        refresh.if_stale(opened + Duration::from_secs(10), CatalogueRefresh::VISIBLE_AGE);
+        assert!(!refresh.start(opened + Duration::from_secs(10)));
+        let visible = opened + CatalogueRefresh::VISIBLE_AGE;
+        refresh.if_stale(visible, CatalogueRefresh::VISIBLE_AGE);
+        assert!(refresh.start(visible));
+        refresh.finished(visible);
+        refresh.request(visible);
+        assert!(refresh.start(visible));
+    }
+
 
     #[test]
     fn desktop_reveal_stops_at_deadline_and_is_idle_otherwise() {
