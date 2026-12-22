@@ -673,30 +673,40 @@ fn launcher_click_outside(
     !on_toggle && !visible.is_some_and(|clip| clip.contains(point.0, point.1))
 }
 
-/// The network list dismisses outside its clip, but leaves the primary
-/// drawer toggles to their own handlers (including the return to the centre).
-fn wifi_click_outside(
+/// The five keyboard/control drawers share one outside-click policy.
+/// Their currently visible clips, not the final animation extents, are
+/// interactive. A primary click on the owning toggle (or the control centre
+/// return button) goes through normally, instead of closing and reopening it.
+fn drawer_click_outside(
+    toggle: &Action,
     visible: Option<norbanner_core::geom::Rect>,
     point: (f32, f32),
     action: Option<&Action>,
     primary: bool,
 ) -> bool {
     let on_toggle = primary
-        && matches!(action, Some(Action::ToggleWifi | Action::ToggleSession));
+        && (action == Some(toggle)
+            || action == Some(&Action::ToggleSession)
+            || (matches!(toggle, Action::ToggleLauncher | Action::ToggleSession)
+                && action == Some(&Action::ToggleLauncher)));
     launcher_click_outside(visible, point, on_toggle)
+}
+
+/// The single source of truth for watched panels, used both to arm the raw
+/// input listener and to resolve clicks. No raw button decoding when idle.
+fn watched_drawers(screen: &Screen) -> [(bool, norbanner_core::geom::Rect, Action); 5] {
+    [
+        (screen.launcher.wanted, screen.placements.launcher.clip, Action::ToggleLauncher),
+        (screen.session.wanted, screen.placements.session.clip, Action::ToggleSession),
+        (screen.wifi.wanted, screen.placements.wifi.clip, Action::ToggleWifi),
+        (screen.bluetooth.wanted, screen.placements.bluetooth.clip, Action::ToggleBluetooth),
+        (screen.battery.wanted, screen.placements.battery.clip, Action::ToggleBattery),
+    ]
 }
 
 /// A launcher remains in the way until its closing animation is done.
 fn launcher_blocks_bar_bubbles(launcher: &crate::modules::Drawer, now: Instant) -> bool {
     launcher.wanted || launcher.progress(now) > 0.0
-}
-
-fn battery_click_outside(
-    content: norbanner_core::geom::Rect,
-    point: (f32, f32),
-    action: Option<&Action>,
-) -> bool {
-    !content.contains(point.0, point.1) && action != Some(&Action::ToggleBattery)
 }
 
 /// Menu ids from here on put an app in an app folder (or take it out).
@@ -4060,6 +4070,7 @@ impl App {
             }
         }
         self.keyboard = None;
+        self.refresh_drawer_click_watch();
     }
 
     /// Opens the Wi-Fi panel on the pointer's screen (it takes the keyboard,
@@ -4073,7 +4084,6 @@ impl App {
             return;
         };
         let before = self.leave_control_centre(i);
-        WATCH_DRAWER_CLICKS.store(true, Ordering::Relaxed);
         let (scale, now) = (self.config.appearance.anim(), Instant::now());
         self.state.wifi.first = 0;
         self.state.wifi.problem = None;
@@ -4529,8 +4539,7 @@ impl App {
     /// change. In particular the custom desktop and bar do not always take
     /// the keyboard. Never restore the old app's focus over the clicked one.
     fn dismiss_click_drawers_at(&mut self, x: i32, y: i32, primary: bool) {
-        let wifi_open = self.screens.iter().any(|s| s.wifi.wanted);
-        if !wifi_open && !self.screens.iter().any(|s| s.launcher.wanted || s.session.wanted) {
+        if !self.any_watched_drawer_open() {
             return;
         }
         for screen in &self.screens {
@@ -4541,24 +4550,33 @@ impl App {
             let point = screen.to_logical(x - screen.rect.left, y - screen.rect.top);
             let action = screen.hit_at(point.0, point.1, |k| matches!(k, HitKind::Click(_)))
                 .and_then(|hit| match &hit.kind { HitKind::Click(action) => Some(action), _ => None });
-            if wifi_open {
-                let wifi = screen.wifi.wanted.then_some(screen.placements.wifi.clip);
-                if !wifi_click_outside(wifi, point, action, primary) {
-                    return;
+            // Never compare coordinates from different monitors. Toggles,
+            // however, still work when the panel is on another monitor.
+            for other in &self.screens {
+                for (open, clip, toggle) in watched_drawers(other) {
+                    if open && !drawer_click_outside(
+                        &toggle, std::ptr::eq(other, screen).then_some(clip), point, action, primary,
+                    ) {
+                        return;
+                    }
                 }
-            }
-            let on_launcher = primary && action == Some(&Action::ToggleLauncher);
-            let on_centre = primary && action == Some(&Action::ToggleSession);
-            let launcher = screen.launcher.wanted.then_some(screen.placements.launcher.clip);
-            let centre = screen.session.wanted.then_some(screen.placements.session.clip);
-            if (!wifi_open || launcher.is_some() || centre.is_some())
-                && (!launcher_click_outside(launcher, point, on_launcher)
-                    || !launcher_click_outside(centre, point, on_centre)) {
-                return;
             }
         }
         self.start_replaced = None;
         self.close_keyboard_drawers();
+    }
+
+    fn any_watched_drawer_open(&self) -> bool {
+        self.screens.iter().any(|screen| {
+            watched_drawers(screen).iter().any(|(open, _, _)| *open)
+        })
+    }
+
+    fn refresh_drawer_click_watch(&self) {
+        let open = self.any_watched_drawer_open();
+        if WATCH_DRAWER_CLICKS.load(Ordering::Relaxed) != open {
+            WATCH_DRAWER_CLICKS.store(open, Ordering::Relaxed);
+        }
     }
 
     fn toggle_launcher(&mut self) {
@@ -4595,6 +4613,9 @@ impl App {
         let before = self.screens[index].session.progress(now).clamp(0.0, 1.0);
         self.close_keyboard_drawers();
         self.screens[index].session.close_now();
+        // All callers open one watched replacement (Wi-Fi, Bluetooth or
+        // battery) immediately after this handoff.
+        WATCH_DRAWER_CLICKS.store(true, Ordering::Relaxed);
         before
     }
 
@@ -6183,15 +6204,6 @@ impl App {
                         HitKind::Click(action) => Some(action.clone()),
                         _ => None,
                     });
-                let battery_outside = screen.battery.wanted
-                    && battery_click_outside(
-                        screen.placements.battery.content,
-                        (lx, ly),
-                        released.as_ref(),
-                    );
-                if battery_outside {
-                    self.close_battery();
-                }
                 if pressed.is_none() && released.is_none() && self.click_through_frame(i, lx, ly) {
                     return;
                 }
@@ -7851,6 +7863,9 @@ impl App {
             self.session.focused = None;
             self.control_centre_opened();
         }
+        // The centre can also open or close on hover, without a keyboard
+        // drawer transition. Keep the same listener state for that path.
+        self.refresh_drawer_click_watch();
         self.update_window_peek(now);
     }
 
@@ -8533,27 +8548,49 @@ mod tests {
         let clip = norbanner_core::geom::Rect::new(100.0, 100.0, 200.0, 200.0);
         let inside = (150.0, 150.0);
         let outside = (50.0, 50.0);
-        assert!(!wifi_click_outside(Some(clip), inside, None, true));
-        assert!(!wifi_click_outside(Some(clip), inside, None, false));
-        assert!(wifi_click_outside(Some(clip), outside, None, true));
-        assert!(wifi_click_outside(Some(clip), outside, None, false));
-        assert!(wifi_click_outside(None, inside, None, true));
-        assert!(!wifi_click_outside(Some(clip), outside, Some(&Action::ToggleSession), true));
-        assert!(!wifi_click_outside(Some(clip), outside, Some(&Action::ToggleWifi), true));
-        assert!(wifi_click_outside(Some(clip), outside, Some(&Action::ToggleSession), false));
-        assert!(wifi_click_outside(Some(clip), outside, Some(&Action::ToggleLauncher), true));
+        let toggle = Action::ToggleWifi;
+        assert!(!drawer_click_outside(&toggle, Some(clip), inside, None, true));
+        assert!(!drawer_click_outside(&toggle, Some(clip), inside, None, false));
+        assert!(drawer_click_outside(&toggle, Some(clip), outside, None, true));
+        assert!(drawer_click_outside(&toggle, Some(clip), outside, None, false));
+        assert!(drawer_click_outside(&toggle, None, inside, None, true));
+        assert!(!drawer_click_outside(&toggle, Some(clip), outside, Some(&Action::ToggleSession), true));
+        assert!(!drawer_click_outside(&toggle, Some(clip), outside, Some(&toggle), true));
+        assert!(drawer_click_outside(&toggle, Some(clip), outside, Some(&Action::ToggleSession), false));
+        assert!(drawer_click_outside(&toggle, Some(clip), outside, Some(&Action::ToggleLauncher), true));
     }
 
     #[test]
-    fn battery_clicks_only_close_outside_the_popout() {
-        let content = norbanner_core::geom::Rect::new(100.0, 100.0, 200.0, 200.0);
-        assert!(!battery_click_outside(content, (150.0, 150.0), None));
-        assert!(battery_click_outside(content, (50.0, 50.0), None));
-        assert!(!battery_click_outside(
-            content,
-            (50.0, 50.0),
-            Some(&Action::ToggleBattery)
-        ));
+    fn unified_drawer_outside_click_preserves_controls_on_all_five_panels() {
+        let clip = norbanner_core::geom::Rect::new(100.0, 100.0, 200.0, 200.0);
+        let inside = (150.0, 150.0);
+        let outside = (50.0, 50.0);
+        for toggle in [
+            Action::ToggleLauncher, Action::ToggleSession, Action::ToggleWifi,
+            Action::ToggleBluetooth, Action::ToggleBattery,
+        ] {
+            for primary in [true, false] {
+                // Both mouse buttons keep clicks inside the actual panel.
+                assert!(!drawer_click_outside(&toggle, Some(clip), inside, None, primary));
+                assert!(drawer_click_outside(&toggle, Some(clip), outside, None, primary));
+                // Same logical point, but on another monitor.
+                assert!(drawer_click_outside(&toggle, None, inside, None, primary));
+            }
+            // Toggle and return to the centre must reach the real action.
+            assert!(!drawer_click_outside(&toggle, Some(clip), outside, Some(&toggle), true));
+            assert!(!drawer_click_outside(&toggle, None, outside, Some(&toggle), true));
+            assert!(!drawer_click_outside(&toggle, Some(clip), outside, Some(&Action::ToggleSession), true));
+            // A right click on a toggle is not a toggle press.
+            assert!(drawer_click_outside(&toggle, Some(clip), outside, Some(&toggle), false));
+            // An unrelated bar button still dismisses the active panel.
+            assert!(drawer_click_outside(&toggle, Some(clip), outside, Some(&Action::OpenSettings), true));
+        }
+        // Switching from a subpanel to Start closes the subpanel first.
+        for toggle in [Action::ToggleWifi, Action::ToggleBluetooth, Action::ToggleBattery] {
+            assert!(drawer_click_outside(&toggle, Some(clip), outside, Some(&Action::ToggleLauncher), true));
+        }
+        // Centre-to-Start and Start-to-centre keep the established toggles.
+        assert!(!drawer_click_outside(&Action::ToggleSession, Some(clip), outside, Some(&Action::ToggleLauncher), true));
     }
 
     #[test]
