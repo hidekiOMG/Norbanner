@@ -100,7 +100,7 @@ pub fn set_radio(on: bool) {
     }
 }
 
-fn connected_ssid(adapter: &WiFiAdapter) -> Option<String> {
+fn connected_ssid(adapter: &WiFiAdapter) -> Option<(String, Option<bool>)> {
     let profile = adapter
         .NetworkAdapter()
         .ok()?
@@ -117,21 +117,54 @@ fn connected_ssid(adapter: &WiFiAdapter) -> Option<String> {
         .GetConnectedSsid()
         .ok()?
         .to_string();
-    (!ssid.is_empty()).then_some(ssid)
+    let secured = profile
+        .NetworkSecuritySettings()
+        .and_then(|s| s.NetworkAuthenticationType())
+        .ok()
+        .and_then(requires_credentials);
+    (!ssid.is_empty()).then_some((ssid, secured))
 }
 
-fn is_secured(network: &WiFiAvailableNetwork) -> bool {
+fn requires_credentials(kind: NetworkAuthenticationType) -> Option<bool> {
+    if kind == NetworkAuthenticationType::Unknown {
+        return None;
+    }
+    Some(!matches!(
+        kind,
+        NetworkAuthenticationType::Open80211
+            | NetworkAuthenticationType::None
+            | NetworkAuthenticationType::Owe
+    ))
+}
+
+/// Unavailable security information is not proof that the network is open.
+fn security(network: &WiFiAvailableNetwork) -> Option<bool> {
     network
         .SecuritySettings()
         .and_then(|s| s.NetworkAuthenticationType())
-        .is_ok_and(|kind| {
-            !matches!(
-                kind,
-                NetworkAuthenticationType::Open80211
-                    | NetworkAuthenticationType::None
-                    | NetworkAuthenticationType::Owe
-            )
-        })
+        .ok()
+        .and_then(requires_credentials)
+}
+
+fn matches_selected_security(selected: bool, actual: Option<bool>) -> bool {
+    actual == Some(selected)
+}
+
+/// Preserve one row per SSID, preferring the connected security class or,
+/// for a disconnected network, the credential-protected variant. Signal
+/// bars must describe the displayed variant, not a different same-name AP.
+fn merge_network(networks: &mut Vec<Network>, candidate: Network) {
+    if let Some(seen) = networks.iter_mut().find(|n| n.ssid == candidate.ssid) {
+        let current = (seen.connected, seen.secured);
+        let incoming = (candidate.connected, candidate.secured);
+        if incoming > current {
+            *seen = candidate;
+        } else if incoming == current {
+            seen.bars = seen.bars.max(candidate.bars);
+        }
+    } else {
+        networks.push(candidate);
+    }
 }
 
 /// Looks for networks (a few seconds) and reports them.
@@ -165,15 +198,16 @@ pub fn scan() -> Report {
             continue;
         }
         let bars = network.SignalBars().unwrap_or(0).min(4);
-        // One row per name: the same network on several access points.
-        if let Some(seen) = report.networks.iter_mut().find(|n| n.ssid == ssid) {
-            seen.bars = seen.bars.max(bars);
-            continue;
-        }
-        report.networks.push(Network {
-            connected: connected.as_deref() == Some(ssid.as_str()),
+        let kind = security(&network);
+        // Unknown metadata is never advertised as passwordless.
+        let secured = kind.unwrap_or(true);
+        let connected = connected.as_ref().is_some_and(|(name, actual)| {
+            name == &ssid && actual.is_none_or(|v| kind == Some(v))
+        });
+        merge_network(&mut report.networks, Network {
+            connected,
             saved: saved.contains(&ssid),
-            secured: is_secured(&network),
+            secured,
             ssid,
             bars,
         });
@@ -190,7 +224,12 @@ pub fn scan() -> Report {
 /// Joins `ssid`, with `password` when given; Windows remembers the network
 /// and joins it again by itself.
 #[must_use]
-pub fn connect(ssid: &str, password: Option<&str>) -> Outcome {
+pub fn connect(ssid: &str, expected_secured: bool, password: Option<&str>) -> Outcome {
+    // Never hand a typed credential to a passwordless candidate, even if a
+    // fresh scan has replaced the original row with a same-name network.
+    if password.is_some() && !expected_secured {
+        return Outcome::Failed;
+    }
     let Some(adapter) = adapter() else {
         return Outcome::Failed;
     };
@@ -199,6 +238,7 @@ pub fn connect(ssid: &str, password: Option<&str>) -> Outcome {
         (0..list.Size().ok()?)
             .filter_map(|i| list.GetAt(i).ok())
             .filter(|n| n.Ssid().is_ok_and(|s| s == ssid))
+            .filter(|n| matches_selected_security(expected_secured, security(n)))
             .max_by_key(|n| n.SignalBars().unwrap_or(0))
     };
     let network = match find(&adapter) {
@@ -365,6 +405,40 @@ fn read_string(root: HKEY, path: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn network(secured: bool, bars: u8, connected: bool) -> Network {
+        Network { ssid: "same-name".into(), bars, secured, saved: false, connected }
+    }
+
+    #[test]
+    fn wifi_security_duplicate_names_do_not_merge_open_signal_into_protected_row() {
+        for order in [
+            [network(false, 4, false), network(true, 2, false)],
+            [network(true, 2, false), network(false, 4, false)],
+        ] {
+            let mut list = Vec::new();
+            for item in order { merge_network(&mut list, item); }
+            assert_eq!(list, vec![network(true, 2, false)]);
+            merge_network(&mut list, network(true, 3, false));
+            assert_eq!(list, vec![network(true, 3, false)]);
+        }
+    }
+
+    #[test]
+    fn wifi_security_keeps_active_connection_and_rejects_mismatch_or_unknown() {
+        let mut list = vec![network(true, 3, false)];
+        merge_network(&mut list, network(false, 2, true));
+        assert_eq!(list, vec![network(false, 2, true)]);
+        assert!(matches_selected_security(true, Some(true)));
+        assert!(matches_selected_security(false, Some(false)));
+        assert!(!matches_selected_security(true, Some(false)));
+        assert!(!matches_selected_security(false, Some(true)));
+        assert!(!matches_selected_security(true, None));
+        assert!(!matches_selected_security(false, None));
+        assert_eq!(requires_credentials(NetworkAuthenticationType::Unknown), None);
+    }
+
     /// Scans the real adapter (read-only); run by hand with `--ignored`.
     #[test]
     #[ignore = "needs a Wi-Fi adapter"]

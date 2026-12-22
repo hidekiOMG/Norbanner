@@ -4449,13 +4449,14 @@ impl App {
         let Some(ssid) = view.selected.clone() else {
             return;
         };
-        let connected = view
-            .report
-            .as_ref()
-            .is_some_and(|r| r.networks.iter().any(|n| n.ssid == ssid && n.connected));
-        if view.joining.is_some() || connected {
+        let Some(network) = view.report.as_ref()
+            .and_then(|r| r.networks.iter().find(|n| n.ssid == ssid)) else {
+            return;
+        };
+        if view.joining.is_some() || network.connected {
             return;
         }
+        let expected_secured = network.secured;
         let password = if view.asks_password {
             if view.password.is_empty() {
                 return;
@@ -4469,7 +4470,7 @@ impl App {
         view.reveal = false;
         self.mark_all_dirty();
         self.wifi_work(move || {
-            let outcome = norbanner_shell::wifi::connect(&ssid, password.as_deref());
+            let outcome = norbanner_shell::wifi::connect(&ssid, expected_secured, password.as_deref());
             Some(Work::WifiJoined(ssid, outcome))
         });
     }
@@ -6960,12 +6961,21 @@ impl App {
                             .networks
                             .sort_by_key(|n| (!n.connected, rank(&n.ssid)));
                     }
-                    // The open row stays open while its network is listed.
-                    if let Some(selected) = &view.selected
-                        && view.joining.is_none()
-                        && !report.networks.iter().any(|n| &n.ssid == selected)
-                    {
-                        view.selected = None;
+                    // Do not carry credentials or an expanded connection
+                    // button across a security-class change for the same SSID.
+                    if let Some(selected) = &view.selected && view.joining.is_none() {
+                        let old_security = view.report.as_ref()
+                            .and_then(|r| r.networks.iter().find(|n| &n.ssid == selected))
+                            .map(|n| n.secured);
+                        let new_security = report.networks.iter().find(|n| &n.ssid == selected)
+                            .map(|n| n.secured);
+                        if new_security.is_none() || old_security != new_security {
+                            view.selected = None;
+                            view.password.clear();
+                            view.asks_password = false;
+                            view.reveal = false;
+                            view.problem = None;
+                        }
                     }
                     view.first = view.first.min(report.networks.len().saturating_sub(1));
                     view.report = Some(report);
