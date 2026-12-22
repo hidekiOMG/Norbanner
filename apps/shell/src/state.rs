@@ -362,6 +362,8 @@ pub struct WeatherView {
 /// The Bluetooth panel's state.
 #[derive(Default)]
 pub struct BluetoothView {
+    /// First visible device in the scrollable list.
+    pub first: usize,
     /// The last look: the radio, paired devices and those found nearby.
     pub report: Option<norbanner_shell::bluetooth::Report>,
     /// Looking for devices nearby.

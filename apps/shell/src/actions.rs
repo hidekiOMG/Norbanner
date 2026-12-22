@@ -121,6 +121,8 @@ pub enum Action {
     OpenKeyboardSettings,
     /// Looks for Bluetooth devices nearby.
     BluetoothSearch,
+    /// Scrolls the Bluetooth device list by rows.
+    BluetoothListScroll { first: usize, rows: usize },
     /// Turns the Bluetooth radio on or off.
     BluetoothRadio(bool),
     /// Opens (or closes) a device's row.

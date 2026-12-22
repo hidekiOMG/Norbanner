@@ -331,9 +331,10 @@ pub struct Screen {
     pub window_app: Option<(Rect, crate::state::DesktopApp)>,
     /// The bubble of an app folder, beside its tile.
     pub folder: Drawer,
-    /// The dashboard was opened by a shortcut or click, not hover: it stays
-    /// until the pointer has been over it and left.
+    /// Click-open dashboard stays until a click outside or an explicit toggle.
     pub dashboard_pinned: bool,
+    /// A dismissed dashboard cannot reopen from the same edge until it is left.
+    pub dashboard_dismissed: bool,
     /// When the pointer entered the closed dashboard's activation strip.
     pub dashboard_dwell: Option<Instant>,
     /// The session bubble was opened by a click or a shortcut: it stays
@@ -532,6 +533,7 @@ impl Screen {
             folder: Drawer::default(),
             window_app: None,
             dashboard_pinned: false,
+            dashboard_dismissed: false,
             dashboard_dwell: None,
             session_pinned: false,
             session_dismissed: false,
@@ -1003,7 +1005,7 @@ impl Screen {
                 )
             },
             bluetooth: {
-                let (bw, bh) = bluetooth::size(ctx);
+                let (bw, bh) = bluetooth::size(ctx, inner.h);
                 let along = hug_along(
                     self.bar_state
                         .bluetooth

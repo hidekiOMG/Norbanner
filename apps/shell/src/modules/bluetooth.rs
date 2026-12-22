@@ -17,7 +17,7 @@ use crate::{
     ui::{Ctx, Ui},
 };
 
-/// The most devices it lists.
+/// Limit visible rows, never the number of available devices.
 const MAX_ROWS: usize = 8;
 
 fn width(t: &Tokens) -> f32 {
@@ -26,10 +26,6 @@ fn width(t: &Tokens) -> f32 {
 
 fn header_height(t: &Tokens) -> f32 {
     t.osd_slider_width * 3.0
-}
-
-fn section_height(t: &Tokens) -> f32 {
-    t.font.smaller * 2.2
 }
 
 fn row_height(t: &Tokens) -> f32 {
@@ -62,44 +58,46 @@ fn message(ctx: &Ctx) -> Option<&'static str> {
     None
 }
 
-fn devices(ctx: &Ctx) -> (Vec<Device>, Vec<Device>) {
-    let all: Vec<Device> = ctx
-        .state
-        .bt_panel
-        .report
-        .as_ref()
-        .map(|r| r.devices.iter().take(MAX_ROWS).cloned().collect())
-        .unwrap_or_default();
-    all.into_iter().partition(|d| d.paired)
+fn devices<'a>(ctx: &Ctx<'a>) -> &'a [Device] {
+    ctx.state.bt_panel.report.as_ref().map(|r| r.devices.as_slice()).unwrap_or_default()
 }
 
-pub fn size(ctx: &Ctx) -> (f32, f32) {
-    let t = ctx.t;
-    let mut body = 0.0;
-    if message(ctx).is_some() {
-        body += row_height(t) * 1.4;
-    } else {
-        let (paired, nearby) = devices(ctx);
-        let selected = ctx.state.bt_panel.selected.as_deref();
-        let rows = |list: &[Device]| {
-            list.iter()
-                .map(|d| {
-                    row_height(t)
-                        + if selected == Some(d.id.as_str()) {
-                            detail_height(t)
-                        } else {
-                            0.0
-                        }
-                })
-                .sum::<f32>()
-        };
-        if !paired.is_empty() {
-            body += section_height(t) + rows(&paired);
-        }
-        if !nearby.is_empty() || ctx.state.bt_panel.searching {
-            body += section_height(t) + rows(&nearby).max(row_height(t) * 0.8);
-        }
+#[derive(Debug, PartialEq, Eq)]
+struct DeviceWindow {
+    first: usize,
+    rows: usize,
+    total: usize,
+}
+
+fn bluetooth_list_window(total: usize, first: usize, capacity: usize, selected: Option<usize>) -> DeviceWindow {
+    let rows = total.min(capacity.max(1));
+    let mut first = first.min(total.saturating_sub(rows));
+    if let Some(selected) = selected.filter(|i| *i < total) {
+        if selected < first { first = selected; }
+        else if selected >= first + rows { first = selected + 1 - rows; }
     }
+    DeviceWindow { first, rows, total }
+}
+
+fn list_layout(ctx: &Ctx, height: f32) -> (DeviceWindow, f32) {
+    let t = ctx.t;
+    let list = devices(ctx);
+    let selected = ctx.state.bt_panel.selected.as_deref()
+        .and_then(|id| list.iter().position(|d| d.id == id));
+    let detail = selected.map_or(0.0, |_| detail_height(t));
+    let available = height - header_height(t) - footer_height(t) - t.padding.medium * 2.0 - detail;
+    let cap = (((available + 0.01) / row_height(t)).floor() as usize).clamp(1, MAX_ROWS);
+    (bluetooth_list_window(list.len(), ctx.state.bt_panel.first, cap, selected), detail)
+}
+
+pub fn size(ctx: &Ctx, available_height: f32) -> (f32, f32) {
+    let t = ctx.t;
+    let body = if message(ctx).is_some() || devices(ctx).is_empty() {
+        row_height(t) * 1.4
+    } else {
+        let (window, detail) = list_layout(ctx, available_height);
+        row_height(t) * window.rows as f32 + detail
+    };
     (
         width(t) + t.padding.medium * 2.0,
         header_height(t) + body + footer_height(t) + t.padding.medium * 2.0,
@@ -111,11 +109,12 @@ pub fn draw(ui: &mut Ui, rect: Rect) {
     let pal = *ui.pal;
     let area = rect.inset(t.padding.medium);
     let msg = message(&ui.ctx());
-    let (paired, nearby) = devices(&ui.ctx());
+    let (window, _) = list_layout(&ui.ctx(), rect.h);
+    let list: Vec<Device> = devices(&ui.ctx()).iter()
+        .skip(window.first).take(window.rows).cloned().collect();
     let view_on = ui.state.bt_panel.report.as_ref().is_some_and(|r| r.on);
     let adapter = ui.state.bt_panel.report.as_ref().is_none_or(|r| r.adapter);
-    let searching = ui.state.bt_panel.searching;
-    let busy = searching || ui.state.bt_panel.busy.is_some();
+    let busy = ui.state.bt_panel.searching || ui.state.bt_panel.busy.is_some();
 
     // Header: the title, search, and the radio's switch.
     let head = Rect::new(area.x, area.y, area.w, header_height(&t));
@@ -136,7 +135,9 @@ pub fn draw(ui: &mut Ui, rect: Rect) {
     );
     if adapter {
         toggle(ui, switch, view_on);
-        ui.click(switch.inset(-4.0), Action::BluetoothRadio(!view_on));
+        if !busy {
+            ui.click(switch.inset(-4.0), Action::BluetoothRadio(!view_on));
+        }
     }
     if view_on {
         let side = t.icon.small * 1.5;
@@ -149,7 +150,9 @@ pub fn draw(ui: &mut Ui, rect: Rect) {
         if ui.hovered(r) {
             ui.p.rect(r, side / 2.0, pal.on_surface.with_alpha(0.1));
         }
-        ui.click(r, Action::BluetoothSearch);
+        if !busy {
+            ui.click(r, Action::BluetoothSearch);
+        }
         let (rcx, rcy) = r.center();
         let turn = if busy { spin(ui) } else { 0.0 };
         ui.p.rotated(turn, rcx, rcy, |p| {
@@ -165,7 +168,7 @@ pub fn draw(ui: &mut Ui, rect: Rect) {
     }
 
     let mut y = head.bottom();
-    if let Some(text) = msg {
+    if let Some(text) = msg.or_else(|| list.is_empty().then(|| word("bt_searching"))) {
         ui.p.text(
             text,
             Rect::new(
@@ -179,37 +182,23 @@ pub fn draw(ui: &mut Ui, rect: Rect) {
         );
     } else {
         let selected = ui.state.bt_panel.selected.clone();
-        let list = |ui: &mut Ui, title: &str, devices: &[Device], y: &mut f32| {
-            ui.p.text(
-                title,
-                Rect::new(area.x + t.spacing.small, *y, area.w, section_height(&t)),
-                TextStyle::new(t.font.smaller).weight(700.0),
-                pal.primary,
-            );
-            *y += section_height(&t);
-            for device in devices {
-                let row = Rect::new(area.x, *y, area.w, row_height(&t));
-                let open = selected.as_deref() == Some(device.id.as_str());
-                device_row(ui, row, device, open);
-                *y += row.h;
-                if open {
-                    detail(ui, Rect::new(area.x, *y, area.w, detail_height(&t)), device);
-                    *y += detail_height(&t);
-                }
-            }
-        };
-        if !paired.is_empty() {
-            list(ui, word("bt_my_devices"), &paired, &mut y);
+        if window.total > window.rows {
+            let scroll_area = Rect::new(area.x, y, area.w,
+                (area.bottom() - footer_height(&t) - y).max(0.0));
+            ui.scroll(scroll_area, Action::BluetoothListScroll { first: window.first, rows: window.rows });
         }
-        if !nearby.is_empty() || searching {
-            list(ui, word("bt_nearby"), &nearby, &mut y);
-            if nearby.is_empty() {
-                ui.p.text(
-                    word("bt_searching"),
-                    Rect::new(area.x + t.spacing.small, y, area.w, row_height(&t) * 0.8),
-                    TextStyle::new(t.font.smaller),
-                    pal.on_surface_variant,
-                );
+        // The backend orders connected/paired devices before nearby ones.
+        // Each row already shows its state, so there are no extra controls
+        // or paging counters in the compact list.
+        for device in list {
+            let row = Rect::new(area.x, y, area.w, row_height(&t));
+            let open = selected.as_deref() == Some(device.id.as_str());
+            device_row(ui, row, &device, open);
+            y += row.h;
+            if open {
+                let h = detail_height(&t);
+                detail(ui, Rect::new(area.x, y, area.w, h), &device);
+                y += h;
             }
         }
     }
@@ -335,7 +324,7 @@ fn device_row(ui: &mut Ui, row: Rect, device: &Device, open: bool) {
     } else if device.paired {
         format!("{} · {}", kind_word(device.kind), word("bt_paired"))
     } else {
-        kind_word(device.kind).to_string()
+        format!("{} · {}", kind_word(device.kind), word("bt_nearby"))
     };
     ui.p.text(
         &state,
@@ -358,7 +347,8 @@ fn detail(ui: &mut Ui, rect: Rect, device: &Device) {
     let w = rect.w - t.spacing.medium * 2.0;
     let y = rect.y + gap;
     let bh = t.osd_slider_width * 2.5;
-    let busy = ui.state.bt_panel.busy.as_deref() == Some(device.id.as_str());
+    let busy = ui.state.bt_panel.busy.is_some();
+    let searching = ui.state.bt_panel.searching;
     let note = |ui: &mut Ui, text: &str, colour| {
         ui.p.text(
             text,
@@ -367,9 +357,9 @@ fn detail(ui: &mut Ui, rect: Rect, device: &Device) {
             colour,
         );
     };
-    if busy {
+    if busy || searching {
         ui.p.text(
-            word("bt_working"),
+            word(if busy { "bt_working" } else { "bt_searching" }),
             Rect::new(x, y, w, bh),
             TextStyle::new(t.font.smaller).weight(600.0),
             pal.primary,
@@ -421,5 +411,20 @@ fn detail(ui: &mut Ui, rect: Rect, device: &Device) {
         note(ui, word(problem), pal.error);
     } else if device.paired && !device.switchable() && !device.connected {
         note(ui, word("bt_wakes"), pal.on_surface_variant);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bluetooth_list_reaches_all_devices_and_clamps_after_scan() {
+        assert_eq!(bluetooth_list_window(22, 0, 8, None), DeviceWindow { first: 0, rows: 8, total: 22 });
+        assert_eq!(bluetooth_list_window(22, 99, 8, None), DeviceWindow { first: 14, rows: 8, total: 22 });
+        assert_eq!(bluetooth_list_window(3, 99, 8, None), DeviceWindow { first: 0, rows: 3, total: 3 });
+        assert_eq!(bluetooth_list_window(0, 10, 8, None), DeviceWindow { first: 0, rows: 0, total: 0 });
+        assert_eq!(bluetooth_list_window(22, 0, 3, Some(19)), DeviceWindow { first: 17, rows: 3, total: 22 });
+        assert_eq!(bluetooth_list_window(22, 14, 8, Some(2)), DeviceWindow { first: 2, rows: 8, total: 22 });
     }
 }

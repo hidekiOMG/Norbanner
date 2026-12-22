@@ -465,7 +465,7 @@ fn tiles(ui: &mut Ui, r: Rect, u: f32) {
             } else {
                 icons::BLUETOOTH_DISABLED
             };
-            // Its icon turns it on and off, its name opens the devices.
+            // The whole tile opens the devices; its radio switch is in that panel.
             tile(
                 ui,
                 bluetooth,
@@ -474,12 +474,6 @@ fn tiles(ui: &mut Ui, r: Rect, u: f32) {
                 "Bluetooth",
                 on,
                 Action::ToggleBluetooth,
-            );
-            let side = 34.0 * u;
-            let (cx, cy) = (bluetooth.center().0, bluetooth.y + h * 0.38);
-            ui.click(
-                Rect::new(cx - side / 2.0, cy - side / 2.0, side, side),
-                Action::BluetoothRadio(!on),
             );
         }
         None => tile(

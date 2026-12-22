@@ -673,7 +673,7 @@ fn launcher_click_outside(
     !on_toggle && !visible.is_some_and(|clip| clip.contains(point.0, point.1))
 }
 
-/// The five keyboard/control drawers share one outside-click policy.
+/// All interactive transient drawers share one outside-click policy.
 /// Their currently visible clips, not the final animation extents, are
 /// interactive. A primary click on the owning toggle (or the control centre
 /// return button) goes through normally, instead of closing and reopening it.
@@ -686,22 +686,53 @@ fn drawer_click_outside(
 ) -> bool {
     let on_toggle = primary
         && (action == Some(toggle)
-            || action == Some(&Action::ToggleSession)
+            || (matches!(toggle, Action::ToggleLauncher | Action::ToggleSession
+                | Action::ToggleWifi | Action::ToggleBluetooth | Action::ToggleBattery)
+                && action == Some(&Action::ToggleSession))
             || (matches!(toggle, Action::ToggleLauncher | Action::ToggleSession)
-                && action == Some(&Action::ToggleLauncher)));
+                && action == Some(&Action::ToggleLauncher))
+            || (toggle == &Action::ToggleDashboard && action == Some(&Action::OpenWeather)));
     launcher_click_outside(visible, point, on_toggle)
 }
 
 /// The single source of truth for watched panels, used both to arm the raw
 /// input listener and to resolve clicks. No raw button decoding when idle.
-fn watched_drawers(screen: &Screen) -> [(bool, norbanner_core::geom::Rect, Action); 5] {
+fn watched_drawers(screen: &Screen) -> [(bool, norbanner_core::geom::Rect, Option<Action>); 12] {
     [
-        (screen.launcher.wanted, screen.placements.launcher.clip, Action::ToggleLauncher),
-        (screen.session.wanted, screen.placements.session.clip, Action::ToggleSession),
-        (screen.wifi.wanted, screen.placements.wifi.clip, Action::ToggleWifi),
-        (screen.bluetooth.wanted, screen.placements.bluetooth.clip, Action::ToggleBluetooth),
-        (screen.battery.wanted, screen.placements.battery.clip, Action::ToggleBattery),
+        (screen.launcher.wanted, screen.placements.launcher.clip, Some(Action::ToggleLauncher)),
+        (screen.session.wanted, screen.placements.session.clip, Some(Action::ToggleSession)),
+        (screen.wifi.wanted, screen.placements.wifi.clip, Some(Action::ToggleWifi)),
+        (screen.bluetooth.wanted, screen.placements.bluetooth.clip, Some(Action::ToggleBluetooth)),
+        (screen.battery.wanted, screen.placements.battery.clip, Some(Action::ToggleBattery)),
+        (screen.dashboard.wanted, screen.placements.dashboard.clip, Some(Action::ToggleDashboard)),
+        (screen.keyboard.wanted, screen.placements.keyboard.clip, Some(Action::ToggleKeyboard)),
+        (screen.osd.wanted, screen.placements.osd.clip, Some(Action::ToggleMixer)),
+        (screen.mixer.wanted, screen.placements.mixer.clip, Some(Action::ToggleMixer)),
+        (screen.tray.wanted, screen.placements.tray.clip, Some(Action::ShowTrayBubble)),
+        (screen.windows.wanted, screen.placements.windows.clip, None),
+        (screen.folder.wanted, screen.placements.folder.clip, screen.bar_state.folder_open.map(Action::OpenFolder)),
     ]
+}
+
+/// Closing animations still occupy space. Hover must not open another
+/// panel until those pixels are gone, even if its wanted flag is false.
+fn drawer_visible(drawer: &crate::modules::Drawer, now: Instant) -> bool {
+    drawer.wanted || drawer.progress(now) > 0.0
+}
+
+fn primary_panel_visible(screen: &Screen, now: Instant) -> bool {
+    [&screen.launcher, &screen.session, &screen.wifi, &screen.bluetooth, &screen.battery]
+        .into_iter().any(|drawer| drawer_visible(drawer, now))
+}
+
+fn side_panel_visible(screen: &Screen, now: Instant) -> bool {
+    drawer_visible(&screen.osd, now) || drawer_visible(&screen.mixer, now)
+}
+
+fn interactive_panel_visible(screen: &Screen, now: Instant) -> bool {
+    primary_panel_visible(screen, now) || side_panel_visible(screen, now)
+        || [&screen.dashboard, &screen.keyboard, &screen.tray, &screen.windows, &screen.folder]
+            .into_iter().any(|drawer| drawer_visible(drawer, now))
 }
 
 /// A launcher remains in the way until its closing animation is done.
@@ -3957,7 +3988,7 @@ impl App {
     // ---- drawers -------------------------------------------------------
 
     fn open_keyboard_drawer(&mut self, index: usize, launcher: bool) {
-        self.close_keyboard_languages();
+        self.prepare_primary_panel();
         WATCH_DRAWER_CLICKS.store(true, Ordering::Relaxed);
         let now = Instant::now();
         let scale = self.config.appearance.anim();
@@ -4030,7 +4061,6 @@ impl App {
     }
 
     fn close_keyboard_drawers(&mut self) {
-        WATCH_DRAWER_CLICKS.store(false, Ordering::Relaxed);
         let now = Instant::now();
         let scale = self.config.appearance.anim();
         self.close_keyboard_languages();
@@ -4050,13 +4080,69 @@ impl App {
             screen.wifi.set(false, scale, now);
             screen.bluetooth.set(false, scale, now);
             screen.battery.set(false, scale, now);
-            screen
-                .dash_state
-                .select(crate::modules::dashboard::Page::Dashboard, now);
             screen.set_activatable(false);
             screen.dirty = true;
         }
         self.keyboard = None;
+        self.refresh_drawer_click_watch();
+    }
+
+    /// Dismiss the other interactive surfaces; lyrics and update notices
+    /// are intentional persistent/timed information, not popovers.
+    fn close_auxiliary_drawers(&mut self, immediate: bool) {
+        let now = Instant::now();
+        let scale = self.config.appearance.anim();
+        let mut dashboard_closed = false;
+        for screen in &mut self.screens {
+            if screen.dashboard.wanted {
+                dashboard_closed = true;
+                screen.dashboard_dismissed = true;
+                screen.dash_state.select(crate::modules::dashboard::Page::Dashboard, now);
+            }
+            screen.dashboard_pinned = false;
+            screen.dashboard_dwell = None;
+            screen.osd_dwell = None;
+            screen.osd_state.until = None;
+            for drawer in [
+                &mut screen.dashboard, &mut screen.osd, &mut screen.mixer,
+                &mut screen.tray, &mut screen.windows, &mut screen.folder,
+                &mut screen.keyboard,
+            ] {
+                if immediate {
+                    drawer.close_now();
+                } else {
+                    drawer.set(false, scale, now);
+                }
+            }
+            screen.keyboard_until = None;
+            screen.dirty = true;
+        }
+        self.refresh_drawer_click_watch();
+        if dashboard_closed {
+            self.keep_spectrum();
+            self.sync_lyrics();
+        }
+    }
+
+    fn close_interactive_drawers(&mut self) {
+        self.close_keyboard_drawers();
+        self.close_auxiliary_drawers(false);
+    }
+
+    /// Explicitly opening a new primary panel transfers space to it rather
+    /// than layering its entry over the old panel's exit. A panel closing
+    /// alone still keeps its usual animation.
+    fn prepare_primary_panel(&mut self) {
+        self.close_keyboard_drawers();
+        self.close_auxiliary_drawers(true);
+        for screen in &mut self.screens {
+            for drawer in [
+                &mut screen.launcher, &mut screen.session, &mut screen.wifi,
+                &mut screen.bluetooth, &mut screen.battery,
+            ] {
+                drawer.close_now();
+            }
+        }
     }
 
     fn close_battery(&mut self) {
@@ -4161,7 +4247,7 @@ impl App {
             self.close_keyboard_languages();
             return;
         }
-        self.close_keyboard_drawers();
+        self.prepare_primary_panel();
         self.return_focus();
         self.refresh_keyboard();
         self.show_keyboard_languages(KEYBOARD_SHOWN);
@@ -4175,15 +4261,17 @@ impl App {
         let (scale, now) = (self.config.appearance.anim(), Instant::now());
         for (n, screen) in self.screens.iter_mut().enumerate() {
             // Not over a panel of the same side; the bar's letters tell.
-            let busy = screen.wifi.wanted
-                || screen.bluetooth.wanted
-                || screen.battery.wanted
-                || screen.session_pinned;
+            let busy = primary_panel_visible(screen, now)
+                || drawer_visible(&screen.dashboard, now)
+                || side_panel_visible(screen, now)
+                || drawer_visible(&screen.tray, now) || drawer_visible(&screen.windows, now)
+                || drawer_visible(&screen.folder, now);
             let show = n == i && !screen.is_fullscreen && !busy;
             screen.keyboard.set(show, scale, now);
             screen.keyboard_until = show.then_some(now + time);
             screen.dirty = true;
         }
+        self.refresh_drawer_click_watch();
         self.keyboard_timer(time);
     }
 
@@ -4196,6 +4284,7 @@ impl App {
                 screen.dirty = true;
             }
         }
+        self.refresh_drawer_click_watch();
     }
 
     fn keyboard_timer(&self, time: Duration) {
@@ -4355,6 +4444,7 @@ impl App {
         };
         let before = self.leave_control_centre(i);
         let (scale, now) = (self.config.appearance.anim(), Instant::now());
+        self.state.bt_panel.first = 0;
         let screen = &mut self.screens[i];
         screen.bluetooth.set(true, scale, now);
         screen.bluetooth.open_from(before, scale, now);
@@ -4367,7 +4457,9 @@ impl App {
         }
         self.keyboard = Some(id);
         take_focus(hwnd);
-        self.bluetooth_work(|| None, true);
+        if !self.state.bt_panel.searching && self.state.bt_panel.busy.is_none() {
+            self.bluetooth_work(|| None, true);
+        }
     }
 
     /// Runs `job` (a Bluetooth change), then a quick look at the paired
@@ -4554,16 +4646,20 @@ impl App {
             // however, still work when the panel is on another monitor.
             for other in &self.screens {
                 for (open, clip, toggle) in watched_drawers(other) {
-                    if open && !drawer_click_outside(
-                        &toggle, std::ptr::eq(other, screen).then_some(clip), point, action, primary,
-                    ) {
+                    let visible = std::ptr::eq(other, screen).then_some(clip);
+                    let outside = if let Some(toggle) = toggle.as_ref() {
+                        drawer_click_outside(toggle, visible, point, action, primary)
+                    } else {
+                        launcher_click_outside(visible, point, false)
+                    };
+                    if open && !outside {
                         return;
                     }
                 }
             }
         }
         self.start_replaced = None;
-        self.close_keyboard_drawers();
+        self.close_interactive_drawers();
     }
 
     fn any_watched_drawer_open(&self) -> bool {
@@ -4611,8 +4707,7 @@ impl App {
     fn leave_control_centre(&mut self, index: usize) -> f32 {
         let now = Instant::now();
         let before = self.screens[index].session.progress(now).clamp(0.0, 1.0);
-        self.close_keyboard_drawers();
-        self.screens[index].session.close_now();
+        self.prepare_primary_panel();
         // All callers open one watched replacement (Wi-Fi, Bluetooth or
         // battery) immediately after this handoff.
         WATCH_DRAWER_CLICKS.store(true, Ordering::Relaxed);
@@ -4665,26 +4760,26 @@ impl App {
         };
         let now = Instant::now();
         let scale = self.config.appearance.anim();
+        let open = !self.screens[i].dashboard.wanted;
+        if open {
+            self.prepare_primary_panel();
+        }
         let screen = &mut self.screens[i];
-        let open = !screen.dashboard.wanted;
         screen.dashboard_dwell = None;
-        let launcher_open = screen.launcher.wanted;
         screen.dashboard.set(open, scale, now);
         screen.dashboard_pinned = open;
+        screen.dashboard_dismissed = !open;
         screen.dirty = true;
         if open {
             if screen.dash_state.page == crate::modules::dashboard::Page::Dashboard {
                 self.state.usage = self.sampler.sample();
-            }
-            // Never both: asking for the dashboard puts the launcher away.
-            if launcher_open {
-                self.close_keyboard_drawers();
             }
         } else {
             screen
                 .dash_state
                 .select(crate::modules::dashboard::Page::Dashboard, now);
         }
+        self.refresh_drawer_click_watch();
         self.keep_spectrum();
         self.sync_lyrics();
         if open && self.weather_stale() {
@@ -4710,17 +4805,17 @@ impl App {
             {
                 screen.dashboard.set(false, scale, now);
                 screen.dashboard_pinned = false;
+                screen.dashboard_dismissed = true;
                 screen
                     .dash_state
                     .select(crate::modules::dashboard::Page::Dashboard, now);
                 screen.dirty = true;
+                self.refresh_drawer_click_watch();
                 return;
             }
         }
-        // Never both: the dashboard asks the launcher to make way (which
-        // also puts the weather page away, so this comes first).
-        if self.screens[i].launcher.wanted {
-            self.close_keyboard_drawers();
+        if !self.screens[i].dashboard.wanted {
+            self.prepare_primary_panel();
         }
         let screen = &mut self.screens[i];
         screen
@@ -4728,7 +4823,9 @@ impl App {
             .select(crate::modules::dashboard::Page::Weather, now);
         screen.dashboard.set(true, scale, now);
         screen.dashboard_pinned = true;
+        screen.dashboard_dismissed = false;
         screen.dirty = true;
+        self.refresh_drawer_click_watch();
         if self.weather_stale() {
             self.weather_work();
         }
@@ -4863,19 +4960,25 @@ impl App {
     }
 
     fn show_osd(&mut self) {
-        // The control centre has the same sliders.
-        if !self.config.osd.enabled || self.screens.iter().any(|s| s.session.wanted) {
+        if !self.config.osd.enabled {
             return;
         }
         let Some(i) = self.pointer_screen() else {
             return;
         };
         let now = Instant::now();
+        let screen = &self.screens[i];
+        if primary_panel_visible(screen, now) || drawer_visible(&screen.dashboard, now)
+            || drawer_visible(&screen.keyboard, now) || drawer_visible(&screen.tray, now)
+            || drawer_visible(&screen.windows, now) || drawer_visible(&screen.folder, now) {
+            return;
+        }
         let delay = Duration::from_millis(u64::from(self.config.osd.hide_delay));
         let screen = &mut self.screens[i];
         screen.osd_state.until = Some(now + delay);
         screen.osd.set(true, self.config.appearance.anim(), now);
         screen.dirty = true;
+        self.refresh_drawer_click_watch();
         // SAFETY: One-shot timer on our window (re-armed on every change).
         unsafe {
             SetTimer(
@@ -4920,15 +5023,7 @@ impl App {
             }
             Action::OpenWeather => self.open_weather(),
             Action::RefreshWeather => self.weather_work(),
-            Action::CloseDrawers => {
-                self.close_keyboard_drawers();
-                let scale = self.config.appearance.anim();
-                for screen in &mut self.screens {
-                    screen.dashboard.set(false, scale, now);
-                    screen.dashboard_pinned = false;
-                    screen.osd.set(false, scale, now);
-                }
-            }
+            Action::CloseDrawers => self.close_interactive_drawers(),
             Action::Launch(id) | Action::LauncherApp(id) => {
                 self.launcher.record(&id);
                 self.close_keyboard_drawers();
@@ -5223,17 +5318,10 @@ impl App {
                 // The bubble already opens on hover; a click (or a touch)
                 // opens it too, on the screen under the pointer, closing a
                 // panel it would cover.
-                if self.screens.iter().any(|s| {
-                    s.wifi.wanted
-                        || s.bluetooth.wanted
-                        || s.battery.wanted
-                        || s.launcher.wanted
-                        || s.session.wanted
-                }) {
-                    self.close_keyboard_drawers();
-                }
                 if let Some(i) = self.pointer_screen() {
-                    self.screens[i].session.close_now();
+                    if !self.screens[i].tray.wanted {
+                        self.prepare_primary_panel();
+                    }
                     let scale = self.config.appearance.anim();
                     let screen = &mut self.screens[i];
                     if !screen.tray.wanted {
@@ -5242,6 +5330,7 @@ impl App {
                         self.request_tray();
                     }
                 }
+                self.refresh_drawer_click_watch();
             }
             Action::OpenNetworkSettings => open_uri("ms-settings:network"),
             Action::OpenBluetoothSettings => open_uri("ms-settings:bluetooth"),
@@ -5420,12 +5509,29 @@ impl App {
                 open_uri("ms-settings:regionlanguage");
             }
             Action::BluetoothSearch => {
-                if !self.state.bt_panel.searching {
+                if !self.state.bt_panel.searching && self.state.bt_panel.busy.is_none() {
                     self.bluetooth_work(|| None, true);
                     self.mark_all_dirty();
                 }
             }
+            Action::BluetoothListScroll { first, rows } => {
+                let view = &mut self.state.bt_panel;
+                if let Some(report) = &view.report {
+                    let first = first.min(report.devices.len().saturating_sub(rows));
+                    if view.selected.as_deref().is_some_and(|id| {
+                        !report.devices.iter().skip(first).take(rows).any(|d| d.id == id)
+                    }) {
+                        view.selected = None;
+                    }
+                    view.first = first;
+                    self.mark_all_dirty();
+                }
+            }
             Action::BluetoothRadio(on) => {
+                if self.state.bt_panel.searching || self.state.bt_panel.busy.is_some() {
+                    return;
+                }
+                self.state.bt_panel.first = 0;
                 if let Some(report) = &mut self.state.bt_panel.report {
                     report.on = on;
                     if !on {
@@ -5453,6 +5559,9 @@ impl App {
                 self.mark_all_dirty();
             }
             Action::BluetoothPair(id) => {
+                if self.state.bt_panel.searching || self.state.bt_panel.busy.is_some() {
+                    return;
+                }
                 self.state.bt_panel.busy = Some(id.clone());
                 self.state.bt_panel.problem = None;
                 self.mark_all_dirty();
@@ -5465,6 +5574,9 @@ impl App {
                 );
             }
             Action::BluetoothUnpair(id) => {
+                if self.state.bt_panel.searching || self.state.bt_panel.busy.is_some() {
+                    return;
+                }
                 self.state.bt_panel.busy = Some(id.clone());
                 self.state.bt_panel.problem = None;
                 self.mark_all_dirty();
@@ -5477,10 +5589,13 @@ impl App {
                 );
             }
             Action::BluetoothSwitch(id, connect) => {
+                if self.state.bt_panel.searching || self.state.bt_panel.busy.is_some() {
+                    return;
+                }
                 let container = self.state.bt_panel.report.as_ref().and_then(|r| {
                     r.devices
                         .iter()
-                        .find(|d| d.id == id)
+                        .find(|d| d.id == id && d.switchable())
                         .and_then(|d| d.container)
                 });
                 if let Some(container) = container {
@@ -5514,6 +5629,7 @@ impl App {
                 if opened {
                     self.request_mixer_refresh(Instant::now());
                 }
+                self.refresh_drawer_click_watch();
             }
             Action::OpenSettings => {
                 self.close_keyboard_drawers();
@@ -5624,12 +5740,16 @@ impl App {
             Action::NewFolder => self.ask_folder_name(None),
             Action::OpenFolder(k) => {
                 if let Some(i) = self.pointer_screen() {
+                    if !self.screens[i].folder.wanted {
+                        self.prepare_primary_panel();
+                    }
                     let scale = self.config.appearance.anim();
                     let screen = &mut self.screens[i];
                     screen.bar_state.folder_open = Some(k);
                     screen.folder.set(true, scale, Instant::now());
                     screen.dirty = true;
                 }
+                self.refresh_drawer_click_watch();
             }
             Action::CreateFolder(name) => {
                 let renaming = self.renaming_folder.take();
@@ -6245,6 +6365,10 @@ impl App {
                     Some(Action::WifiListScroll { first, rows }) => {
                         let first = if up { first.saturating_sub(1) } else { first.saturating_add(1) };
                         self.perform(Action::WifiListScroll { first, rows });
+                    }
+                    Some(Action::BluetoothListScroll { first, rows }) => {
+                        let first = if up { first.saturating_sub(1) } else { first.saturating_add(1) };
+                        self.perform(Action::BluetoothListScroll { first, rows });
                     }
                     Some(Action::LauncherListScroll(_)) => {
                         self.perform(Action::LauncherListScroll(-step));
@@ -7019,8 +7143,9 @@ impl App {
                     let view = &mut self.state.bt_panel;
                     if searched {
                         view.searching = false;
-                    } else if let Some(old) = &view.report {
-                        // A quick look keeps what the last search found.
+                    } else if report.on && let Some(old) = &view.report {
+                        // A quick look keeps what the last search found, but
+                        // an off radio must never display stale nearby devices.
                         let known: Vec<String> =
                             report.devices.iter().map(|d| d.id.clone()).collect();
                         report.devices.extend(
@@ -7036,6 +7161,7 @@ impl App {
                     {
                         view.selected = None;
                     }
+                    view.first = view.first.min(report.devices.len().saturating_sub(1));
                     view.report = Some(report);
                     self.mark_all_dirty();
                 }
@@ -7451,6 +7577,12 @@ impl App {
                 continue;
             }
             // Dashboard: the edge it opens from, and the drawer itself.
+            let primary_visible = primary_panel_visible(screen, now);
+            let auxiliary_visible = side_panel_visible(screen, now)
+                || drawer_visible(&screen.keyboard, now)
+                || drawer_visible(&screen.tray, now)
+                || drawer_visible(&screen.windows, now)
+                || drawer_visible(&screen.folder, now);
             if config.dashboard.enabled && config.dashboard.show_on_hover {
                 let edge = Edge::from(config.dashboard.side);
                 let open = p.dashboard_open;
@@ -7467,14 +7599,14 @@ impl App {
                 } else {
                     0.0
                 };
-                // Not over an open launcher: the two would collide. Only the
-                // top edge knows whether another monitor shares it.
+                // Keep the drag-to-shelf edge trigger; only suppress it
+                // while another interactive surface actually occupies space.
                 let shared = matches!(edge, Edge::Top) && screen.top_shared;
-                let reachable = (screen.dashboard.wanted || !shared) && !screen.launcher.wanted;
+                let reachable = (screen.dashboard.wanted || !shared)
+                    && !primary_visible && !auxiliary_visible;
                 // The strip hugs the drawer's own edge of the hole, so it
                 // stays outside the bar when they share a side.
-                let inside = reachable
-                    && pointer.is_some_and(|(x, y)| match edge {
+                let at_edge = pointer.is_some_and(|(x, y)| match edge {
                         Edge::Top => {
                             x >= open.x - rounding
                                 && x <= open.right() + rounding
@@ -7496,6 +7628,10 @@ impl App {
                                 && x > open.right().min(p.size.0 - 3.0) - shown
                         }
                     });
+                if !at_edge {
+                    screen.dashboard_dismissed = false;
+                }
+                let inside = reachable && at_edge && !screen.dashboard_dismissed;
                 // Wait only for the initial hover. A shortcut or a click opens
                 // immediately; once open, the existing leave behaviour applies.
                 let inside = if screen.dashboard.wanted || screen.dashboard_pinned {
@@ -7513,11 +7649,9 @@ impl App {
                     }
                     remaining.is_some_and(|wait| wait.is_zero())
                 };
-                if screen.dashboard_pinned {
-                    if inside {
-                        screen.dashboard_pinned = false;
-                    }
-                } else if inside != screen.dashboard.wanted {
+                // A click-open dashboard remains pinned until a click
+                // outside it or another explicit toggle, not a hover change.
+                if !screen.dashboard_pinned && inside != screen.dashboard.wanted {
                     screen.dashboard.set(inside, scale, now);
                     if !inside {
                         screen
@@ -7530,8 +7664,12 @@ impl App {
                 screen.dashboard_dwell = None;
             }
             // OSD: the screen edge beside it, the drawer itself, or a recent
-            // volume change.
-            if config.osd.enabled {
+            // volume change. Never create a second layer over another panel.
+            let dashboard_visible = drawer_visible(&screen.dashboard, now);
+            let osd_allowed = !primary_visible && !dashboard_visible
+                && !drawer_visible(&screen.keyboard, now) && !drawer_visible(&screen.tray, now)
+                && !drawer_visible(&screen.windows, now) && !drawer_visible(&screen.folder, now);
+            if config.osd.enabled && osd_allowed {
                 let (w, _) = p.size;
                 let open = p.osd_open;
                 let shown = if screen.osd.wanted { open.w } else { 0.0 };
@@ -7582,13 +7720,16 @@ impl App {
                     screen.mixer.set(false, scale, now);
                     screen.dirty = true;
                 }
+            } else {
+                screen.osd_dwell = None;
+                if screen.osd.wanted || screen.mixer.wanted {
+                    screen.osd.close_now();
+                    screen.mixer.close_now();
+                    screen.osd_state.until = None;
+                    screen.dirty = true;
+                }
             }
-            // Update bubble: out while a newer version waits.
-            let want = self.state.update.is_some();
-            if want != screen.update.wanted {
-                screen.update.set(want, scale, now);
-                screen.dirty = true;
-            }
+            let side_visible = side_panel_visible(screen, now);
             // The bar's own thing under the pointer. An open bubble reaches
             // back over the bar, for the pointer to cross to it; resting on
             // something else there means that thing's bubble instead.
@@ -7649,11 +7790,12 @@ impl App {
                 // Not over a panel that is open (Wi-Fi, Bluetooth, battery,
                 // the launcher): it would cover it, and the pointer moving
                 // over the panel would keep it out.
-                let panel_open = screen.wifi.wanted
-                    || screen.bluetooth.wanted
-                    || screen.battery.wanted
-                    || screen.keyboard.wanted
+                let panel_open = drawer_visible(&screen.wifi, now)
+                    || drawer_visible(&screen.bluetooth, now)
+                    || drawer_visible(&screen.battery, now)
+                    || drawer_visible(&screen.keyboard, now)
                     || launcher_blocks
+                    || dashboard_visible || side_visible
                     || centre_stays;
                 let want = (over_button || over_bubble) && !panel_open && !carrying;
                 if want != screen.tray.wanted {
@@ -7683,9 +7825,10 @@ impl App {
                     && (spot == Some(BarSpot::Power)
                         || bubble_reached(pointer, p.session.content, screen.bar_state.power, bar_edge));
                 let held = screen.session.wanted && screen.drag.is_some();
-                let busy = !config.session.enabled || carrying || screen.wifi.wanted
-                    || screen.bluetooth.wanted || screen.battery.wanted || screen.mixer.wanted
-                    || screen.keyboard.wanted || launcher_blocks
+                let busy = !config.session.enabled || carrying
+                    || drawer_visible(&screen.bluetooth, now) || drawer_visible(&screen.battery, now)
+                    || drawer_visible(&screen.wifi, now) || side_visible || dashboard_visible
+                    || drawer_visible(&screen.keyboard, now) || launcher_blocks
                     || (!screen.session.wanted && over_button && mouse_button_held());
                 let want = control_centre_hover(
                     &mut screen.session_dismissed, over_button, over_panel, held, busy,
@@ -7697,11 +7840,11 @@ impl App {
                 }
             }
             // Neither a hovered nor a pinned centre can overlap previews.
-            let panel_open = screen.wifi.wanted
-                || screen.bluetooth.wanted
-                || screen.battery.wanted
-                || screen.keyboard.wanted
-                || launcher_blocks
+            let panel_open = drawer_visible(&screen.wifi, now)
+                || drawer_visible(&screen.bluetooth, now)
+                || drawer_visible(&screen.battery, now)
+                || drawer_visible(&screen.keyboard, now)
+                || launcher_blocks || dashboard_visible || side_visible
                 || screen.session.wanted;
             // Windows panel: over an app tile (which one it lists follows
             // the pointer), or over the panel itself.
@@ -7804,6 +7947,20 @@ impl App {
                 now,
             ) {
                 screen.dirty = true;
+            }
+            // An update notice is persistent, but it yields its space to
+            // interactive panels and returns once their closing animation ends.
+            if interactive_panel_visible(screen, now) {
+                if drawer_visible(&screen.update, now) {
+                    screen.update.close_now();
+                    screen.dirty = true;
+                }
+            } else {
+                let want = self.state.update.is_some();
+                if want != screen.update.wanted {
+                    screen.update.set(want, scale, now);
+                    screen.dirty = true;
+                }
             }
             // A non-persistent bar slides out on hover.
             if !config.bar.persistent && config.bar.show_on_hover {
@@ -7976,8 +8133,14 @@ impl App {
             .as_ref()
             .is_some_and(|view| crate::modules::lyrics::moving(view, anim_scale, now));
         for screen in &mut self.screens {
-            let want = lyrics_on && on_desktop && !screen.dashboard.wanted && !screen.is_fullscreen;
-            if want != screen.lyrics.wanted {
+            let blocked = interactive_panel_visible(screen, now);
+            let want = lyrics_on && on_desktop && !blocked && !screen.is_fullscreen;
+            // The lyrics island is informational, not a second interactive
+            // panel. Hide it only while another panel occupies the surface.
+            if blocked && drawer_visible(&screen.lyrics, now) {
+                screen.lyrics.close_now();
+                screen.dirty = true;
+            } else if want != screen.lyrics.wanted {
                 screen.lyrics.set(want, anim_scale, now);
                 screen.dirty = true;
             }
@@ -8591,6 +8754,51 @@ mod tests {
         }
         // Centre-to-Start and Start-to-centre keep the established toggles.
         assert!(!drawer_click_outside(&Action::ToggleSession, Some(clip), outside, Some(&Action::ToggleLauncher), true));
+    }
+
+    #[test]
+    fn panel_audit_dashboard_preserves_own_controls_and_closes_for_other_panels() {
+        let clip = norbanner_core::geom::Rect::new(100.0, 100.0, 400.0, 300.0);
+        let inside = (150.0, 150.0);
+        let outside = (50.0, 50.0);
+        let toggle = Action::ToggleDashboard;
+        assert!(!drawer_click_outside(&toggle, Some(clip), inside, None, true));
+        assert!(drawer_click_outside(&toggle, Some(clip), outside, None, true));
+        assert!(!drawer_click_outside(&toggle, Some(clip), outside, Some(&toggle), true));
+        assert!(!drawer_click_outside(&toggle, Some(clip), outside, Some(&Action::OpenWeather), true));
+        assert!(drawer_click_outside(&toggle, Some(clip), outside, Some(&Action::ToggleSession), true));
+        assert!(drawer_click_outside(&toggle, Some(clip), outside, Some(&Action::ToggleLauncher), true));
+        assert!(drawer_click_outside(&toggle, Some(clip), outside, Some(&toggle), false));
+        assert!(drawer_click_outside(&toggle, None, inside, None, true));
+    }
+
+    #[test]
+    fn panel_audit_closing_animation_still_blocks_hover() {
+        let now = Instant::now();
+        let mut drawer = crate::modules::Drawer::default();
+        assert!(!drawer_visible(&drawer, now));
+        drawer.set(true, 0.0, now);
+        assert!(drawer_visible(&drawer, now));
+        drawer.set(false, 1.0, now);
+        assert!(!drawer.wanted);
+        assert!(drawer_visible(&drawer, now));
+        assert!(!drawer_visible(&drawer, now + Duration::from_secs(3)));
+        drawer.set(true, 0.0, now + Duration::from_secs(3));
+        drawer.close_now();
+        assert!(!drawer_visible(&drawer, now + Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn panel_audit_secondary_panels_close_outside_but_keep_their_toggles() {
+        let clip = norbanner_core::geom::Rect::new(100.0, 100.0, 200.0, 200.0);
+        let inside = (150.0, 150.0);
+        let outside = (50.0, 50.0);
+        for toggle in [Action::ToggleKeyboard, Action::ToggleMixer, Action::ShowTrayBubble, Action::OpenFolder(2)] {
+            assert!(!drawer_click_outside(&toggle, Some(clip), inside, None, true));
+            assert!(drawer_click_outside(&toggle, Some(clip), outside, None, true));
+            assert!(!drawer_click_outside(&toggle, Some(clip), outside, Some(&toggle), true));
+            assert!(drawer_click_outside(&toggle, Some(clip), outside, Some(&Action::ToggleSession), true));
+        }
     }
 
     #[test]
