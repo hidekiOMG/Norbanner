@@ -27,12 +27,11 @@ use crate::{
 };
 
 /// What the keyboard moves over, in order.
-pub const BUTTONS: [(SessionAction, char); 5] = [
+pub const BUTTONS: [(SessionAction, char); 4] = [
     (SessionAction::Lock, icons::LOCK),
     (SessionAction::Sleep, icons::BEDTIME),
     (SessionAction::Reboot, icons::RESTART_ALT),
     (SessionAction::Shutdown, icons::POWER_SETTINGS_NEW),
-    (SessionAction::Logout, icons::LOGOUT),
 ];
 
 /// The timer's quick choices, in minutes.
@@ -131,7 +130,7 @@ pub fn draw(ui: &mut Ui, rect: Rect, session: &SessionState, monitor: isize) {
     let left = |r: Rect| Rect::new(r.x, r.y, half, r.h);
     let right = |r: Rect| Rect::new(r.right() - half, r.y, half, r.h);
 
-    header(ui, row(HEAD), u, session);
+    header(ui, row(HEAD), u);
     let r = row(CARDS);
     wifi(ui, left(r), u);
     playing(ui, right(r), u);
@@ -142,8 +141,8 @@ pub fn draw(ui: &mut Ui, rect: Rect, session: &SessionState, monitor: isize) {
     ends(ui, row(ENDS), u, session);
 }
 
-/// Who is signed in, and signing out at its end.
-fn header(ui: &mut Ui, r: Rect, u: f32, session: &SessionState) {
+/// Who is signed in, and the battery status.
+fn header(ui: &mut Ui, r: Rect, u: f32) {
     let pal = *ui.pal;
     let side = r.h * 0.9;
     let picture = Rect::new(r.x + 4.0 * u, r.y + (r.h - side) / 2.0, side, side);
@@ -154,13 +153,12 @@ fn header(ui: &mut Ui, r: Rect, u: f32, session: &SessionState) {
             ui.p.icon(icons::ACCOUNT_CIRCLE, cx, cy, side, 1.0, pal.primary);
         }
     }
-    let out = Rect::new(r.right() - side - 4.0 * u, picture.y, side, side);
     let x = picture.right() + 11.0 * u;
     // The battery details remain one click away inside the centre, even
     // though the old separate battery status click now opens the centre.
-    let mut name_end = out.x;
+    let mut name_end = r.right() - 4.0 * u;
     if let Some(battery) = ui.state.battery {
-        let chip = Rect::new(out.x - 83.0 * u, r.y + 3.0 * u, 75.0 * u, r.h - 6.0 * u);
+        let chip = Rect::new(r.right() - 79.0 * u, r.y + 3.0 * u, 75.0 * u, r.h - 6.0 * u);
         name_end = chip.x;
         let ink = if battery.percent <= 15 && !battery.charging { pal.error } else { pal.on_surface };
         ui.p.rect(chip, chip.h / 2.0, ui.layer);
@@ -188,50 +186,6 @@ fn header(ui: &mut Ui, r: Rect, u: f32, session: &SessionState) {
         TextStyle::new(16.0 * u).weight(700.0),
         pal.on_surface,
     );
-    let focused = session.focused == Some(4);
-    let over = ui.hovered(out);
-    ui.p.circle(
-        out.center().0,
-        out.center().1,
-        side / 2.0,
-        if focused {
-            pal.primary
-        } else {
-            pal.on_surface.with_alpha(if over { 0.16 } else { 0.08 })
-        },
-    );
-    ui.click(out, Action::Session(SessionAction::Logout));
-    ui.p.icon(
-        icons::LOGOUT,
-        out.center().0,
-        out.center().1,
-        side * 0.55,
-        0.0,
-        if focused {
-            pal.on_primary
-        } else {
-            pal.on_surface
-        },
-    );
-    // Its name shows as the pointer asks what it is.
-    if over || focused {
-        let label = word("session_logout");
-        let style = TextStyle::new(12.0 * u).weight(600.0);
-        let (w, _) = ui.p.measure(label, style);
-        let tip = Rect::new(
-            out.x - w - 22.0 * u,
-            r.y + r.h * 0.14,
-            w + 16.0 * u,
-            r.h * 0.72,
-        );
-        ui.p.rect(tip, tip.h / 2.0, pal.surface_container_highest);
-        ui.p.text(
-            label,
-            Rect::new(tip.x + 8.0 * u, tip.y, w + 4.0, tip.h),
-            style,
-            pal.on_surface,
-        );
-    }
 }
 
 /// The network: its icon turns the radio on and off, the rest of the card
@@ -686,7 +640,7 @@ fn ends(ui: &mut Ui, r: Rect, u: f32, session: &SessionState) {
     let pal = *ui.pal;
     let gap = GAP * u;
     let w = (r.w - gap * 3.0) / 4.0;
-    for (k, (action, glyph)) in BUTTONS.iter().take(4).enumerate() {
+    for (k, (action, glyph)) in BUTTONS.iter().enumerate() {
         let at = Rect::new(r.x + k as f32 * (w + gap), r.y, w, r.h);
         let lit = session.focused == Some(k) || ui.hovered(at);
         let off = *action == SessionAction::Shutdown;
@@ -780,6 +734,8 @@ mod tests {
 
     #[test]
     fn the_keyboard_is_on_nothing_until_an_arrow() {
+        assert_eq!(BUTTONS.len(), 4);
+        assert!(BUTTONS.iter().all(|(action, _)| *action != SessionAction::Logout));
         let mut state = SessionState::default();
         assert_eq!(state.focused, None);
         state.move_focus(1);

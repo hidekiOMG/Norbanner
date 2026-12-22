@@ -119,10 +119,6 @@ fn wifi_list_window(total: usize, first: usize, capacity: usize, selected: Optio
     ListWindow { first, rows, total }
 }
 
-fn navigation_height(t: &Tokens) -> f32 {
-    button_height(t) + t.spacing.small * 2.0
-}
-
 fn list_layout(ctx: &Ctx, height: f32) -> (ListWindow, f32) {
     let t = ctx.t;
     let list = networks(ctx);
@@ -132,7 +128,6 @@ fn list_layout(ctx: &Ctx, height: f32) -> (ListWindow, f32) {
     let available = height - header_height(t) - footer_height(t) - t.padding.medium * 2.0 - detail;
     let capacity = |space: f32| (((space + 0.01) / row_height(t)).floor() as usize).clamp(1, MAX_ROWS);
     let cap = capacity(available);
-    let cap = if list.len() > cap { capacity(available - navigation_height(t)) } else { cap };
     (wifi_list_window(list.len(), ctx.state.wifi.first, cap, selected), detail)
 }
 
@@ -143,7 +138,6 @@ pub fn size(ctx: &Ctx, available_height: f32) -> (f32, f32) {
     } else {
         let (window, detail) = list_layout(ctx, available_height);
         row_height(t) * window.rows as f32 + detail
-            + if window.total > window.rows { navigation_height(t) } else { 0.0 }
     };
     (
         width(t) + t.padding.medium * 2.0,
@@ -249,10 +243,6 @@ pub fn draw(ui: &mut Ui, rect: Rect) {
                 y += h;
             }
         }
-        if window.total > window.rows {
-            let nav = Rect::new(area.x, y, area.w, navigation_height(&t));
-            draw_navigation(ui, nav, &window);
-        }
     }
 
     // Foot: Windows' own network settings.
@@ -298,36 +288,6 @@ pub fn draw(ui: &mut Ui, rect: Rect) {
         Rect::new(link.x + t.icon.small * 1.3, link.y, lw + 4.0, link.h),
         style,
         pal.primary,
-    );
-}
-
-/// Visible, clickable alternative to the wheel.
-fn draw_navigation(ui: &mut Ui, nav: Rect, window: &ListWindow) {
-    let t = *ui.t;
-    let pal = *ui.pal;
-    let h = button_height(&t);
-    let w = h * 1.8;
-    let y = nav.y + t.spacing.small;
-    let prev = Rect::new(nav.x + t.spacing.small, y, w, h);
-    let next = Rect::new(nav.right() - t.spacing.small - w, y, w, h);
-    let end = window.first + window.rows;
-    let max_first = window.total - window.rows;
-    for (button, label, enabled, first) in [
-        (prev, "↑", window.first > 0, window.first.saturating_sub(window.rows)),
-        (next, "↓", end < window.total, (window.first + window.rows).min(max_first)),
-    ] {
-        if enabled {
-            pill(ui, button, label, true, Action::WifiListScroll { first, rows: window.rows });
-        } else {
-            ui.p.text(label, button, TextStyle::new(t.font.small).center(), pal.on_surface_variant.with_alpha(0.35));
-        }
-    }
-    let range = format!("{}–{} / {}", window.first + 1, end, window.total);
-    ui.p.text(
-        &range,
-        Rect::new(prev.right(), y, (next.x - prev.right()).max(0.0), h),
-        TextStyle::new(t.font.smaller).center(),
-        pal.on_surface_variant,
     );
 }
 

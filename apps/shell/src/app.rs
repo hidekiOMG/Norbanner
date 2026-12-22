@@ -169,7 +169,7 @@ const POINTER_LINGER: Duration = Duration::from_millis(1500);
 static POINTER_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Raw mouse input could not be had: the pointer poll always runs.
 static NO_RAW_MOUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Read button packets only while the launcher is open (no idle overhead).
+/// Read button packets only while a watched drawer is open (no idle overhead).
 static WATCH_DRAWER_CLICKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Lines show this much early, so their slide is under way as they are
 /// sung (the word sweep itself follows the exact position).
@@ -671,6 +671,19 @@ fn launcher_click_outside(
     on_toggle: bool,
 ) -> bool {
     !on_toggle && !visible.is_some_and(|clip| clip.contains(point.0, point.1))
+}
+
+/// The network list dismisses outside its clip, but leaves the primary
+/// drawer toggles to their own handlers (including the return to the centre).
+fn wifi_click_outside(
+    visible: Option<norbanner_core::geom::Rect>,
+    point: (f32, f32),
+    action: Option<&Action>,
+    primary: bool,
+) -> bool {
+    let on_toggle = primary
+        && matches!(action, Some(Action::ToggleWifi | Action::ToggleSession));
+    launcher_click_outside(visible, point, on_toggle)
 }
 
 /// A launcher remains in the way until its closing animation is done.
@@ -4060,6 +4073,7 @@ impl App {
             return;
         };
         let before = self.leave_control_centre(i);
+        WATCH_DRAWER_CLICKS.store(true, Ordering::Relaxed);
         let (scale, now) = (self.config.appearance.anim(), Instant::now());
         self.state.wifi.first = 0;
         self.state.wifi.problem = None;
@@ -4515,7 +4529,8 @@ impl App {
     /// change. In particular the custom desktop and bar do not always take
     /// the keyboard. Never restore the old app's focus over the clicked one.
     fn dismiss_click_drawers_at(&mut self, x: i32, y: i32, primary: bool) {
-        if !self.screens.iter().any(|s| s.launcher.wanted || s.session.wanted) {
+        let wifi_open = self.screens.iter().any(|s| s.wifi.wanted);
+        if !wifi_open && !self.screens.iter().any(|s| s.launcher.wanted || s.session.wanted) {
             return;
         }
         for screen in &self.screens {
@@ -4526,12 +4541,19 @@ impl App {
             let point = screen.to_logical(x - screen.rect.left, y - screen.rect.top);
             let action = screen.hit_at(point.0, point.1, |k| matches!(k, HitKind::Click(_)))
                 .and_then(|hit| match &hit.kind { HitKind::Click(action) => Some(action), _ => None });
+            if wifi_open {
+                let wifi = screen.wifi.wanted.then_some(screen.placements.wifi.clip);
+                if !wifi_click_outside(wifi, point, action, primary) {
+                    return;
+                }
+            }
             let on_launcher = primary && action == Some(&Action::ToggleLauncher);
             let on_centre = primary && action == Some(&Action::ToggleSession);
             let launcher = screen.launcher.wanted.then_some(screen.placements.launcher.clip);
             let centre = screen.session.wanted.then_some(screen.placements.session.clip);
-            if !launcher_click_outside(launcher, point, on_launcher)
-                || !launcher_click_outside(centre, point, on_centre) {
+            if (!wifi_open || launcher.is_some() || centre.is_some())
+                && (!launcher_click_outside(launcher, point, on_launcher)
+                    || !launcher_click_outside(centre, point, on_centre)) {
                 return;
             }
         }
@@ -8504,6 +8526,22 @@ mod tests {
         assert!(launcher_click_outside(None, (150.0, 150.0), false));
         assert!(launcher_click_outside(Some(clip), (150.0, 200.0), false));
         assert!(!launcher_click_outside(None, (20.0, 20.0), true));
+    }
+
+    #[test]
+    fn wifi_outside_click_keeps_network_rows_and_panel_toggles() {
+        let clip = norbanner_core::geom::Rect::new(100.0, 100.0, 200.0, 200.0);
+        let inside = (150.0, 150.0);
+        let outside = (50.0, 50.0);
+        assert!(!wifi_click_outside(Some(clip), inside, None, true));
+        assert!(!wifi_click_outside(Some(clip), inside, None, false));
+        assert!(wifi_click_outside(Some(clip), outside, None, true));
+        assert!(wifi_click_outside(Some(clip), outside, None, false));
+        assert!(wifi_click_outside(None, inside, None, true));
+        assert!(!wifi_click_outside(Some(clip), outside, Some(&Action::ToggleSession), true));
+        assert!(!wifi_click_outside(Some(clip), outside, Some(&Action::ToggleWifi), true));
+        assert!(wifi_click_outside(Some(clip), outside, Some(&Action::ToggleSession), false));
+        assert!(wifi_click_outside(Some(clip), outside, Some(&Action::ToggleLauncher), true));
     }
 
     #[test]
