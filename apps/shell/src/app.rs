@@ -195,6 +195,9 @@ impl CatalogueRefresh {
     const CHANGE_DELAY: Duration = Duration::from_millis(800);
     const OPEN_AGE: Duration = Duration::from_secs(2);
     const VISIBLE_AGE: Duration = Duration::from_secs(30);
+    // Virtual/Store uninstalls need not touch the Start-menu directories.
+    // The bar is visible even when the launcher is closed.
+    const PIN_AGE: Duration = Duration::from_secs(60);
 
     fn changed(&mut self, now: Instant) {
         // Bounded debounce: a noisy installer cannot postpone the first
@@ -229,11 +232,35 @@ impl CatalogueRefresh {
     }
 }
 
+/// Require missing targets to survive two successful observations, with
+/// enough time for an installer to replace a shortcut or executable.
+#[derive(Default)]
+struct MissingPins {
+    first_seen: std::collections::HashMap<String, Instant>,
+}
+
+impl MissingPins {
+    const CONFIRM_AFTER: Duration = Duration::from_secs(5);
+
+    fn observe(&mut self, missing: &[String], now: Instant) -> Vec<String> {
+        self.first_seen.retain(|id, _| missing.contains(id));
+        missing.iter().filter_map(|id| {
+            let first = *self.first_seen.entry(id.clone()).or_insert(now);
+            (now.saturating_duration_since(first) >= Self::CONFIRM_AFTER).then(|| id.clone())
+        }).collect()
+    }
+
+    fn clear(&mut self) {
+        self.first_seen.clear();
+    }
+}
+
 struct CatalogueSnapshot {
     apps: Vec<norbanner_shell::apps::App>,
     pins: Vec<norbanner_shell::pins::Pin>,
     // A user changing pin order while this worker runs wins over its result.
     pins_config: Option<Vec<String>>,
+    missing_pins: Vec<String>,
     used: std::collections::HashMap<String, u32>,
 }
 
@@ -269,7 +296,7 @@ enum Work {
     Brightness(isize, f32),
     Weather(Result<crate::weather::Report, String>),
     /// The bar's pins, rebuilt after `bar.pins` changed.
-    Pins(Vec<norbanner_shell::pins::Pin>),
+    Pins(Vec<norbanner_shell::pins::Pin>, Option<Vec<String>>),
     /// An app to add to the bar's pins (asked for from its menu).
     Pinned(norbanner_shell::pins::Pin),
     /// The wallpaper at the screens' size, for the desktop.
@@ -1508,6 +1535,7 @@ pub struct App {
     work_rx: Receiver<Work>,
     catalogue: CatalogueRefresh,
     catalogue_pending: Option<CatalogueSnapshot>,
+    missing_pins: MissingPins,
     catalogue_watches: Vec<FileWatch>,
     brightness_tx: Option<Sender<(isize, Option<f32>)>>,
     /// When Settings last looked for a newer version in the background,
@@ -1731,6 +1759,7 @@ impl App {
             work_rx,
             catalogue: CatalogueRefresh::default(),
             catalogue_pending: None,
+            missing_pins: MissingPins::default(),
             catalogue_watches: Vec::new(),
             brightness_tx: None,
             update_check: UpdateCheck::load(&update_check_path(&config_path)),
@@ -3013,8 +3042,11 @@ impl App {
                         Some(ids) => norbanner_shell::pins::configured(ids),
                         None => norbanner_shell::pins::taskbar(&apps),
                     };
+                    let missing_pins = own_pins.as_ref().map_or_else(Vec::new, |ids| {
+                        norbanner_shell::pins::missing_configured(ids, &apps)
+                    });
                     let used = norbanner_shell::userassist::scores(&apps);
-                    CatalogueSnapshot { apps, pins, pins_config: own_pins, used }
+                    CatalogueSnapshot { apps, pins, pins_config: own_pins, missing_pins, used }
                 })
             } else {
                 None
@@ -3044,9 +3076,37 @@ impl App {
         {
             return;
         }
-        let Some(snapshot) = self.catalogue_pending.take() else { return; };
+        // A pin's index must not change during a bar click or drag.
+        if mouse_button_held() || self.screens.iter().any(|screen| screen.pin_drag.is_some()) {
+            return;
+        }
+        let Some(mut snapshot) = self.catalogue_pending.take() else { return; };
+        let pins_current = self.config.bar.pins == snapshot.pins_config;
+        if pins_current {
+            // A still-running app may be in the middle of an update or
+            // uninstall. Do not remove its tile until the window closes.
+            snapshot.missing_pins.retain(|id| {
+                !snapshot.pins.iter().filter(|pin| pin.id.eq_ignore_ascii_case(id)).any(|pin| {
+                    self.state.desktop_apps.iter().flatten().any(|app| {
+                        !app.windows.is_empty() && pin.owns(&app.app_id)
+                    })
+                })
+            });
+            let now = Instant::now();
+            let confirmed = self.missing_pins.observe(&snapshot.missing_pins, now);
+            if snapshot.missing_pins.len() > confirmed.len() {
+                self.catalogue.requested.get_or_insert(now + MissingPins::CONFIRM_AFTER);
+            }
+            if !confirmed.is_empty() && snapshot.pins_config.is_some() {
+                snapshot.pins.retain(|pin| !confirmed.iter().any(|id| pin.id.eq_ignore_ascii_case(id)));
+                self.store_pins(&snapshot.pins);
+                self.missing_pins.clear();
+            }
+        } else {
+            self.missing_pins.clear();
+        }
         let apps_changed = self.state.apps.as_slice() != snapshot.apps.as_slice();
-        let pins_changed = self.config.bar.pins == snapshot.pins_config && self.pins != snapshot.pins;
+        let pins_changed = pins_current && self.pins != snapshot.pins;
         self.launcher.windows_usage = snapshot.used;
         if !apps_changed && !pins_changed {
             return;
@@ -3235,7 +3295,7 @@ impl App {
                 Some(ids) => norbanner_shell::pins::configured(ids),
                 None => norbanner_shell::pins::taskbar(&apps),
             };
-            let _ = tx.send(Work::Pins(pins));
+            let _ = tx.send(Work::Pins(pins, ids));
             wake(control);
         });
     }
@@ -7134,9 +7194,15 @@ impl App {
                     if let Some(snapshot) = snapshot {
                         self.catalogue_pending = Some(snapshot);
                         self.apply_catalogue();
+                    } else {
+                        self.missing_pins.clear();
                     }
                 }
-                Work::Pins(pins) => self.set_pins(pins),
+                Work::Pins(pins, ids) => {
+                    if self.config.bar.pins == ids {
+                        self.set_pins(pins);
+                    }
+                }
                 Work::Wallpaper(generation, image) => {
                     if !wallpaper_result_is_current(self.wallpaper_generation, generation) {
                         continue;
@@ -7517,6 +7583,8 @@ impl App {
         // file change. A fallback runs only while the launcher is visible.
         if self.screens.iter().any(|screen| screen.launcher.wanted) {
             self.catalogue.if_stale(now, CatalogueRefresh::VISIBLE_AGE);
+        } else if self.config.bar.pins.as_ref().is_some_and(|pins| !pins.is_empty()) {
+            self.catalogue.if_stale(now, CatalogueRefresh::PIN_AGE);
         }
         self.start_catalogue_refresh(now);
         let media_visible = self.screens.iter().any(|screen| {
@@ -8611,6 +8679,20 @@ fn wake(control: isize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pin_uninstall_requires_a_stable_missing_target() {
+        let now = Instant::now();
+        let mut missing = MissingPins::default();
+        let ids = vec!["app".to_string()];
+        assert!(missing.observe(&ids, now).is_empty());
+        assert!(missing.observe(&ids, now + Duration::from_secs(1)).is_empty());
+        assert!(missing.observe(&[], now + Duration::from_secs(2)).is_empty());
+        assert!(missing.observe(&ids, now + Duration::from_secs(3)).is_empty());
+        assert_eq!(missing.observe(&ids, now + Duration::from_secs(8)), ids);
+        missing.clear();
+        assert!(missing.observe(&ids, now + Duration::from_secs(9)).is_empty());
+    }
 
     #[test]
     fn catalogue_refresh_debounces_bursts_and_never_overlaps_workers() {

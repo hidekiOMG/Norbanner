@@ -5,14 +5,18 @@
 //! Quick Launch\User Pinned\TaskBar`; Store app pins only appear, by their
 //! AppUserModelID, inside the `Favorites` value of the `Taskband` key.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::{
     Win32::{
-        Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_Link_TargetParsingPath},
+        Storage::{
+            EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_Link_TargetParsingPath},
+            FileSystem::GetDriveTypeW,
+        },
         System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RegGetValueW},
-        UI::Shell::PropertiesSystem::{
-            GPS_DEFAULT, IPropertyStore, SHGetPropertyStoreFromParsingName,
+        UI::Shell::{
+            IShellItem, SHCreateItemFromParsingName,
+            PropertiesSystem::{GPS_DEFAULT, IPropertyStore, SHGetPropertyStoreFromParsingName},
         },
     },
     core::{HSTRING, w},
@@ -134,6 +138,84 @@ pub fn configured(ids: &[String]) -> Vec<Pin> {
         }
     }
     pins
+}
+
+/// Pins that no longer have a usable launch target. Only call with a
+/// successfully enumerated catalogue. A second independent observation is
+/// required by the caller before writing any removal to the configuration.
+#[must_use]
+pub fn missing_configured(ids: &[String], apps: &[App]) -> Vec<String> {
+    missing_with(ids, apps, missing_fixed_path, |id| {
+        // SAFETY: COM is initialized on the catalogue worker.
+        unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(id), None).is_err() }
+    }, |id| shortcut_property(id, &PKEY_Link_TargetParsingPath))
+}
+
+fn apps_entry(id: &str) -> Option<&str> {
+    id.get(..APPS_FOLDER.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(APPS_FOLDER))
+        .map(|_| &id[APPS_FOLDER.len()..])
+}
+
+fn missing_with(
+    ids: &[String],
+    apps: &[App],
+    path_missing: impl Fn(&str) -> bool,
+    shell_missing: impl Fn(&str) -> bool,
+    shortcut_target: impl Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    // An empty/suspect enumeration is never proof of an uninstalled app.
+    if apps.is_empty() {
+        return Vec::new();
+    }
+    ids.iter().filter(|id| {
+        if let Some(entry) = apps_entry(id) {
+            if entry.eq_ignore_ascii_case("Microsoft.Windows.Explorer") {
+                return false;
+            }
+            // A deleted program can leave a Start menu shortcut behind.
+            if let Some(target) = shortcut_target(id) {
+                if Path::new(&target).is_absolute() {
+                    return path_missing(&target);
+                }
+            }
+            if apps.iter().any(|app| app.id.eq_ignore_ascii_case(id)) {
+                return false;
+            }
+            // An AppsFolder parsing id can itself be a file path. Do not
+            // mistake a temporarily unavailable removable/network drive
+            // for an uninstall.
+            if Path::new(entry).is_absolute() {
+                return path_missing(entry);
+            }
+            // Some running apps have an AUMID but no Start menu entry;
+            // keep those if the shell can still resolve the parsing name.
+            return shell_missing(id);
+        }
+        if Path::new(id).is_absolute() {
+            // For an explicitly pinned .lnk, also check the executable it
+            // points to when Windows can resolve a filesystem target.
+            return path_missing(id) || (crate::tracker::is_shortcut(id)
+                && shortcut_target(id).is_some_and(|target| path_missing(&target)));
+        }
+        false
+    }).cloned().collect()
+}
+
+/// Only a NotFound result on an available fixed drive is evidence of
+/// deletion. Never discard a network, removable or inaccessible path.
+fn missing_fixed_path(id: &str) -> bool {
+    let path = Path::new(id);
+    if !path.is_absolute() {
+        return false;
+    }
+    let Some(root) = path.ancestors().last() else { return false };
+    // GetDriveTypeW returns 3 (DRIVE_FIXED) for a local fixed drive.
+    // SAFETY: A rooted, NUL-terminated path lives through the call.
+    if unsafe { GetDriveTypeW(&HSTRING::from(root.to_string_lossy().as_ref())) } != 3 {
+        return false;
+    }
+    matches!(std::fs::metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// What to pin for a window of the app `window_app` (an id from the
@@ -337,5 +419,33 @@ mod tests {
         assert!(pin.owns(r"C:\Program Files\Brave\brave.exe"));
         assert!(pin.owns(&format!("{APPS_FOLDER}Brave")));
         assert!(!pin.owns(r"c:\windows\explorer.exe"));
+    }
+}
+
+#[cfg(test)]
+mod pin_uninstall_tests {
+    use super::*;
+
+    #[test]
+    fn missing_pins_are_distinguished_from_valid_and_unavailable_targets() {
+        let ids = [
+            r"shell:AppsFolder\Removed",
+            r"shell:AppsFolder\Reinstalled",
+            r"shell:AppsFolder\Hidden",
+            r"shell:AppsFolder\BrokenShortcut",
+            r"C:\Program Files\Removed\app.exe",
+            r"E:\portable.exe",
+            r"shell:AppsFolder\Microsoft.Windows.Explorer",
+        ].map(String::from);
+        let apps = [
+            App { id: ids[1].clone(), name: "New".into(), search: "new".into() },
+            App { id: ids[3].clone(), name: "Broken".into(), search: "broken".into() },
+        ];
+        let missing = missing_with(&ids, &apps,
+            |path| path == ids[4],
+            |id| id == ids[0],
+            |id| (id == ids[3]).then(|| ids[4].clone()));
+        assert_eq!(missing, vec![ids[0].clone(), ids[3].clone(), ids[4].clone()]);
+        assert!(missing_with(&ids, &[], |_| true, |_| true, |_| None).is_empty());
     }
 }
