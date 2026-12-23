@@ -306,10 +306,47 @@ thread_local! {
 /// under the same key).
 pub fn forget_image(key: u64) {
     with_cache(|cache| {
-        if let Some((_, bytes)) = cache.images.remove(&key) {
-            cache.image_bytes = cache.image_bytes.saturating_sub(bytes);
-        }
+        forget_cached_image(
+            &mut cache.images,
+            &mut cache.image_order,
+            &mut cache.image_bytes,
+            key,
+        );
     });
+}
+
+/// Keep the eviction queue and the actual image cache in sync, including
+/// when an image is invalidated and subsequently uploaded under the same key.
+fn forget_cached_image<T>(
+    images: &mut HashMap<u64, (T, usize)>,
+    order: &mut VecDeque<u64>,
+    bytes: &mut usize,
+    key: u64,
+) {
+    if let Some((_, size)) = images.remove(&key) {
+        *bytes = bytes.saturating_sub(size);
+    }
+    order.retain(|old| *old != key);
+}
+
+/// Keep the newest image even when that image alone exceeds the budget.
+/// Every iteration consumes a queue entry: never rotate an old occurrence
+/// of the newest key back into the queue.
+fn evict_cached_images<T>(
+    images: &mut HashMap<u64, (T, usize)>,
+    order: &mut VecDeque<u64>,
+    bytes: &mut usize,
+    newest: u64,
+    budget: usize,
+) {
+    while *bytes > budget && order.len() > 1 {
+        let Some(old) = order.pop_front() else { break };
+        if old != newest
+            && let Some((_, size)) = images.remove(&old)
+        {
+            *bytes = bytes.saturating_sub(size);
+        }
+    }
 }
 
 /// How much picture memory the cache keeps on the GPU: past it, the
@@ -991,24 +1028,13 @@ impl<'a> Painter<'a> {
             cache.image_order.push_back(key);
             cache.image_bytes += bytes;
             // The oldest go first; the one just made always stays.
-            while cache.image_bytes > IMAGE_BUDGET && cache.image_order.len() > 1 {
-                let Some(old) = cache.image_order.pop_front() else {
-                    break;
-                };
-                if old == key {
-                    cache.image_order.push_back(old);
-                    continue;
-                }
-                if let Some((_, size)) = cache.images.remove(&old) {
-                    cache.image_bytes = cache.image_bytes.saturating_sub(size);
-                }
-            }
-            // Keys forgotten earlier leave stale entries: drop them now and
-            // then so the queue doesn't grow.
-            if cache.image_order.len() > cache.images.len() * 2 + 64 {
-                let images = &cache.images;
-                cache.image_order.retain(|k| images.contains_key(k));
-            }
+            evict_cached_images(
+                &mut cache.images,
+                &mut cache.image_order,
+                &mut cache.image_bytes,
+                key,
+                IMAGE_BUDGET,
+            );
             Some(bitmap)
         })
     }
@@ -2168,5 +2194,40 @@ fn rotation_x(degrees: f32) -> windows_numerics::Matrix4x4 {
         M42: 0.0,
         M43: 0.0,
         M44: 1.0,
+    }
+}
+
+#[cfg(test)]
+mod performance_cache_tests {
+    use super::*;
+
+    #[test]
+    fn forgotten_images_leave_no_stale_eviction_entries() {
+        let mut images = HashMap::from([(1, ((), 40)), (2, ((), 60))]);
+        let mut order = VecDeque::from([1, 2, 1]);
+        let mut bytes = 100;
+        forget_cached_image(&mut images, &mut order, &mut bytes, 1);
+        assert_eq!(bytes, 60);
+        assert_eq!(order, VecDeque::from([2]));
+        assert!(!images.contains_key(&1));
+        images.insert(1, ((), 30));
+        order.push_back(1);
+        bytes += 30;
+        evict_cached_images(&mut images, &mut order, &mut bytes, 1, 65);
+        assert_eq!(bytes, 30);
+        assert_eq!(order, VecDeque::from([1]));
+        assert!(images.contains_key(&1));
+    }
+
+    #[test]
+    fn an_oversized_newest_image_never_stalls_eviction() {
+        let mut images = HashMap::from([(1, ((), 10)), (2, ((), 200))]);
+        let mut order = VecDeque::from([2, 1, 2, 2]);
+        let mut bytes = 210;
+        evict_cached_images(&mut images, &mut order, &mut bytes, 2, 100);
+        assert_eq!(bytes, 200);
+        assert_eq!(order, VecDeque::from([2]));
+        assert_eq!(images.len(), 1);
+        assert!(images.contains_key(&2));
     }
 }

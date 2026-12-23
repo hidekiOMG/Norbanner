@@ -7232,6 +7232,9 @@ impl App {
                     self.mark_all_dirty();
                 }
                 Work::Previews(pictures) => {
+                    // A capture can complete after the bubble has closed.
+                    // Schedule its eventual release even in that case.
+                    self.rest_at = Some(now + REST_AFTER);
                     for (hwnd, picture) in pictures {
                         let Some(picture) = picture else { continue };
                         self.preview_counter += 1;
@@ -7481,12 +7484,19 @@ impl App {
         let now = Instant::now();
         let open = self.state.overlay.is_some()
             || self.screens.iter().any(|s| {
-                s.launcher.wanted || s.dashboard.wanted || s.session.wanted || s.animating(now)
+                interactive_panel_visible(s, now) || s.animating(now)
             });
         if open {
             self.rest_at = Some(now + REST_AFTER);
         } else if self.rest_at.is_some_and(|at| now >= at) {
             self.rest_at = None;
+            // Window previews are only useful while their bubble is open.
+            // The next open requests fresh captures anyway. Drop both the
+            // CPU pixels and their uploaded bitmap after the grace period,
+            // including when a live wallpaper is playing.
+            for (_, (key, _)) in self.state.previews.drain() {
+                paint::forget_image(key);
+            }
             // Reclaim caches only without an active GPU video decoder.
             if self.live.as_ref().is_none_or(crate::live_wallpaper::Live::safe_to_trim) {
                 self.gpu.rest();

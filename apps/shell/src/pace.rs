@@ -14,7 +14,7 @@ use windows::{
         System::{
             Performance::{
                 PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
-                PdhAddEnglishCounterW, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
+                PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
                 PdhOpenQueryW,
             },
             Threading::{GetCurrentProcess, GetCurrentProcessId, GetProcessTimes},
@@ -109,29 +109,39 @@ pub fn cpu_time() -> Duration {
 struct Gpu {
     query: PDH_HQUERY,
     counter: PDH_HCOUNTER,
+    // Keep the aligned counter buffer across samples rather than allocating
+    // a new one every two seconds.
+    items: Vec<PDH_FMT_COUNTERVALUE_ITEM_W>,
+}
+
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        // SAFETY: Only successfully opened queries are stored in Gpu.
+        unsafe { let _ = PdhCloseQuery(self.query); }
+    }
 }
 
 impl Gpu {
     fn open() -> Option<Self> {
-        let mut gpu = Self {
-            query: PDH_HQUERY::default(),
-            counter: PDH_HCOUNTER::default(),
-        };
-        // SAFETY: Out-pointers are valid; the query lives as long as the
-        // program. Zero is success.
+        let mut query = PDH_HQUERY::default();
+        let mut counter = PDH_HCOUNTER::default();
+        // SAFETY: Out-pointers are valid; zero is success. Release the
+        // open query even if this machine lacks the desired GPU counter.
         unsafe {
             let path = HSTRING::from(format!(
                 r"\GPU Engine(pid_{}_*engtype_3D)\Utilization Percentage",
                 GetCurrentProcessId()
             ));
-            if PdhOpenQueryW(None, 0, &mut gpu.query) != 0
-                || PdhAddEnglishCounterW(gpu.query, &path, 0, &mut gpu.counter) != 0
-            {
+            if PdhOpenQueryW(None, 0, &mut query) != 0 {
                 return None;
             }
-            PdhCollectQueryData(gpu.query);
+            if PdhAddEnglishCounterW(query, &path, 0, &mut counter) != 0 {
+                let _ = PdhCloseQuery(query);
+                return None;
+            }
+            PdhCollectQueryData(query);
         }
-        Some(gpu)
+        Some(Self { query, counter, items: Vec::new() })
     }
 
     /// Since the last look, 0–1.
@@ -151,20 +161,19 @@ impl Gpu {
                 None,
             );
             let item = size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
-            let mut items =
-                vec![PDH_FMT_COUNTERVALUE_ITEM_W::default(); (bytes as usize).div_ceil(item)];
-            if items.is_empty()
+            self.items.resize_with((bytes as usize).div_ceil(item), PDH_FMT_COUNTERVALUE_ITEM_W::default);
+            if self.items.is_empty()
                 || PdhGetFormattedCounterArrayW(
                     self.counter,
                     PDH_FMT_DOUBLE,
                     &mut bytes,
                     &mut count,
-                    Some(items.as_mut_ptr()),
+                    Some(self.items.as_mut_ptr()),
                 ) != 0
             {
                 return 0.0;
             }
-            let all: f64 = items
+            let all: f64 = self.items
                 .iter()
                 .take(count as usize)
                 .map(|item| item.FmtValue.Anonymous.doubleValue)
