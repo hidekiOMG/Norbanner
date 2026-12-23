@@ -1157,6 +1157,7 @@ export function App() {
         </div>
         {SECTIONS.map((id) => (
           <button key={id} type="button" className="nav-item" aria-current={section === id ? "page" : undefined}
+            aria-label={sectionLabel(t, id)} title={sectionLabel(t, id)}
             onClick={() => { setSection(id); setSearchOpen(false); setSearch(""); setJump(null); }}>
             <NavIcon section={id} />
             <span>{sectionLabel(t, id)}</span>

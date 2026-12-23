@@ -73,7 +73,20 @@ pub fn density(scale: f32) -> f32 {
     (1.25 / scale.max(0.5)).clamp(0.7, 1.0)
 }
 
+/// Compact screens need more room than DPI alone can provide. The ceiling
+/// is the existing DPI policy, so normal and large monitors are unchanged.
+/// Both axes matter, including tall portrait and narrow secondary displays.
+#[must_use]
+pub fn viewport_density(scale: f32, width: f32, height: f32) -> f32 {
+    density(scale).min((width / 1000.0).min(height / 660.0).clamp(0.2, 1.0))
+}
+
 impl Tokens {
+    #[must_use]
+    pub fn for_viewport(config: &Config, scale: f32, (width, height): (f32, f32)) -> Self {
+        Self::with_density(config, viewport_density(scale, width, height))
+    }
+
     #[must_use]
     pub fn new(config: &Config) -> Self {
         Self::with_density(config, 1.0)
@@ -126,6 +139,15 @@ impl Tokens {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn responsive_display_preserves_normal_density_and_compacts_small_viewports() {
+        assert_eq!(viewport_density(1.0, 1366.0, 768.0), 1.0);
+        assert_eq!(viewport_density(1.0, 1920.0, 1080.0), 1.0);
+        assert_eq!(viewport_density(1.5, 2560.0 / 1.5, 1440.0 / 1.5), density(1.5));
+        assert!(viewport_density(1.25, 1024.0 / 1.25, 768.0 / 1.25) < 1.0);
+        assert!(viewport_density(1.0, 600.0, 1024.0) < 1.0);
+    }
 
     #[test]
     fn high_dpi_screens_grow_only_part_of_the_way() {

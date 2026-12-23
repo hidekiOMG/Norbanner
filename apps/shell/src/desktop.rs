@@ -179,6 +179,15 @@ impl DesktopLayer {
     pub fn relocate(&mut self, gpu: &Gpu, rect: RECT, scale: f32) -> Result<()> {
         self.rect = rect;
         self.scale = scale;
+        // Hit targets and drag origins belong to the previous coordinate space.
+        self.hits.clear();
+        self.placed.clear();
+        self.icons.clear();
+        self.fences.clear();
+        self.under_glass.clear();
+        self.pointer = None;
+        self.pressed = None;
+        self.drag = None;
         let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
         // SAFETY: Moves our own window, keeping its place in the z-order.
         unsafe {

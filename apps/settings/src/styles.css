@@ -952,3 +952,39 @@ page::before {
 .visual-choice input:checked + .visual-choice-body { box-shadow: 0 0 22px -8px var(--accent-glow), inset 0 1px 0 var(--pane-light); }
 .wallpaper-choice[aria-pressed="true"] .wallpaper-image, .wallpaper-choice[aria-checked="true"] .wallpaper-image { box-shadow: 0 0 18px -4px var(--accent-glow); }
 .theme-card.mine { box-shadow: 0 0 18px -8px var(--accent-glow); }
+
+
+/* The compact settings window is still the same app and retains all
+   navigation and controls. Use space, not smaller text, for narrow screens. */
+@media (max-width: 680px) {
+  .app { grid-template-columns: 64px minmax(0, 1fr); }
+  .nav { margin: 8px 0 8px 6px; padding: 9px 5px; border-radius: 18px; }
+  .nav-header { padding: 2px 0 10px; justify-content: center; }
+  .nav-logo { width: 32px; height: 32px; }
+  .nav-titles, .nav-item > span, .nav-foot { display: none; }
+  .nav-item { justify-content: center; padding: 0; min-height: 36px; }
+  .content-header {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px; padding: 10px 12px 6px;
+  }
+  .header-title { max-width: 100%; min-width: 0; }
+  .content-header h1 { font-size: 22px; }
+  .window-buttons { grid-column: 2; grid-row: 1; }
+  .header-search { grid-column: 1 / -1; grid-row: 2; max-width: none; min-width: 0; margin: 0; }
+  .search-popover { width: 100%; min-width: 0; right: 0; max-height: 55vh; }
+  .page { min-height: 0; padding: 10px 12px 18px; gap: 14px; }
+  .row { padding: 10px 12px; gap: 8px; }
+  .row-sub .row { padding-left: 18px; }
+  .row-control { min-width: 0; flex-wrap: wrap; }
+  .select-wrap, .select-control { max-width: 100%; }
+  .dashboard-sections { grid-template-columns: minmax(0, 1fr); }
+  .segmented { flex-wrap: wrap; border-radius: 14px; }
+  .segment { flex: 1 1 auto; }
+  .segment span { padding: 6px 8px; overflow-wrap: anywhere; }
+  .quick-actions, .theme-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-height: 400px) {
+  .nav-header { padding-bottom: 5px; }
+  .content-header { padding-top: 6px; }
+  .page { padding-top: 6px; }
+}

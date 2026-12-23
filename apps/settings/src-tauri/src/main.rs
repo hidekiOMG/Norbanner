@@ -646,8 +646,22 @@ fn show_window(app: &AppHandle) {
     let Some(config) = app.config().app.windows.first() else {
         return;
     };
+    // Keep the normal 780×560 design when it fits. At high DPI or on a
+    // small monitor its initial size and minimum must both fit the work
+    // area; otherwise Windows can open the frameless window off-screen.
+    let mut config = config.clone();
+    if let Ok(Some(monitor)) = app.primary_monitor() {
+        let scale = monitor.scale_factor().max(0.1);
+        let work = monitor.work_area();
+        let width = (f64::from(work.size.width) / scale - 24.0).max(1.0);
+        let height = (f64::from(work.size.height) / scale - 24.0).max(1.0);
+        config.width = config.width.min(width);
+        config.height = config.height.min(height);
+        config.min_width = Some(460.0f64.min(config.width));
+        config.min_height = Some(340.0f64.min(config.height));
+    }
     if let Err(error) =
-        WebviewWindowBuilder::from_config(app, config).and_then(|window| window.build())
+        WebviewWindowBuilder::from_config(app, &config).and_then(|window| window.build())
     {
         eprintln!("norbanner-settings: {error}");
     }

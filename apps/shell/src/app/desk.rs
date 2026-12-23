@@ -139,6 +139,11 @@ impl App {
             return;
         }
         let key = widgets::screens_key(&sizes);
+        let mut areas: Vec<(u32, Rect)> = self.desks.iter().enumerate()
+            .map(|(i, desk)| (self.desk_number(i), self.widget_space(desk).1))
+            .collect();
+        areas.sort_by_key(|(number, _)| *number);
+        let safe: Vec<Rect> = areas.into_iter().map(|(_, area)| area).collect();
         let old = self.config.desktop.layout_key.clone();
         if old == key {
             return;
@@ -148,7 +153,7 @@ impl App {
             // The first time: these widgets are this arrangement's; only
             // ones on a screen that is not here move.
             if current.iter().any(|w| w.screen as usize >= sizes.len()) {
-                widgets::fit_layout(&current, &sizes, &sizes)
+                widgets::fit_layout_in(&current, &sizes, &sizes, &safe)
             } else {
                 current.clone()
             }
@@ -156,7 +161,7 @@ impl App {
             saved.clone()
         } else {
             let from = widgets::key_sizes(&old);
-            widgets::fit_layout(&current, &from, &sizes)
+            widgets::fit_layout_in(&current, &from, &sizes, &safe)
         };
         self.desk_focus = None;
         self.save_config(move |c| {
@@ -267,7 +272,7 @@ impl App {
     /// the bar and the frame).
     pub(super) fn widget_space(&self, desk: &DesktopLayer) -> (Rect, Rect) {
         let bounds = desk.bounds();
-        let tokens = Tokens::for_scale(&self.config, desk.scale);
+        let tokens = Tokens::for_viewport(&self.config, desk.scale, desk.logical_size());
         (bounds, widgets::safe_area(&self.config, &tokens, bounds))
     }
 
@@ -804,7 +809,7 @@ impl App {
             });
             desk.dirty = false;
             desk.tick = false;
-            let tokens = Tokens::for_scale(&self.config, desk.scale);
+            let tokens = Tokens::for_viewport(&self.config, desk.scale, desk.logical_size());
             let bounds = desk.bounds();
             let pointer = desk.pointer;
             let pressed = desk.pressed.is_some() || desk.drag.is_some();
@@ -930,7 +935,7 @@ impl App {
             return false;
         }
         desk.tick = false;
-        let tokens = Tokens::for_scale(config, scale);
+        let tokens = Tokens::for_viewport(config, scale, (bounds.w, bounds.h));
         let mut glass = crate::ui::glass(config, &palettes.0);
         if let Some((look, _)) = &mut glass
             && crate::ui::still_wallpaper(config, state)

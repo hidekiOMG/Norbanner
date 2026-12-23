@@ -140,9 +140,20 @@ pub fn place(
     radius: f32,
     smoothing: f32,
 ) -> Placement {
-    if progress <= 0.001 {
+    // Final safety net for unusual content, tiny work areas and overshoot.
+    // The renderer normally fits design tokens before placement, so the
+    // requested content already fits; never extend visible hit targets
+    // past another monitor or through the opposite edge of the frame.
+    let w = w.min(inner.w).max(0.0);
+    let h = h.min(inner.h).max(0.0);
+    if progress <= 0.001 || w <= 0.0 || h <= 0.0 {
         return Placement::default();
     }
+    let limit = match edge {
+        Edge::Top | Edge::Bottom => inner.h / h,
+        Edge::Left | Edge::Right => inner.w / w,
+    };
+    let progress = progress.min(limit);
     let reach = 200.0;
     let hide = (1.0 - progress.min(1.0)) * smoothing;
     match edge {

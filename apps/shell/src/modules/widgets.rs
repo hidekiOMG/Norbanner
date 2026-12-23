@@ -182,6 +182,14 @@ pub fn key_sizes(key: &str) -> Vec<(f32, f32)> {
 /// aside where it would cover another or leave its screen.
 #[must_use]
 pub fn fit_layout(widgets: &[Widget], from: &[(f32, f32)], to: &[(f32, f32)]) -> Vec<Widget> {
+    fit_layout_in(widgets, from, to, &[])
+}
+
+/// On a real display, pack into its usable area rather than the whole
+/// monitor. Otherwise the later bar/frame clamp can move two widgets onto
+/// the same place after an orientation or monitor change.
+#[must_use]
+pub fn fit_layout_in(widgets: &[Widget], from: &[(f32, f32)], to: &[(f32, f32)], safe: &[Rect]) -> Vec<Widget> {
     let mut placed: Vec<Vec<Rect>> = vec![Vec::new(); to.len()];
     let mut out = Vec::with_capacity(widgets.len());
     for widget in widgets {
@@ -207,8 +215,29 @@ pub fn fit_layout(widgets: &[Widget], from: &[(f32, f32)], to: &[(f32, f32)]) ->
         w.date_size *= ratio;
         w.screen = target as u32;
         let bounds = Rect::new(0.0, 0.0, tw, th);
-        let want = rect_of(&w, bounds, bounds);
-        let spot = free_spot(want, bounds, &placed[target]).unwrap_or(want);
+        let area = safe.get(target).copied().unwrap_or(bounds);
+        w.width = w.width.min(area.w);
+        w.height = w.height.min(area.h);
+        let want = rect_of(&w, bounds, area);
+        let mut spot = free_spot(want, area, &placed[target]);
+        // If the old sizes do not fit together, try smaller proportional
+        // widgets, never below their style minima unless the screen itself
+        // is smaller. Do not overwrite a saved layout for another display.
+        for factor in [0.85f32, 0.70, 0.55] {
+            if spot.is_some() {
+                break;
+            }
+            let candidate = Rect::new(want.x, want.y,
+                (want.w * factor).max(mw.min(area.w)),
+                (want.h * factor).max(mh.min(area.h)));
+            if let Some(free) = free_spot(candidate, area, &placed[target]) {
+                w.date_size *= (free.w / want.w.max(1.0)).min(free.h / want.h.max(1.0));
+                w.width = free.w;
+                w.height = free.h;
+                spot = Some(free);
+            }
+        }
+        let spot = spot.unwrap_or(want);
         w.x = spot.x / tw;
         w.y = spot.y / th;
         placed[target].push(spot);
@@ -4612,6 +4641,25 @@ mod tests {
                 .collect();
             assert!(!overlaps(*r, &others), "widget {i} covers another");
         }
+    }
+
+    #[test]
+    fn responsive_display_widget_layout_respects_reserved_bar() {
+        let from = [(1920.0, 1080.0), (1920.0, 1080.0)];
+        let to = [(800.0, 600.0)];
+        let widgets = [
+            sample(0, 0.1, 0.75, 400.0, 260.0),
+            sample(1, 0.1, 0.75, 400.0, 260.0),
+        ];
+        let bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let area = Rect::new(12.0, 12.0, 776.0, 510.0);
+        let fitted = fit_layout_in(&widgets, &from, &to, &[area]);
+        let rects: Vec<_> = fitted.iter().map(|w| rect_of(w, bounds, area)).collect();
+        for r in &rects {
+            assert!(r.x >= area.x && r.y >= area.y
+                && r.right() <= area.right() + 0.01 && r.bottom() <= area.bottom() + 0.01);
+        }
+        assert!(!overlaps(rects[0], &rects[1..]));
     }
 
     #[test]

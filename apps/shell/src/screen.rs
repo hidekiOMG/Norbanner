@@ -31,7 +31,7 @@ use windows::{
                 GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, LoadCursorW,
                 MA_NOACTIVATE, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
                 SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-                WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN,
+                WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN,
                 WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
                 WM_RBUTTONUP, WM_SYSKEYDOWN, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
                 WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
@@ -118,6 +118,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         return result;
     }
     match msg {
+        // Both shell and desktop layers use this class. Their rectangle is
+        // the monitor, not the suggested rect of an ordinary application.
+        // Synchronize once from the main event loop, outside the wndproc.
+        WM_DPICHANGED => {
+            events::push(Event::DisplayChange);
+            LRESULT(0)
+        }
         WM_MOUSEMOVE => {
             let mut track = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -425,6 +432,51 @@ pub struct Placements {
     pub size: (f32, f32),
 }
 
+/// The measured design tokens and the rectangle they fit in. Keep these
+/// together: resizing only the rectangle clips text and makes hit targets lie.
+#[derive(Clone, Copy)]
+struct PanelFit {
+    tokens: Tokens,
+    size: (f32, f32),
+}
+
+fn fit_panel(ctx: &Ctx, room: Rect, measure: impl Fn(&Ctx) -> (f32, f32)) -> PanelFit {
+    let mut tokens = *ctx.t;
+    if room.w <= 1.0 || room.h <= 1.0 {
+        return PanelFit { tokens, size: (0.0, 0.0) };
+    }
+    // Most panels fit on the first measurement. Iteration also handles
+    // non-linear measurements (rounded grid cells and variable list rows).
+    for _ in 0..8 {
+        let (w, h) = measure(&Ctx { t: &tokens, ..*ctx });
+        if w <= room.w && h <= room.h {
+            return PanelFit { tokens, size: (w, h) };
+        }
+        let factor = (room.w / w.max(1.0)).min(room.h / h.max(1.0)).min(0.99);
+        let density = (tokens.bar_inner / 44.0 * factor * 0.995).max(0.005);
+        tokens = Tokens::with_density(ctx.config, density);
+    }
+    let (w, h) = measure(&Ctx { t: &tokens, ..*ctx });
+    PanelFit { tokens, size: (w.min(room.w), h.min(room.h)) }
+}
+
+struct PanelFits {
+    dashboard: PanelFit,
+    launcher: PanelFit,
+    session: PanelFit,
+    osd: PanelFit,
+    mixer: PanelFit,
+    lyrics: PanelFit,
+    tray: PanelFit,
+    wifi: PanelFit,
+    bluetooth: PanelFit,
+    battery: PanelFit,
+    keyboard: PanelFit,
+    update: PanelFit,
+    windows: PanelFit,
+    folder: PanelFit,
+}
+
 impl Screen {
     /// Whether a point (logical) is over the bar's edge strip, where a
     /// dragged app is pinned. A bar that slides away still takes drops on
@@ -581,7 +633,28 @@ impl Screen {
     pub fn relocate(&mut self, gpu: &Gpu, rect: RECT, scale: f32) -> Result<()> {
         self.rect = rect;
         self.scale = scale;
-        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        // Match new(): an exact primary-monitor cover is mistaken for a
+        // fullscreen app by Windows and can pause wallpaper programs.
+        let primary = rect.left == 0 && rect.top == 0;
+        let (w, h) = (rect.right - rect.left - i32::from(primary), rect.bottom - rect.top);
+        self.hits.clear();
+        self.pointer = None;
+        self.pressed = None;
+        self.drag = None;
+        self.pin_drag = None;
+        self.launch_drag = None;
+        self.shelf_drag = None;
+        self.bar_drop = None;
+        self.desk_ghost = None;
+        self.bar_state = BarState::default();
+        self.folder.close_now();
+        self.windows.close_now();
+        self.window_app = None;
+        self.scene = Scene::default();
+        self.placements = Placements::default();
+        self.bar_width = Anim::new(-1.0);
+        self.behind = None;
+        self.looked = false;
         // SAFETY: Moves our own window.
         unsafe {
             SetWindowPos(
@@ -739,7 +812,7 @@ impl Screen {
     }
 
     /// Computes where everything goes this frame (logical pixels).
-    pub fn layout(&mut self, ctx: &Ctx, launcher_state: &LauncherState, now: Instant) {
+    fn layout(&mut self, ctx: &Ctx, launcher_state: &LauncherState, now: Instant) -> PanelFits {
         let config = ctx.config;
         let t = ctx.t;
         let (w, h) = self.logical_size();
@@ -833,16 +906,29 @@ impl Screen {
         };
 
         // The dashboard has its own size (Settings → Panels).
-        let dash_tokens = Tokens::for_dashboard(config, self.scale);
-        let dash_ctx = Ctx {
-            t: &dash_tokens,
-            ..*ctx
+        let dash_base = Tokens::with_density(config, t.bar_inner / 44.0 * config.dashboard.scale);
+        let dash_ctx = Ctx { t: &dash_base, ..*ctx };
+        let dashboard = fit_panel(&dash_ctx, inner, |c| dashboard::animated_size(c, &self.dash_state, now));
+        let launcher = fit_panel(ctx, inner, |c| launcher::size(c, launcher_state));
+        let session = fit_panel(ctx, inner, |c| session::size(c, inner.h));
+        let lyrics = fit_panel(ctx, Rect::new(inner.x, inner.y, inner.w * 0.6, inner.h), lyrics::size);
+        let tray = fit_panel(ctx, inner, tray::size);
+        let wifi = fit_panel(ctx, inner, |c| wifi::size(c, inner.h));
+        let bluetooth = fit_panel(ctx, inner, |c| bluetooth::size(c, inner.h));
+        let battery = fit_panel(ctx, inner, battery::size);
+        let keyboard = fit_panel(ctx, inner, crate::modules::keyboard::size);
+        let update = fit_panel(ctx, inner, update::size);
+        let windows = fit_panel(ctx, inner, |c| window_list::size(c, self.window_app.as_ref().map(|(_, app)| app)));
+        let folder_apps = match self.bar_state.folder_open {
+            Some(bar::MORE) => self.bar_state.hidden.len(),
+            Some(k) => config.bar.folders.get(k).map_or(0, |f| f.apps.len()),
+            None => 0,
         };
-        let (dw, dh) = dashboard::animated_size(&dash_ctx, &self.dash_state, now);
-        let (lw, lh) = launcher::size(ctx, launcher_state);
-        let (sw, sh) = session::size(ctx, inner.h);
-        let (ow, oh) = osd::size(ctx, self.monitor);
-        let (yw, yh) = lyrics::size(ctx);
+        let folder = fit_panel(ctx, inner, |c| crate::modules::folder::size(c, folder_apps));
+        let (dw, dh) = dashboard.size;
+        let (lw, lh) = launcher.size;
+        let (sw, sh) = session.size;
+        let (yw, yh) = lyrics.size;
         let center_x = inner.x + inner.w / 2.0;
         let center_y = inner.y + inner.h / 2.0;
         let session_p = self.session.progress(now);
@@ -879,9 +965,11 @@ impl Screen {
                 inner.x
             },
             inner.y,
-            inner.w - session_room,
+            (inner.w - session_room).max(0.0),
             inner.h,
         );
+        let osd = fit_panel(ctx, osd_inner, |c| osd::size(c, self.monitor));
+        let (ow, oh) = osd.size;
         // The OSD, then the mixer out of its side toward the middle.
         // Where along the edge the sliders come out (the mixer beside them).
         let osd_y = match config.osd.position.as_str() {
@@ -899,7 +987,6 @@ impl Screen {
             radius,
             k,
         );
-        let (mw, mh) = mixer::size(ctx);
         let osd_shown = if osd_place.blob.is_some() {
             osd_place.clip.w
         } else {
@@ -915,6 +1002,11 @@ impl Screen {
             (osd_inner.w - osd_shown).max(0.0),
             osd_inner.h,
         );
+        // Use the fully open OSD's width so the mixer does not breathe in
+        // and out with the OSD's animation.
+        let mixer_room = Rect::new(inner.x, inner.y, (osd_inner.w - ow).max(0.0), inner.h);
+        let mixer = fit_panel(ctx, mixer_room, mixer::size);
+        let (mw, mh) = mixer.size;
         let mixer_place = place(
             mixer_inner,
             side_edge,
@@ -962,7 +1054,7 @@ impl Screen {
             },
             session: session_place,
             tray: {
-                let (tw, th) = tray::size(ctx);
+                let (tw, th) = tray.size;
                 let along = hug_along(
                     self.bar_state.tray.map_or(center_along, along_of),
                     across(th, tw),
@@ -982,7 +1074,7 @@ impl Screen {
                 )
             },
             wifi: {
-                let (fw, fh) = wifi::size(ctx, inner.h);
+                let (fw, fh) = wifi.size;
                 let along = hug_along(
                     self.bar_state
                         .network
@@ -1005,7 +1097,7 @@ impl Screen {
                 )
             },
             bluetooth: {
-                let (bw, bh) = bluetooth::size(ctx, inner.h);
+                let (bw, bh) = bluetooth.size;
                 let along = hug_along(
                     self.bar_state
                         .bluetooth
@@ -1028,7 +1120,7 @@ impl Screen {
                 )
             },
             battery: {
-                let (bw, bh) = battery::size(ctx);
+                let (bw, bh) = battery.size;
                 let along = hug_along(
                     self.bar_state.battery.or(self.bar_state.power).map_or(center_along, along_of),
                     across(bh, bw),
@@ -1048,7 +1140,7 @@ impl Screen {
                 )
             },
             keyboard: {
-                let (kw, kh) = crate::modules::keyboard::size(ctx);
+                let (kw, kh) = keyboard.size;
                 let along = hug_along(
                     self.bar_state.keyboard.map_or(center_along, along_of),
                     across(kh, kw),
@@ -1068,7 +1160,7 @@ impl Screen {
                 )
             },
             update: {
-                let (uw, uh) = update::size(ctx);
+                let (uw, uh) = update.size;
                 // At the bar's far end, clear of the frame's corner.
                 let along = match bar_edge {
                     Edge::Left | Edge::Right => inner.bottom() - radius - uh / 2.0,
@@ -1089,15 +1181,14 @@ impl Screen {
                 inner,
                 Edge::Top,
                 center_x,
-                yw.min(inner.w * 0.6),
+                yw,
                 yh,
                 self.lyrics.progress(now),
                 yh / 2.0,
                 k,
             ),
             windows: {
-                let app = self.window_app.as_ref().map(|(_, app)| app);
-                let (ww, wh) = window_list::size(ctx, app);
+                let (ww, wh) = windows.size;
                 let along = match bar_edge {
                     Edge::Left | Edge::Right => {
                         self.window_app
@@ -1135,13 +1226,7 @@ impl Screen {
                         .find(|(_, n)| *n == k)
                         .map(|(r, _)| *r)
                 });
-                let apps = match open {
-                    Some(bar::MORE) => self.bar_state.hidden.len(),
-                    _ => open
-                        .and_then(|k| config.bar.folders.get(k))
-                        .map_or(0, |f| f.apps.len()),
-                };
-                let (fw, fh) = crate::modules::folder::size(ctx, apps);
+                let (fw, fh) = folder.size;
                 let along = match bar_edge {
                     Edge::Left | Edge::Right => {
                         anchor.map_or(center_along, |r| r.center().1) - ctx.t.bar_inner * 0.4
@@ -1265,6 +1350,8 @@ impl Screen {
             smoothing: k,
             blobs,
         };
+        PanelFits { dashboard, launcher, session, osd, mixer, lyrics, tray, wifi,
+            bluetooth, battery, keyboard, update, windows, folder }
     }
 
     /// Draws a frame.
@@ -1285,7 +1372,7 @@ impl Screen {
             config,
             state,
         };
-        self.layout(&ctx, launcher_state, now);
+        let panels = self.layout(&ctx, launcher_state, now);
         let fresh = self.dirty;
         self.dirty = false;
         self.tick = false;
@@ -1453,7 +1540,6 @@ impl Screen {
         let primary = self.rect.left == 0 && self.rect.top == 0;
         // The area inside the frame, in logical pixels.
         let scene_inner = placements.layout_inner;
-        let dash_tokens = Tokens::for_dashboard(config, self.scale);
         let pointer = self.pointer;
         let pressed = self.pressed.is_some() || self.drag.is_some();
         let mut hits = Vec::new();
@@ -1493,7 +1579,9 @@ impl Screen {
                 ui.p.clip(bar_rect);
                 let before = ui.p.opacity;
                 ui.p.opacity = before * reveal;
+                let first_hit = ui.hits.len();
                 bar::draw(&mut ui, full_rect, bar_state, monitor, placements.dock_progress, plan);
+                clip_hits(&mut ui.hits[first_hit..], bar_rect);
                 ui.p.opacity = before;
                 ui.p.unclip();
             }
@@ -1508,57 +1596,49 @@ impl Screen {
                 ui.p.glow(lit, radius, palette.primary.with_alpha(0.55), 14.0);
                 ui.p.rect(lit, radius, palette.primary.with_alpha(0.14));
             }
-            drawer(&mut ui, &placements.lyrics, lyrics::draw);
-            drawer(&mut ui, &placements.dashboard, |ui, r| {
-                // Drawn with the dashboard's own size.
-                let mut dash = Ui {
-                    p: &mut *ui.p,
-                    pal: ui.pal,
-                    t: &dash_tokens,
-                    config: ui.config,
-                    state: ui.state,
-                    hits: &mut *ui.hits,
-                    pointer: ui.pointer,
-                    pressed: ui.pressed,
-                    now: ui.now,
-                    layer: ui.layer,
-                };
-                dashboard::draw(&mut dash, r, dash_state);
+            fitted_drawer(&mut ui, &placements.lyrics, &panels.lyrics, lyrics::draw);
+            fitted_drawer(&mut ui, &placements.dashboard, &panels.dashboard, |ui, r| {
+                dashboard::draw(ui, r, dash_state);
             });
             if let Some(blob) = placements.launcher.blob {
                 if placements.dock_progress > 0.0 && config.launcher.side == config.bar.side {
                     ui.p.clip(placements.launcher.clip);
-                    launcher::backdrop(&mut ui, blob, placements.launcher.content);
+                    with_panel_tokens(&mut ui, &panels.launcher.tokens, |ui| {
+                        launcher::backdrop(ui, blob, placements.launcher.content)
+                    });
                     ui.p.unclip();
                 } else {
-                    launcher::backdrop(&mut ui, blob, placements.launcher.content);
+                    with_panel_tokens(&mut ui, &panels.launcher.tokens, |ui| {
+                        launcher::backdrop(ui, blob, placements.launcher.content)
+                    });
                 }
             }
-            drawer(&mut ui, &placements.launcher, |ui, r| {
+            fitted_drawer(&mut ui, &placements.launcher, &panels.launcher, |ui, r| {
                 launcher::draw(ui, r, launcher_state)
             });
-            drawer(&mut ui, &placements.session, |ui, r| {
+            fitted_drawer(&mut ui, &placements.session, &panels.session, |ui, r| {
                 session::draw(ui, r, session_state, monitor);
             });
-            drawer(&mut ui, &placements.osd, |ui, r| {
+            fitted_drawer(&mut ui, &placements.osd, &panels.osd, |ui, r| {
                 osd::draw(ui, r, monitor, mixer_open);
             });
-            drawer(&mut ui, &placements.mixer, mixer::draw);
-            drawer(&mut ui, &placements.update, update::draw);
-            drawer(&mut ui, &placements.tray, tray::draw);
-            drawer(&mut ui, &placements.wifi, wifi::draw);
-            drawer(&mut ui, &placements.bluetooth, bluetooth::draw);
-            drawer(&mut ui, &placements.battery, battery::draw);
-            drawer(
+            fitted_drawer(&mut ui, &placements.mixer, &panels.mixer, mixer::draw);
+            fitted_drawer(&mut ui, &placements.update, &panels.update, update::draw);
+            fitted_drawer(&mut ui, &placements.tray, &panels.tray, tray::draw);
+            fitted_drawer(&mut ui, &placements.wifi, &panels.wifi, wifi::draw);
+            fitted_drawer(&mut ui, &placements.bluetooth, &panels.bluetooth, bluetooth::draw);
+            fitted_drawer(&mut ui, &placements.battery, &panels.battery, battery::draw);
+            fitted_drawer(
                 &mut ui,
                 &placements.keyboard,
+                &panels.keyboard,
                 crate::modules::keyboard::draw,
             );
             let window_app = window_app.as_ref().map(|(_, app)| app);
-            drawer(&mut ui, &placements.windows, |ui, r| {
+            fitted_drawer(&mut ui, &placements.windows, &panels.windows, |ui, r| {
                 window_list::draw(ui, r, window_app, monitor);
             });
-            drawer(&mut ui, &placements.folder, |ui, r| {
+            fitted_drawer(&mut ui, &placements.folder, &panels.folder, |ui, r| {
                 if bar_state.folder_open == Some(bar::MORE) {
                     crate::modules::folder::draw_more(ui, r, &bar_state.hidden);
                 } else {
@@ -1860,6 +1940,19 @@ fn detach_dock_panel(placement: &mut Placement, progress: f32) {
     }
 }
 
+fn with_panel_tokens(ui: &mut Ui, tokens: &Tokens, f: impl FnOnce(&mut Ui)) {
+    let mut fitted = Ui {
+        p: &mut *ui.p, pal: ui.pal, t: tokens, config: ui.config, state: ui.state,
+        hits: &mut *ui.hits, pointer: ui.pointer, pressed: ui.pressed,
+        now: ui.now, layer: ui.layer,
+    };
+    f(&mut fitted);
+}
+
+fn fitted_drawer(ui: &mut Ui, placement: &Placement, panel: &PanelFit, f: impl FnOnce(&mut Ui, Rect)) {
+    with_panel_tokens(ui, &panel.tokens, |ui| drawer(ui, placement, f));
+}
+
 fn drawer(ui: &mut Ui, placement: &Placement, f: impl FnOnce(&mut Ui, Rect)) {
     if placement.blob.is_none() || placement.clip.w < 1.0 || placement.clip.h < 1.0 {
         return;
@@ -1868,8 +1961,12 @@ fn drawer(ui: &mut Ui, placement: &Placement, f: impl FnOnce(&mut Ui, Rect)) {
     let hits_before = ui.hits.len();
     f(ui, placement.content);
     // Only what shows can be clicked.
-    let clip = placement.clip;
-    for hit in &mut ui.hits[hits_before..] {
+    clip_hits(&mut ui.hits[hits_before..], placement.clip);
+    ui.p.unclip();
+}
+
+fn clip_hits(hits: &mut [Hit], clip: Rect) {
+    for hit in hits {
         let r = hit.rect;
         let x = r.x.max(clip.x);
         let y = r.y.max(clip.y);
@@ -1877,7 +1974,6 @@ fn drawer(ui: &mut Ui, placement: &Placement, f: impl FnOnce(&mut Ui, Rect)) {
         let bottom = r.bottom().min(clip.bottom());
         hit.rect = Rect::new(x, y, (right - x).max(0.0), (bottom - y).max(0.0));
     }
-    ui.p.unclip();
 }
 
 impl Drop for Screen {
@@ -1904,6 +2000,83 @@ mod preview;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn responsive_display_panels_fit_at_multiple_resolutions_and_scales() {
+        let config = Config::default();
+        let state = SystemState::default();
+        let launcher_state = LauncherState::default();
+        let matrix = [
+            (1024.0, 600.0, 1.0), (1280.0, 720.0, 1.25),
+            (1366.0, 768.0, 1.0), (1366.0, 768.0, 1.5),
+            (1920.0, 1080.0, 1.25), (2560.0, 1440.0, 1.5),
+            (3840.0, 2160.0, 2.0), (1080.0, 1920.0, 1.5),
+            (768.0, 1024.0, 1.25),
+        ];
+        for (pw, ph, dpi) in matrix {
+            let (w, h) = (pw / dpi, ph / dpi);
+            let tokens = Tokens::for_viewport(&config, dpi, (w, h));
+            let ctx = Ctx { t: &tokens, config: &config, state: &state };
+            let bar = bar::width(tokens.bar_inner, config.border.thickness, tokens.padding.small);
+            for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+                let inner = match edge {
+                    Edge::Top => Rect::new(0.0, bar, w, h - bar),
+                    Edge::Bottom => Rect::new(0.0, 0.0, w, h - bar),
+                    Edge::Left => Rect::new(bar, 0.0, w - bar, h),
+                    Edge::Right => Rect::new(0.0, 0.0, w - bar, h),
+                };
+                let panels = [
+                    fit_panel(&ctx, inner, |c| launcher::size(c, &launcher_state)),
+                    fit_panel(&ctx, inner, dashboard::size),
+                    fit_panel(&ctx, inner, |c| session::size(c, inner.h)),
+                    fit_panel(&ctx, inner, |c| wifi::size(c, inner.h)),
+                    fit_panel(&ctx, inner, |c| bluetooth::size(c, inner.h)),
+                    fit_panel(&ctx, inner, |c| osd::size(c, 0)),
+                    fit_panel(&ctx, inner, mixer::size),
+                    fit_panel(&ctx, inner, tray::size),
+                    fit_panel(&ctx, inner, battery::size),
+                    fit_panel(&ctx, inner, crate::modules::keyboard::size),
+                    fit_panel(&ctx, inner, update::size),
+                    fit_panel(&ctx, inner, |c| window_list::size(c, None)),
+                    fit_panel(&ctx, inner, |c| crate::modules::folder::size(c, 60)),
+                    fit_panel(&ctx, inner, lyrics::size),
+                ];
+                for panel in panels {
+                    let (pw, ph) = panel.size;
+                    assert!(pw > 0.0 && ph > 0.0 && pw <= inner.w && ph <= inner.h,
+                        "{w}x{h} at {dpi}, {edge:?}: {pw}x{ph} in {inner:?}");
+                    let along = match edge {
+                        Edge::Top | Edge::Bottom => inner.center().0,
+                        _ => inner.center().1,
+                    };
+                    for progress in [0.25, 1.0, 1.15] {
+                        let placed = place(inner, edge, along, pw, ph, progress, 20.0, 8.0);
+                        let r = placed.clip;
+                        assert!(r.x >= inner.x - 0.01 && r.y >= inner.y - 0.01
+                            && r.right() <= inner.right() + 0.01 && r.bottom() <= inner.bottom() + 0.01);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn responsive_display_preserves_normal_launcher_and_fits_small_launcher_tokens() {
+        let config = Config::default();
+        let state = SystemState::default();
+        let launcher_state = LauncherState::default();
+        let tokens = Tokens::new(&config);
+        let ctx = Ctx { t: &tokens, config: &config, state: &state };
+        let natural = launcher::size(&ctx, &launcher_state);
+        let large = fit_panel(&ctx, Rect::new(0.0, 0.0, 1366.0, 708.0), |c| launcher::size(c, &launcher_state));
+        assert_eq!(large.tokens.bar_inner, tokens.bar_inner);
+        assert_eq!(large.size, natural);
+        let tiny = fit_panel(&ctx, Rect::new(0.0, 0.0, 480.0, 400.0), |c| launcher::size(c, &launcher_state));
+        assert!(tiny.tokens.bar_inner < tokens.bar_inner);
+        let same = launcher::size(&Ctx { t: &tiny.tokens, ..ctx }, &launcher_state);
+        assert_eq!(tiny.size, same);
+        assert!(same.0 <= 480.0 && same.1 <= 400.0);
+    }
 
     #[test]
     fn neon_perimeter_redraw_covers_the_tube_and_maximum_halo() {

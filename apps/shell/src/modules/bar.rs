@@ -268,6 +268,7 @@ fn floating_bar_interpolate_slots(
 }
 
 pub(crate) struct BarPlan {
+    tokens: crate::tokens::Tokens,
     entries: Vec<Entry>,
     apps: Vec<Vec<DesktopApp>>,
     fit: Fit,
@@ -279,6 +280,31 @@ pub(crate) struct BarPlan {
 /// Measure the slots before the GPU draws the surface, so the material and
 /// the controls use exactly the same shape and animation sample.
 pub(crate) fn plan(ui: &mut Ui, bar: Rect, monitor: isize, dock_progress: f32) -> BarPlan {
+    let mut result = plan_once(ui, bar, monitor, dock_progress);
+    let (start, span) = Along::of(bar).span(bar);
+    // The ordinary fit levels already move apps into the overflow gallery.
+    // If even the tightest level cannot contain all fixed entries, scale
+    // the content together rather than letting controls run off the edge.
+    for _ in 0..8 {
+        let end = result.slots.iter().flatten().map(|(x, len)| x + len)
+            .fold(start, f32::max);
+        if end <= start + span + 0.1 {
+            break;
+        }
+        let factor = (span / (end - start).max(1.0)).clamp(0.1, 0.98);
+        let density = (result.tokens.bar_inner / 44.0 * factor * 0.98).max(0.02);
+        let tokens = crate::tokens::Tokens::with_density(ui.config, density);
+        let mut compact = Ui {
+            p: &mut *ui.p, pal: ui.pal, t: &tokens, config: ui.config, state: ui.state,
+            hits: &mut *ui.hits, pointer: ui.pointer, pressed: ui.pressed,
+            now: ui.now, layer: ui.layer,
+        };
+        result = plan_once(&mut compact, bar, monitor, dock_progress);
+    }
+    result
+}
+
+fn plan_once(ui: &mut Ui, bar: Rect, monitor: isize, dock_progress: f32) -> BarPlan {
     let t = *ui.t;
     let inner = t.bar_inner;
     let along = Along::of(bar);
@@ -443,13 +469,25 @@ pub(crate) fn plan(ui: &mut Ui, bar: Rect, monitor: isize, dock_progress: f32) -
     } else {
         None
     };
-    BarPlan { entries, apps, fit, slots, pill, shape }
+    BarPlan { tokens: t, entries, apps, fit, slots, pill, shape }
 }
 
 pub(crate) fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize,
     dock_progress: f32, plan: BarPlan)
 {
-    let BarPlan { entries, apps, fit, slots, pill, shape } = plan;
+    let tokens = plan.tokens;
+    let mut compact = Ui {
+        p: &mut *ui.p, pal: ui.pal, t: &tokens, config: ui.config, state: ui.state,
+        hits: &mut *ui.hits, pointer: ui.pointer, pressed: ui.pressed,
+        now: ui.now, layer: ui.layer,
+    };
+    draw_plan(&mut compact, bar, state, monitor, dock_progress, plan);
+}
+
+fn draw_plan(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize,
+    dock_progress: f32, plan: BarPlan)
+{
+    let BarPlan { entries, apps, fit, slots, pill, shape, .. } = plan;
     let t = *ui.t;
     let inner = t.bar_inner;
     let along = Along::of(bar);

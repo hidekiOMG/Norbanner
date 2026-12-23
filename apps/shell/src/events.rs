@@ -102,7 +102,7 @@ pub fn push(event: Event) {
         {
             q.pop_back();
         }
-        if matches!(event, Event::WindowsChanged | Event::Foreground | Event::DesktopReveal) && q.contains(&event) {
+        if matches!(event, Event::WindowsChanged | Event::Foreground | Event::DesktopReveal | Event::DisplayChange) && q.contains(&event) {
             return;
         }
         q.push_back(event);

@@ -2167,6 +2167,18 @@ impl App {
     /// Creates, moves or removes screens to match the monitors.
     fn sync_screens(&mut self) -> Result<()> {
         let monitors = monitors();
+        // During a display reconfiguration Windows can briefly report no monitors.
+        if monitors.is_empty() {
+            return Ok(());
+        }
+        let changed = self.screens.len() != monitors.len() || monitors.iter().any(|(m, rect, scale)| {
+            !self.screens.iter().any(|s| s.monitor == *m && s.rect == *rect
+                && (s.scale - *scale).abs() <= f32::EPSILON)
+        });
+        if changed {
+            self.desk_icon_drag = None;
+            self.desk_band = None;
+        }
         let rects: Vec<RECT> = monitors.iter().map(|(_, rect, _)| *rect).collect();
         self.screens
             .retain(|s| monitors.iter().any(|(m, _, _)| *m == s.monitor));
@@ -2190,6 +2202,9 @@ impl App {
             screen.top_shared = rects.iter().any(|o| o.bottom == r.top && overlaps_h(o));
         }
         self.state.monitors = numbered(self.screens.iter().map(|s| s.monitor));
+        if self.keyboard.is_some_and(|id| !self.screens.iter().any(|s| s.id() == id)) {
+            self.close_keyboard_drawers();
+        }
         Ok(())
     }
 
@@ -2204,7 +2219,7 @@ impl App {
         let enabled = self.config.general.reserve_space;
         let border = self.config.border.thickness;
         for screen in &mut self.screens {
-            let t = Tokens::for_scale(&self.config, screen.scale);
+            let t = Tokens::for_viewport(&self.config, screen.scale, screen.logical_size());
             let bar = if self.config.bar.persistent {
                 bar::width(t.bar_inner, border, t.padding.small)
             } else {
@@ -6548,6 +6563,9 @@ impl App {
                     }
                     self.repair_reservation();
                 }
+                if area == "WindowMetrics" || area == "Display" {
+                    events::push(Event::DisplayChange);
+                }
                 if area == "ImmersiveColorSet" {
                     self.recompute_theme();
                 }
@@ -7701,7 +7719,7 @@ impl App {
         // take it.
         let carrying = self.desk_icon_drag.as_ref().is_some_and(|d| d.moved);
         for screen in &mut self.screens {
-            let t = Tokens::for_scale(config, screen.scale);
+            let t = Tokens::for_viewport(config, screen.scale, screen.logical_size());
             let full_bar = bar::width(t.bar_inner, config.border.thickness, t.padding.small);
             let pointer = screen.pointer;
             let bar_edge = Edge::from(config.bar.side);
@@ -8292,7 +8310,7 @@ impl App {
             if !(screen.dirty || screen.tick || moving) {
                 continue;
             }
-            let tokens = Tokens::for_scale(&self.config, screen.scale);
+            let tokens = Tokens::for_viewport(&self.config, screen.scale, screen.logical_size());
             if let Err(error) = screen.draw(
                 &self.gpu,
                 &self.config,
