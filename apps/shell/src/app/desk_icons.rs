@@ -129,7 +129,7 @@ fn fit_fence(want: Rect, work: Rect, taken: &[Rect], cols: u32,
     let max_rows = if header_only { 0 } else {
         (((want.h.min(work.h) - head - pad) / cell.1 + 0.001).floor().max(0.0) as u32).min(128)
     };
-    let min_rows = u32::from(!header_only);
+    let min_rows: u32 = if header_only { 0 } else { 1 };
     if max_cols == 0 || max_rows < min_rows {
         return None;
     }
@@ -1138,6 +1138,10 @@ mod tests {
         let (rect, _) = fit_fence(want, small, &[], 2, (84.0, 96.0), 34.0, 8.0, false).unwrap();
         assert_eq!(rect.h, 138.0);
         assert!(fence_spot(want, small, &[]).is_none());
+        // A widget occupying every pixel is a deliberate, bounded fallback:
+        // the normal desktop paints the category above it rather than hiding it.
+        assert!(fit_fence(want, small, &[small], 2, (84.0, 96.0), 34.0, 8.0, false).is_none());
+        assert!(fit_fence(want, small, &[], 2, (84.0, 96.0), 34.0, 8.0, false).is_some());
     }
 
     #[test]
