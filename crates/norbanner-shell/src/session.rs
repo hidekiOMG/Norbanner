@@ -218,7 +218,9 @@ fn call_suspend(
 }
 
 fn shutdown(args: &[&str]) -> windows::core::Result<()> {
-    Command::new("shutdown.exe")
+    let executable = crate::system::WindowsProgram::Shutdown.path()
+        .map_err(|error| windows::core::Error::new(windows::core::HRESULT(-1), error.to_string()))?;
+    Command::new(executable)
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()

@@ -493,9 +493,17 @@ fn keep_beside(flyout: HWND, (left, center_y): (i32, i32)) {
 }
 
 pub fn reveal(path: &str) -> Result<(), LaunchError> {
+    let explorer = crate::system::WindowsProgram::Explorer.path().map_err(|error| LaunchError {
+        id: "Windows Explorer".to_owned(),
+        code: error.raw_os_error().map_or(-1, |code| code as isize),
+    })?;
+    let executable = explorer.to_str().ok_or_else(|| LaunchError {
+        id: "Windows Explorer".to_owned(),
+        code: -1,
+    })?;
     shell_execute(
         w!("open"),
-        "explorer.exe",
+        executable,
         Some(&format!("/select,\"{path}\"")),
     )
 }

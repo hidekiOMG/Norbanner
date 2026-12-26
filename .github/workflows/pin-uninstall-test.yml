@@ -145,6 +145,11 @@ jobs:
           cargo test --locked --release -p norbanner fence_layout
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner desktop_item_layer
+      - name: Validate Windows system utility resolution and internal command inputs
+        run: |
+          cargo test --locked --release -p norbanner-shell windows_programs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner-shell shell_command_rejects
       - name: Build portable experimental shell and settings (no installer)
         run: cargo build --locked --release -p norbanner -p norbanner-settings
       - name: Record executable checksums
@@ -160,9 +165,17 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/Assert-ReleaseAntivirus.ps1 -Path @('portable/norbanner.exe','portable/norbanner-settings.exe','portable-scan.zip') -ReportDirectory antivirus-report
+      - name: Preserve antivirus verification report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Norbanner-0.2.10-Security-Verification
+          path: antivirus-report/
+          if-no-files-found: warn
+          retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Norbanner-0.2.10-Preview-Desktop-Stability-Test
+          name: Norbanner-0.2.10-Desktop-Stability-Security-Hardening-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

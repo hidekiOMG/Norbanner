@@ -35,6 +35,7 @@ pub const WINDOW_CLASS: PCWSTR = w!("NorbannerShellControl");
 pub const CONFIG_CHANGED: PCWSTR = w!("Norbanner.ConfigChanged");
 /// `dwData` that marks a `WM_COPYDATA` as a shell command.
 pub const COMMAND_TAG: usize = 0x4d55_454c; // "MUEL"
+const MAX_COMMAND_BYTES: usize = 4096;
 
 /// The control window of the shell running in this session.
 #[must_use]
@@ -146,6 +147,9 @@ pub fn send(command: &str) -> Option<isize> {
 /// Send to the specific control window whose owner the caller verified.
 pub fn send_to(shell: HWND, command: &str) -> Option<isize> {
     let bytes = command.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_COMMAND_BYTES || bytes.contains(&0) {
+        return None;
+    }
     let data = COPYDATASTRUCT {
         dwData: COMMAND_TAG,
         cbData: u32::try_from(bytes.len()).ok()?,
@@ -181,15 +185,35 @@ pub unsafe fn read_command(lparam: LPARAM) -> Option<String> {
         if data.dwData != COMMAND_TAG || data.lpData.is_null() {
             return None;
         }
-        let len = (data.cbData as usize).min(4096);
+        let len = data.cbData as usize;
+        if len == 0 || len > MAX_COMMAND_BYTES {
+            return None;
+        }
         let bytes = std::slice::from_raw_parts(data.lpData as *const u8, len);
-        Some(String::from_utf8_lossy(bytes).into_owned())
+        decode_command(bytes)
     }
+}
+
+fn decode_command(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() || bytes.len() > MAX_COMMAND_BYTES || bytes.contains(&0) {
+        return None;
+    }
+    // Do not turn an invalid UTF-8 command into a different, lossy command.
+    std::str::from_utf8(bytes).ok().map(str::to_owned)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_command_rejects_malformed_or_oversized_payloads() {
+        assert_eq!(decode_command(b"drawers toggle launcher").as_deref(), Some("drawers toggle launcher"));
+        assert!(decode_command(b"").is_none());
+        assert!(decode_command(b"quit\0").is_none());
+        assert!(decode_command(&[0xff]).is_none());
+        assert!(decode_command(&vec![b'a'; MAX_COMMAND_BYTES + 1]).is_none());
+    }
 
     #[test]
     fn executable_lookup_finds_the_current_process() {

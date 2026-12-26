@@ -456,3 +456,66 @@ mod language_tests {
         }
     }
 }
+
+/// Windows utilities invoked by Norbanner itself, never resolved via the
+/// portable application's directory, current directory or PATH.
+#[derive(Clone, Copy, Debug)]
+pub enum WindowsProgram {
+    Explorer,
+    Taskkill,
+    Shutdown,
+}
+
+impl WindowsProgram {
+    fn file_name(self) -> &'static str {
+        match self {
+            Self::Explorer => "explorer.exe",
+            Self::Taskkill => "taskkill.exe",
+            Self::Shutdown => "shutdown.exe",
+        }
+    }
+
+    /// Resolve only the system-owned installation directory. If Windows
+    /// cannot supply it, fail instead of executing a similarly named file.
+    pub fn path(self) -> std::io::Result<std::path::PathBuf> {
+        use std::{ffi::OsString, io, os::windows::ffi::OsStringExt, path::PathBuf};
+        use windows::Win32::System::SystemInformation::{
+            GetSystemDirectoryW, GetSystemWindowsDirectoryW,
+        };
+        let mut buffer = vec![0u16; 32768];
+        // SAFETY: Windows writes into this exclusively borrowed buffer.
+        let len = unsafe {
+            match self {
+                Self::Explorer => GetSystemWindowsDirectoryW(Some(&mut buffer)),
+                Self::Taskkill | Self::Shutdown => GetSystemDirectoryW(Some(&mut buffer)),
+            }
+        } as usize;
+        if len == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if len >= buffer.len() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Windows directory was truncated"));
+        }
+        let directory = PathBuf::from(OsString::from_wide(&buffer[..len]));
+        let path = directory.join(self.file_name());
+        if !directory.is_absolute() || !path.is_file() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "Windows utility path unavailable"));
+        }
+        Ok(path)
+    }
+}
+
+#[cfg(test)]
+mod windows_program_tests {
+    use super::WindowsProgram;
+
+    #[test]
+    fn windows_programs_resolve_to_absolute_existing_system_files() {
+        for program in [WindowsProgram::Explorer, WindowsProgram::Taskkill, WindowsProgram::Shutdown] {
+            let path = program.path().expect("Windows utility must be present");
+            assert!(path.is_absolute());
+            assert!(path.is_file());
+            assert_eq!(path.file_name().and_then(|name| name.to_str()), Some(program.file_name()));
+        }
+    }
+}

@@ -8651,11 +8651,18 @@ fn confirm(title: &str, body: &str) -> bool {
 fn restart_explorer() {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let _ = std::process::Command::new("taskkill.exe")
+    use norbanner_shell::system::WindowsProgram;
+    // Resolve both files before terminating anything; never search the
+    // portable folder or PATH for these Windows utilities.
+    let (Ok(taskkill), Ok(explorer)) = (WindowsProgram::Taskkill.path(), WindowsProgram::Explorer.path()) else {
+        norbanner_shell::log::line("could not locate trusted Windows utilities; Explorer restart cancelled");
+        return;
+    };
+    let _ = std::process::Command::new(taskkill)
         .args(["/f", "/im", "explorer.exe"])
         .creation_flags(CREATE_NO_WINDOW)
         .status();
-    if let Err(error) = std::process::Command::new("explorer.exe").spawn() {
+    if let Err(error) = std::process::Command::new(explorer).spawn() {
         norbanner_shell::log::line(&format!("could not start File Explorer again: {error}"));
     }
 }
