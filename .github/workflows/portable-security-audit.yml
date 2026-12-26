@@ -1,0 +1,103 @@
+name: Norbanner 0.2.10 - Portable distribution security audit
+on:
+  push:
+    branches: [portable-security-audit-0.2.10]
+    paths: ['.github/workflows/portable-security-audit.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  audit:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    env:
+      HAS_SIGNING_ORGANIZATION: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+      HAS_SIGNING_PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG != '' }}
+      HAS_SIGNING_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+      HAS_PRODUCTION_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG == 'release-signing' }}
+      HAS_PRODUCTION_THUMBPRINT: ${{ vars.SIGNPATH_PRODUCTION_CERTIFICATE_THUMBPRINT != '' }}
+    steps:
+      - name: Inspect the exact previously blocked artifact without executing it
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expectedArchiveHash = 'c7230a3ee7a17513c4c0796dec62473a36b723501b7407d01b6232534ec7c770'
+          $expectedNames = @('norbanner.exe','norbanner-settings.exe','SHA256.txt')
+          $work = Join-Path $env:RUNNER_TEMP 'portable-security-audit'
+          New-Item -ItemType Directory -Path $work | Out-Null
+          $zip = Join-Path $work 'artifact.zip'
+          $url = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/17926061344/zip"
+          Invoke-WebRequest -Uri $url -Headers @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = 'application/vnd.github+json'
+            'X-GitHub-Api-Version' = '2022-11-28'
+          } -OutFile $zip
+          $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expectedArchiveHash) { throw 'Downloaded artifact digest does not match the original run.' }
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            $names = @($archive.Entries | ForEach-Object { $_.FullName })
+            if ($names.Count -ne $expectedNames.Count -or @(Compare-Object $expectedNames $names).Count -ne 0) {
+              throw 'Unexpected files in the portable archive.'
+            }
+          } finally { $archive.Dispose() }
+          $dir = Join-Path $work 'files'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $manifest = Get-Content -LiteralPath (Join-Path $dir 'SHA256.txt')
+          $rows = foreach ($name in @('norbanner.exe','norbanner-settings.exe')) {
+            $path = Join-Path $dir $name
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+            if ($manifest -notcontains "$hash  $name") { throw "Executable checksum mismatch: $name" }
+            $signature = Get-AuthenticodeSignature -LiteralPath $path
+            $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($path)
+            [ordered]@{
+              file = $name
+              sha256 = $hash
+              authenticode = [string]$signature.Status
+              publisher = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { $null }
+              product = $version.ProductName
+              version = $version.ProductVersion
+            }
+          }
+          $readiness = [ordered]@{
+            organizationConfigured = $env:HAS_SIGNING_ORGANIZATION -eq 'true'
+            projectConfigured = $env:HAS_SIGNING_PROJECT -eq 'true'
+            tokenConfigured = $env:HAS_SIGNING_TOKEN -eq 'true'
+            productionPolicyConfigured = $env:HAS_PRODUCTION_POLICY -eq 'true'
+            productionThumbprintConfigured = $env:HAS_PRODUCTION_THUMBPRINT -eq 'true'
+          }
+          $report = [ordered]@{
+            originalRun = 51982492397
+            originalArtifact = 17926061344
+            archiveSha256 = $actual
+            archiveDigestVerified = $true
+            executableChecksumsVerified = $true
+            files = @($rows)
+            signingReadiness = $readiness
+          }
+          New-Item -ItemType Directory -Path audit | Out-Null
+          $report | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath audit/portable-security-audit.json -Encoding utf8NoBOM
+          $report | ConvertTo-Json -Depth 5 | Write-Host
+          @(
+            '## Portable artifact security audit'
+            'The exact original archive digest and both executable checksums were verified.'
+            'No executable was launched, no certificate trust was changed, and no executable artifact was republished.'
+            ''
+            '| File | Authenticode status |'
+            '| --- | --- |'
+          ) + @($rows | ForEach-Object { "| $($_.file) | $($_.authenticode) |" }) + @(
+            ''
+            'Production signing configuration present: ' + (-not ($readiness.Values -contains $false))
+            'An unsigned or untrusted signature is not proof of malware, and an antivirus pass is not a Safe Browsing clearance.'
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Norbanner-Portable-Security-Audit
+          path: audit/portable-security-audit.json
+          if-no-files-found: error
+          retention-days: 14
