@@ -1,8 +1,8 @@
-name: Norbanner 0.2.10 - Remove uninstalled taskbar pins
+name: Norbanner 0.2.10 - Stable window previews and desktop categories
 
 on:
   push:
-    branches: [pin-uninstall-0.2.10]
+    branches: [preview-desktop-stability-0.2.10]
   workflow_dispatch:
 
 permissions:
@@ -131,6 +131,20 @@ jobs:
           cargo test --locked --release -p norbanner-shell pin_uninstall
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner pin_uninstall
+      - name: Test safe volume panel sides and launcher footer
+        run: |
+          cargo test --locked --release -p norbanner-config osd_side
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner osd_side
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner launcher_footer
+      - name: Test shell lifecycle identity and state
+        run: cargo test --locked --release -p norbanner-settings shell_lifecycle
+      - name: Test category placement, hover stability and desktop hit priority
+        run: |
+          cargo test --locked --release -p norbanner fence_layout
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner desktop_item_layer
       - name: Build portable experimental shell and settings (no installer)
         run: cargo build --locked --release -p norbanner -p norbanner-settings
       - name: Record executable checksums
@@ -148,7 +162,7 @@ jobs:
           ./scripts/Assert-ReleaseAntivirus.ps1 -Path @('portable/norbanner.exe','portable/norbanner-settings.exe','portable-scan.zip') -ReportDirectory antivirus-report
       - uses: actions/upload-artifact@v7
         with:
-          name: Norbanner-0.2.10-Pin-Uninstall-Test
+          name: Norbanner-0.2.10-Preview-Desktop-Stability-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14
