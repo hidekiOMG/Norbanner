@@ -823,6 +823,8 @@ impl App {
             .map(|(id, since)| (id.clone(), 1.0 - fade(since)));
         let dragged_icon = self.desk_icon_drag.clone().filter(|d| d.moved);
         let live = self.live.as_ref();
+        let allow_recycle_drop = !self.desk_editing && self.config.desktop.icons
+            && self.config.desktop.arrange != "categories";
         for (i, desk) in self.desks.iter_mut().enumerate() {
             if !drawn[i] {
                 continue;
@@ -925,6 +927,18 @@ impl App {
                 .iter()
                 .map(|fence| (fence.key.to_string(), fence.rect))
                 .collect();
+            // Only the exact, visible free icon accepts Explorer drops.
+            // Positions are converted to screen pixels for OLE, including
+            // mixed DPI and monitors left/up of the primary display.
+            let zone = super::desk_icons::recycle_bin_rect(!allow_recycle_drop, &desk.icons)
+                .map(|r| r.scale(desk.scale))
+                .map(|r| [
+                    desk.rect.left + r.x.floor() as i32,
+                    desk.rect.top + r.y.floor() as i32,
+                    desk.rect.left + r.right().ceil() as i32,
+                    desk.rect.top + r.bottom().ceil() as i32,
+                ]);
+            crate::dragdrop::set_zone(desk.hwnd, zone);
             if let Err(error) = drawn {
                 norbanner_shell::log::line(&format!("could not draw the desktop: {error:#}"));
             }

@@ -688,47 +688,51 @@ impl Screen {
         (x as f32 / self.scale, y as f32 / self.scale)
     }
 
-    pub fn set_fullscreen(&mut self, fullscreen: bool, anim_scale: f32, now: Instant) {
+    pub fn set_fullscreen(&mut self, fullscreen: bool) {
         if self.is_fullscreen == fullscreen {
             return;
         }
         self.is_fullscreen = fullscreen;
-        self.fullscreen.set(
-            if fullscreen { 1.0 } else { 0.0 },
-            Curve::Emphasized,
-            anim_scale,
-            now,
-        );
+        self.fullscreen.snap(fullscreen_level(fullscreen));
         if fullscreen {
             self.dashboard_dwell = None;
             self.session_pinned = false;
             self.session_dismissed = false;
-            self.dashboard.set(false, anim_scale, now);
-            self.launcher.set(false, anim_scale, now);
-            self.session.set(false, anim_scale, now);
-            self.osd.set(false, anim_scale, now);
-            self.mixer.set(false, anim_scale, now);
-            self.lyrics.set(false, anim_scale, now);
-            self.tray.set(false, anim_scale, now);
-            self.update.set(false, anim_scale, now);
-            self.wifi.set(false, anim_scale, now);
-            self.bluetooth.set(false, anim_scale, now);
-            self.battery.set(false, anim_scale, now);
-            self.keyboard.set(false, anim_scale, now);
+            self.dashboard.close_now();
+            self.launcher.close_now();
+            self.session.close_now();
+            self.osd.close_now();
+            self.mixer.close_now();
+            self.lyrics.close_now();
+            self.tray.close_now();
+            self.update.close_now();
+            self.wifi.close_now();
+            self.bluetooth.close_now();
+            self.battery.close_now();
+            self.keyboard.close_now();
             self.keyboard_until = None;
-            self.windows.set(false, anim_scale, now);
-            self.folder.set(false, anim_scale, now);
-        } else if self.hidden {
-            // SAFETY: Shows our own window again without focusing it.
-            unsafe {
-                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-            }
-            self.hidden = false;
+            self.windows.close_now();
+            self.folder.close_now();
+            self.hits.clear();
+            self.behind = None;
+            self.looked = false;
+            self.see_live = None;
+            crate::dragdrop::set_zone(self.hwnd, None);
+            // No animated slide, and no waiting for unrelated panel or dock
+            // animations. Hide the actual overlay immediately.
+            unsafe { let _ = ShowWindow(self.hwnd, SW_HIDE); }
+            self.hidden = true;
+        } else {
+            // Draw the correct bar shape for the current desktop/app before
+            // showing the window, rather than exposing an old frame.
+            self.bar_width.snap(-1.0);
+            self.dock_morph.snap(-1.0);
         }
         self.dirty = true;
     }
 
     pub fn animating(&self, now: Instant) -> bool {
+        if self.is_fullscreen { return false; }
         self.dashboard.animating(now)
             || self.launcher.animating(now)
             || self.session.animating(now)
@@ -755,7 +759,7 @@ impl Screen {
     /// Whether logical `(x, y)` is on the bare frame (see
     /// [`norbanner_core::sdf::Scene::on_bare_frame`]).
     pub fn scene_bare_frame(&self, x: f32, y: f32) -> bool {
-        !self.covered
+        !self.is_fullscreen && !self.covered
             && self.scene.on_bare_frame(x, y)
             && !self.hits.iter().any(|h| h.rect.contains(x, y))
     }
@@ -767,6 +771,7 @@ impl Screen {
 
     /// Whether the pointer at logical `(x, y)` belongs to the shell.
     pub fn owns(&self, x: f32, y: f32) -> bool {
+        if self.is_fullscreen { return false; }
         // The intro or the Game Over covers the whole screen.
         self.covered
             || owns_frame_pixel(&self.scene, self.placements.border, x, y)
@@ -1372,6 +1377,11 @@ impl Screen {
         session_state: &SessionState,
         now: Instant,
     ) -> Result<()> {
+        if self.is_fullscreen {
+            self.dirty = false;
+            self.tick = false;
+            return Ok(());
+        }
         let ctx = Ctx {
             t: tokens,
             config,
@@ -1397,18 +1407,6 @@ impl Screen {
         );
 
         let fs = self.fullscreen.value(now);
-        if self.is_fullscreen && fs >= 0.999 && !self.animating(now) {
-            if !self.hidden {
-                // SAFETY: Hides our own window so the full-screen app can be
-                // presented directly.
-                unsafe {
-                    let _ = ShowWindow(self.hwnd, SW_HIDE);
-                }
-                self.hidden = true;
-            }
-            return Ok(());
-        }
-
         let transparency = &config.appearance.transparency;
         let surface_alpha = if transparency.enabled {
             transparency.base
@@ -1699,6 +1697,11 @@ impl Screen {
             }
         })?;
         self.hits = hits;
+        if self.hidden {
+            // SAFETY: Present the freshly drawn frame without taking focus.
+            unsafe { let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); }
+            self.hidden = false;
+        }
         Ok(())
     }
 
@@ -1988,6 +1991,23 @@ impl Drop for Screen {
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }
+    }
+}
+
+fn fullscreen_level(fullscreen: bool) -> f32 {
+    if fullscreen { 1.0 } else { 0.0 }
+}
+
+#[cfg(test)]
+#[test]
+fn fullscreen_snap_never_animates_even_during_an_existing_animation() {
+    let now = Instant::now();
+    let mut transition = Anim::new(0.5);
+    transition.set(0.8, Curve::Standard, 3.0, now);
+    for fullscreen in [true, false, true, false] {
+        transition.snap(fullscreen_level(fullscreen));
+        assert_eq!(transition.value(now), if fullscreen { 1.0 } else { 0.0 });
+        assert!(!transition.animating(now));
     }
 }
 

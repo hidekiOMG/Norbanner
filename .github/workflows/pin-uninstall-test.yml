@@ -1,8 +1,8 @@
-name: Norbanner 0.2.10 - Stable window previews and desktop categories
+name: Norbanner 0.2.10 - Recycle Bin and instant fullscreen
 
 on:
   push:
-    branches: [preview-desktop-stability-0.2.10]
+    branches: [recycle-bin-fullscreen-0.2.10]
   workflow_dispatch:
 
 permissions:
@@ -150,6 +150,10 @@ jobs:
           cargo test --locked --release -p norbanner-shell windows_programs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner-shell shell_command_rejects
+      - name: Test recycle search and free desktop targets (no file deletion)
+        run: cargo test --locked --release -p norbanner recycle_bin
+      - name: Test instant fullscreen and no sliding transition
+        run: cargo test --locked --release -p norbanner fullscreen_snap
       - name: Build portable experimental shell and settings (no installer)
         run: cargo build --locked --release -p norbanner -p norbanner-settings
       - name: Record executable checksums
@@ -175,7 +179,7 @@ jobs:
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Norbanner-0.2.10-Desktop-Stability-Security-Hardening-Test
+          name: Norbanner-0.2.10-Recycle-Bin-Fullscreen-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

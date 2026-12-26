@@ -23,6 +23,25 @@ use crate::{
     strings::word,
 };
 
+/// Only the free-standing bin is an active destination; a grouped
+/// Recycle Bin remains an ordinary double-click-to-open icon.
+pub(super) fn recycle_bin_rect(grouped: bool, icons: &[(String, Rect)]) -> Option<Rect> {
+    if grouped {
+        return None;
+    }
+    icons.iter().find(|(id, _)| id == desktop_items::RECYCLE_BIN).map(|(_, r)| *r)
+}
+
+#[cfg(test)]
+#[test]
+fn recycle_bin_target_is_only_the_visible_free_icon() {
+    let rect = Rect::new(20.0, 40.0, 80.0, 96.0);
+    let items = vec![(desktop_items::RECYCLE_BIN.to_string(), rect)];
+    assert_eq!(recycle_bin_rect(false, &items), Some(rect));
+    assert_eq!(recycle_bin_rect(true, &items), None);
+    assert_eq!(recycle_bin_rect(false, &[]), None);
+}
+
 /// Desktop items held by the pointer.
 #[derive(Clone, Debug)]
 pub struct IconDrag {
@@ -546,6 +565,10 @@ impl App {
         let Some(pointer) = self.desks[i].pointer else {
             return (Vec::new(), Vec::new(), None, fade);
         };
+        // Over the free-standing Recycle Bin, show the same drop highlight.
+        if let Some(r) = self.recycle_under(i, &drag.ids, pointer) {
+            return (Vec::new(), vec![r], None, fade);
+        }
         // Over a folder they go into it: it lights up, nothing else.
         if let Some((r, _)) = self.folder_under(i, &drag.ids, pointer) {
             return (Vec::new(), vec![r], None, fade);
@@ -806,6 +829,36 @@ impl App {
         Some((*r, folder))
     }
 
+    /// In free arrangement only, the visible Recycle Bin is a drop target.
+    /// A selection that includes the bin or any virtual item cannot recycle.
+    fn recycle_under(&self, i: usize, ids: &[String], at: (f32, f32)) -> Option<Rect> {
+        let desk = &self.desks[i];
+        if self.desk_editing || self.grouped() || ids.is_empty() || self.files_of(ids).len() != ids.len() {
+            return None;
+        }
+        recycle_bin_rect(false, &desk.icons)
+            .filter(|r| r.contains(at.0, at.1))
+    }
+
+    fn put_in_recycle_bin(&mut self, i: usize, ids: &[String]) {
+        let paths = self.files_of(ids);
+        if paths.len() != ids.len() || paths.is_empty() {
+            return;
+        }
+        let owner = self.desks[i].id();
+        self.desk_selected.clear();
+        self.mark_desks_dirty();
+        let _ = std::thread::Builder::new()
+            .name("recycle-desktop-files".into())
+            .spawn(move || {
+                // SAFETY: COM belongs to this worker; release it on exit.
+                if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok() {
+                    desktop_items::recycle_paths(owner, &paths);
+                    unsafe { windows::Win32::System::Com::CoUninitialize() };
+                }
+            });
+    }
+
     /// The files and folders among these items (the Recycle Bin is none).
     fn files_of(&self, ids: &[String]) -> Vec<PathBuf> {
         self.desk_items
@@ -833,6 +886,9 @@ impl App {
     /// Drops the dragged items: in a folder, they go into it; in a category box, they take its category;
     /// placed freely, they keep their arrangement around the item grabbed.
     pub(super) fn drop_icons(&mut self, i: usize, drag: &IconDrag, at: (f32, f32)) {
+        if self.recycle_under(i, &drag.ids, at).is_some() {
+            return self.put_in_recycle_bin(i, &drag.ids);
+        }
         if let Some((_, folder)) = self.folder_under(i, &drag.ids, at) {
             return self.put_in_folder(&drag.ids, folder);
         }

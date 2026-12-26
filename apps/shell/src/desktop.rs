@@ -141,6 +141,7 @@ impl DesktopLayer {
             hwnd
         };
         let surface = gpu.surface(hwnd, width as u32, height as u32)?;
+        crate::dragdrop::register_recycle(hwnd);
         // SAFETY: Shows our own window without taking the focus.
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -180,6 +181,7 @@ impl DesktopLayer {
         self.rect = rect;
         self.scale = scale;
         // Hit targets and drag origins belong to the previous coordinate space.
+        crate::dragdrop::set_zone(self.hwnd, None);
         self.hits.clear();
         self.placed.clear();
         self.icons.clear();
@@ -449,6 +451,7 @@ impl DesktopLayer {
 
 impl Drop for DesktopLayer {
     fn drop(&mut self) {
+        crate::dragdrop::unregister(self.hwnd);
         // SAFETY: Destroys our own window.
         unsafe {
             let _ = DestroyWindow(self.hwnd);

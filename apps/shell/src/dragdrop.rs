@@ -15,7 +15,7 @@ use windows::{
         System::{
             Com::{CoTaskMemFree, DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL},
             Ole::{
-                CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE,
+                CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE,
                 IDropSource, IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium,
                 RevokeDragDrop,
             },
@@ -23,13 +23,14 @@ use windows::{
         },
         UI::{
             Shell::{
-                BHID_DataObject, Common::ITEMIDLIST, DragQueryFileW, HDROP,
-                SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHParseDisplayName,
+                BHID_DataObject, BHID_SFUIObject, Common::ITEMIDLIST, DragQueryFileW, HDROP,
+                IShellItem, SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists,
+                SHDoDragDrop, SHParseDisplayName,
             },
             WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer, WM_NULL},
         },
     },
-    core::{PCWSTR, Ref, Result, implement},
+    core::{HSTRING, PCWSTR, Ref, Result, implement},
 };
 
 use crate::events::{self, Event};
@@ -214,6 +215,120 @@ pub fn register(hwnd: HWND) {
     }
 }
 
+/// The desktop has a different drop target from the dashboard shelf:
+/// delegate the actual move, confirmation and result to the Windows Recycle
+/// Bin object. Never let a copy-only shelf drag delete its originals.
+#[implement(IDropTarget)]
+struct RecycleTarget {
+    hwnd: isize,
+    data: RefCell<Option<IDataObject>>,
+    native: RefCell<Option<IDropTarget>>,
+}
+
+fn recycle_move_allowed(allowed: DROPEFFECT) -> bool {
+    allowed.contains(DROPEFFECT_MOVE)
+}
+
+fn native_recycle_target() -> Result<IDropTarget> {
+    // SAFETY: OLE initialized on the shell thread; the namespace item and
+    // its UI handler are the Windows Recycle Bin, never a user path.
+    unsafe {
+        let bin: IShellItem = SHCreateItemFromParsingName(
+            &HSTRING::from(norbanner_shell::desktop_items::RECYCLE_BIN), None,
+        )?;
+        bin.BindToHandler(None, &BHID_SFUIObject)
+    }
+}
+
+impl RecycleTarget_Impl {
+    fn leave(&self) {
+        let native = self.native.borrow_mut().take();
+        if let Some(native) = native {
+            // SAFETY: End the native target's current drag.
+            unsafe { let _ = native.DragLeave(); }
+        }
+    }
+
+    fn update(&self, keys: MODIFIERKEYS_FLAGS, at: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        // SAFETY: OLE provides the effect in-out pointer.
+        if !in_zone(self.hwnd, at) || !recycle_move_allowed(unsafe { *effect }) {
+            self.leave();
+            unsafe { *effect = DROPEFFECT_NONE; }
+            return Ok(());
+        }
+        // A native recycle target only receives operations the source allows
+        // and that really represent a move to the bin, never copy/link.
+        unsafe { *effect = DROPEFFECT_MOVE; }
+        let existing = self.native.borrow().clone();
+        if let Some(native) = existing {
+            // SAFETY: Relay the current OLE drag to Windows.
+            return unsafe { native.DragOver(keys, *at, effect) };
+        }
+        let data = self.data.borrow().clone();
+        let Some(data) = data else {
+            unsafe { *effect = DROPEFFECT_NONE; }
+            return Ok(());
+        };
+        let Ok(native) = native_recycle_target() else {
+            unsafe { *effect = DROPEFFECT_NONE; }
+            return Ok(());
+        };
+        // SAFETY: Both interfaces are valid on the current STA.
+        unsafe { native.DragEnter(&data, keys, *at, effect)?; }
+        self.native.replace(Some(native));
+        Ok(())
+    }
+}
+
+impl IDropTarget_Impl for RecycleTarget_Impl {
+    fn DragEnter(&self, data: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS,
+        at: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        self.leave();
+        self.data.replace(data.as_ref().filter(|data| holds_files(data)).cloned());
+        self.update(keys, at, effect)
+    }
+
+    fn DragOver(&self, keys: MODIFIERKEYS_FLAGS, at: &POINTL,
+        effect: *mut DROPEFFECT) -> Result<()> {
+        self.update(keys, at, effect)
+    }
+
+    fn DragLeave(&self) -> Result<()> {
+        self.leave();
+        self.data.replace(None);
+        Ok(())
+    }
+
+    fn Drop(&self, data: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS,
+        at: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        self.update(keys, at, effect)?;
+        let native = self.native.borrow_mut().take();
+        self.data.replace(None);
+        if let Some(native) = native {
+            if recycle_move_allowed(unsafe { *effect }) && let Some(data) = data.as_ref() {
+                // SAFETY: The native target owns Windows' drop semantics.
+                // Relay its result, never also delete/move the files ourselves.
+                return unsafe { native.Drop(data, keys, *at, effect) };
+            }
+            unsafe { let _ = native.DragLeave(); }
+        }
+        unsafe { *effect = DROPEFFECT_NONE; }
+        Ok(())
+    }
+}
+
+pub fn register_recycle(hwnd: HWND) {
+    let target: IDropTarget = RecycleTarget {
+        hwnd: hwnd.0 as isize,
+        data: RefCell::new(None),
+        native: RefCell::new(None),
+    }.into();
+    // SAFETY: Our desktop window on the OLE thread, revoked at destruction.
+    if let Err(error) = unsafe { RegisterDragDrop(hwnd, &target) } {
+        norbanner_shell::log::line(&format!("desktop recycle drop: {error}"));
+    }
+}
+
 pub fn unregister(hwnd: HWND) {
     set_zone(hwnd, None);
     // SAFETY: Our own window.
@@ -290,7 +405,14 @@ pub unsafe fn drag_files(paths: &[PathBuf], step: unsafe fn(*mut ()), with: *mut
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::System::Ole::{DROPEFFECT_MOVE, OleInitialize};
+    use windows::Win32::System::Ole::OleInitialize;
+
+    #[test]
+    fn recycle_bin_rejects_copy_only_shelf_drag() {
+        assert!(!recycle_move_allowed(DROPEFFECT_COPY | DROPEFFECT_LINK));
+        assert!(!recycle_move_allowed(DROPEFFECT_NONE));
+        assert!(recycle_move_allowed(DROPEFFECT_MOVE | DROPEFFECT_COPY));
+    }
 
     #[test]
     fn files_survive_the_trip_through_a_data_object() -> anyhow::Result<()> {

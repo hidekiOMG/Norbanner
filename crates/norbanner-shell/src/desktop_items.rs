@@ -20,6 +20,7 @@ use windows::{
         UI::{
             Shell::{
                 FO_DELETE, FO_MOVE, FOF_ALLOWUNDO, FOLDERID_Desktop, FOLDERID_PublicDesktop,
+                FileOperation, FOFX_RECYCLEONDELETE, IFileOperation, IFileOperationProgressSink,
                 IFolderView2, IShellBrowser, IShellItem, IShellWindows, KF_FLAG_DEFAULT,
                 SHCreateItemFromParsingName, SHFILEOPSTRUCTW, SHFileOperationW,
                 SHGetKnownFolderPath, SHOP_FILEPATH, SHObjectProperties, SID_STopLevelBrowser,
@@ -316,6 +317,39 @@ pub fn recycle(owner: isize, path: &Path) -> bool {
     };
     // SAFETY: The path buffer outlives the call.
     unsafe { SHFileOperationW(&mut operation) == 0 && !operation.fAnyOperationsAborted.as_bool() }
+}
+
+/// Recycle the physical desktop files (including .lnk files, not their
+/// targets), in one undoable Windows operation. Never fall back to a
+/// permanent filesystem delete if the operation fails.
+pub fn recycle_paths(owner: isize, paths: &[PathBuf]) -> bool {
+    if paths.is_empty() || paths.iter().any(|path| !path.is_absolute() || !path.exists()) {
+        return false;
+    }
+    let result = (|| -> windows::core::Result<bool> {
+        // SAFETY: The caller initialized a COM STA; all interface objects
+        // remain on that thread and Windows owns the confirmation/progress UI.
+        unsafe {
+            let operation: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            operation.SetOwnerWindow(HWND(owner as *mut _))?;
+            operation.SetOperationFlags(FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE)?;
+            for path in paths {
+                let item: IShellItem = SHCreateItemFromParsingName(
+                    &HSTRING::from(path.as_os_str()), None,
+                )?;
+                operation.DeleteItem(&item, None::<&IFileOperationProgressSink>)?;
+            }
+            operation.PerformOperations()?;
+            Ok(!operation.GetAnyOperationsAborted()?.as_bool())
+        }
+    })();
+    match result {
+        Ok(done) => done,
+        Err(error) => {
+            crate::log::line(&format!("recycle operation: {error}"));
+            false
+        }
+    }
 }
 
 /// A double-null-terminated list of paths, as the shell's file operations

@@ -53,7 +53,7 @@ use windows::{
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
-                EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW,
                 EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
                 EVENT_SYSTEM_MOVESIZEEND, GetCursorPos, GetForegroundWindow,
                 GetWindowThreadProcessId, KillTimer, OBJID_WINDOW, PostQuitMessage, RegisterClassW,
@@ -442,6 +442,13 @@ unsafe extern "system" fn win_event(
             events::push(Event::Service(WM_LANGUAGE));
         }
         EVENT_SYSTEM_FOREGROUND => events::push(Event::Foreground),
+        EVENT_OBJECT_LOCATIONCHANGE => {
+            // F11/video fullscreen can resize without a foreground change.
+            // Ignore every background window and coalesce foreground geometry.
+            if unsafe { GetForegroundWindow() } == hwnd {
+                events::push(Event::FullscreenGeometry);
+            }
+        }
         EVENT_OBJECT_NAMECHANGE => {
             // SAFETY: Read-only query.
             if unsafe { GetForegroundWindow() } == hwnd {
@@ -1856,6 +1863,7 @@ impl App {
             // Dragged somewhere, maybe another monitor.
             (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
+            (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
         ];
         let _ = (EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW);
         for (min, max) in ranges {
@@ -2748,7 +2756,7 @@ impl App {
     /// capture never starts a fold/unfold animation. Games still use the
     /// usual full-screen detection. Query the overlay process only when
     /// foreground geometry actually looks full screen.
-    fn refresh_fullscreen_state(&mut self, now: Instant) {
+    fn refresh_fullscreen_state(&mut self, _now: Instant) {
         let fullscreen: Vec<bool> = self.screens.iter()
             .map(|screen| tracker::foreground_is_fullscreen(screen.rect))
             .collect();
@@ -2759,7 +2767,7 @@ impl App {
             return;
         }
         for (screen, covered) in self.screens.iter_mut().zip(fullscreen) {
-            screen.set_fullscreen(covered, self.config.appearance.anim(), now);
+            screen.set_fullscreen(covered);
         }
     }
 
@@ -6359,7 +6367,7 @@ impl App {
         let now = Instant::now();
         if matches!(&event, Event::MouseDown { .. } | Event::PointerPressed { .. }
             | Event::Key { .. } | Event::SuperTap | Event::Workspace(_) | Event::AppKey { .. }
-            | Event::DisplayChange | Event::Quit | Event::Foreground | Event::DesktopReveal) {
+            | Event::DisplayChange | Event::Quit | Event::Foreground | Event::FullscreenGeometry | Event::DesktopReveal) {
             self.peek.suppress();
         }
         // The desktop's own windows.
@@ -6958,6 +6966,7 @@ impl App {
                 self.refresh_active();
                 self.repair_desktop_reveal();
             }
+            Event::FullscreenGeometry => self.refresh_fullscreen_state(now),
             Event::DesktopReveal => self.begin_desktop_reveal(now),
             Event::WindowsChanged => {
                 // Bursts of window events: refresh once they settle.

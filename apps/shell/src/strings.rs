@@ -447,6 +447,7 @@ pub fn word(key: &str) -> &str {
 
 /// English, Spanish, French, Portuguese.
 const WORDS: &[(&str, [&str; 4])] = &[
+    ("recycle_bin", ["Recycle Bin", "Papelera de reciclaje", "Corbeille", "Lixeira"]),
     (
         "wall_choose_folder",
         [

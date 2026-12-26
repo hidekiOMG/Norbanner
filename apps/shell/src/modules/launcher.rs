@@ -550,6 +550,9 @@ impl LauncherState {
                     tag: "",
                     group: 0,
                 };
+                if let Some(item) = recycle_bin_result(&query) {
+                    items.push(item);
+                }
                 items.extend(fuzzy::rank(&query, apps, |a| &a.search).into_iter().map(
                     |(app, _)| Item {
                         kind: Kind::App(app.id.clone()),
@@ -631,6 +634,28 @@ impl LauncherState {
             Kind::Run(action) => Some(action),
         }
     }
+}
+
+/// A shell namespace destination, not an installed program or a pin.
+/// Keep it searchable even when the desktop icons are disabled.
+fn recycle_bin_result(query: &str) -> Option<Item> {
+    let query = fuzzy::fold(query.trim());
+    let aliases = [
+        "recycle bin", "recycle", "trash", "papelera de reciclaje", "reciclaje",
+        "corbeille", "lixeira", "reciclagem",
+    ];
+    if query.chars().count() < 3 || !aliases.iter().any(|alias| alias.starts_with(&query)) {
+        return None;
+    }
+    let id = norbanner_shell::desktop_items::RECYCLE_BIN;
+    Some(Item {
+        kind: Kind::Run(Action::OpenPath(PathBuf::from(format!("shell:{id}")))),
+        title: word("recycle_bin").to_string(),
+        subtitle: String::new(),
+        glyph: icons::DELETE,
+        tag: "",
+        group: 0,
+    })
 }
 
 fn calc_item(expression: &str) -> Item {
@@ -1785,6 +1810,22 @@ fn launcher_footer_system_settings_and_existing_session() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recycle_bin_search_is_independent_of_desktop_and_not_a_pin() {
+        let mut config = Config::default();
+        config.desktop.icons = false;
+        for query in ["papelera", "PAPELERA DE RECICLAJE", "Recycle Bin", "reciclaje", "corbeille", "lixeira"] {
+            let mut launcher = LauncherState { query: query.into(), ..Default::default() };
+            launcher.refresh(&[], &config);
+            assert_eq!(launcher.run(0, &config), Some(Action::OpenPath(PathBuf::from(
+                format!("shell:{}", norbanner_shell::desktop_items::RECYCLE_BIN)
+            ))));
+            assert!(!matches!(launcher.items[0].kind, Kind::App(_)));
+        }
+        assert!(recycle_bin_result("").is_none());
+        assert!(recycle_bin_result("spotify").is_none());
+    }
 
     #[test]
     fn launcher_catalogue_updates_existing_search_without_reopening() {
