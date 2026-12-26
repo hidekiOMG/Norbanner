@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use norbanner_config::Config;
@@ -29,6 +29,89 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 /// The shell is installed next to this app.
 fn shell_exe() -> io::Result<PathBuf> {
     Ok(env::current_exe()?.with_file_name("norbanner.exe"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ShellState {
+    Running,
+    Stopped,
+    Busy,
+    Other,
+}
+
+fn classify_shell(window_matches: Option<bool>, process_exists: bool) -> ShellState {
+    match window_matches {
+        Some(true) => ShellState::Running,
+        Some(false) => ShellState::Other,
+        None if process_exists => ShellState::Busy,
+        None => ShellState::Stopped,
+    }
+}
+
+fn belongs_to(shell: &Path, observed: &Path) -> bool {
+    shell.to_string_lossy().trim_start_matches(r"\\?\")
+        .eq_ignore_ascii_case(observed.to_string_lossy().trim_start_matches(r"\\?\"))
+}
+
+fn shell_state(shell: &Path) -> ShellState {
+    let window_matches = shell_link::window().map(|hwnd| {
+        shell_link::window_executable(hwnd).is_some_and(|path| belongs_to(shell, &path))
+    });
+    let process_exists = window_matches.is_none() && shell_link::is_executable_running(shell);
+    classify_shell(window_matches, process_exists)
+}
+
+#[tauri::command]
+async fn get_shell_state() -> Result<ShellState, String> {
+    let shell = shell_exe().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || Ok(shell_state(&shell)))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_shell_running(running: bool) -> Result<ShellState, String> {
+    let shell = shell_exe().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        static TRANSITION: Mutex<()> = Mutex::new(());
+        let _guard = TRANSITION.try_lock().map_err(|_| "Shell transition in progress")?;
+        let before = shell_state(&shell);
+        let desired = if running { ShellState::Running } else { ShellState::Stopped };
+        if before == desired {
+            return Ok(before);
+        }
+        match (running, before) {
+            (true, ShellState::Stopped) => {
+                let config = norbanner_config::default_path();
+                if !config.is_file() || !shell.is_file() {
+                    return Err("The matching portable executable or configuration is missing.".into());
+                }
+                Command::new(&shell).env("NORBANNER_CONFIG", config)
+                    .spawn().map_err(|e| e.to_string())?;
+            }
+            (false, ShellState::Running) => {
+                let hwnd = shell_link::window().ok_or("Shell already closed.")?;
+                let same = shell_link::window_executable(hwnd)
+                    .is_some_and(|path| belongs_to(&shell, &path));
+                if !same || shell_link::send_to(hwnd, "quit") != Some(1) {
+                    return Err("Could not request a graceful exit from this copy of Norbanner.".into());
+                }
+            }
+            (_, ShellState::Other) => return Err("Another copy of Norbanner is running.".into()),
+            _ => return Err("Norbanner is starting or closing. Try again in a moment.".into()),
+        }
+        let until = Instant::now() + Duration::from_secs(12);
+        loop {
+            let state = shell_state(&shell);
+            if state == desired {
+                return Ok(state);
+            }
+            if state == ShellState::Other || Instant::now() >= until {
+                return Err("Norbanner did not reach the requested state. Check again.".into());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -670,19 +753,22 @@ fn show_window(app: &AppHandle) {
 fn main() {
     let install = env::args().any(|arg| arg == INSTALL_ARG);
     let background = install || env::args().any(|arg| arg == UPDATE_ARG);
-    // This experimental Settings executable must inherit the test config from
-    // the running experimental shell. Never read the installed shell's file or
-    // start an official installer from the portable test.
-    if background || !env::var_os("NORBANNER_CONFIG").is_some_and(|path| Path::new(&path).is_file()) {
+    // Portable Settings can open independently, but never use an unrelated
+    // installation's configuration or start the official updater.
+    if background {
         return;
     }
-    // The Start menu entry opens this app: it also brings back a shell the user quit.
-    if !background
-        && !shell_link::is_running()
-        && let Err(error) = shell_exe().and_then(|shell| Command::new(shell).spawn())
+    if env::var_os("NORBANNER_CONFIG").is_none()
+        && let Ok(exe) = env::current_exe()
+        && let Some(config) = norbanner_config::adjacent_config(&exe)
     {
-        eprintln!("norbanner-settings: could not start the shell: {error}");
+        // SAFETY: Before Tauri or other worker threads start.
+        unsafe { env::set_var("NORBANNER_CONFIG", config); }
     }
+    if !env::var_os("NORBANNER_CONFIG").is_some_and(|path| Path::new(&path).is_file()) {
+        return;
+    }
+    // Opening Settings itself must not restart a deliberately stopped shell.
     let result = tauri::Builder::default()
         // First, so a second launch exits before doing anything else.
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
@@ -709,6 +795,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
+            get_shell_state,
+            set_shell_running,
             default_config,
             set_config,
             get_autostart,
@@ -767,4 +855,16 @@ mod tests {
         assert!(read_config(&path).is_err());
         let _ = fs::remove_file(path);
     }
+}
+
+
+#[cfg(test)]
+#[test]
+fn shell_lifecycle_identity_and_state() {
+    assert_eq!(classify_shell(Some(true), true), ShellState::Running);
+    assert_eq!(classify_shell(Some(false), true), ShellState::Other);
+    assert_eq!(classify_shell(None, true), ShellState::Busy);
+    assert_eq!(classify_shell(None, false), ShellState::Stopped);
+    assert!(belongs_to(Path::new(r"C:\Norbanner\Norbanner.exe"), Path::new(r"\\?\c:\norbanner\norbanner.exe")));
+    assert!(!belongs_to(Path::new(r"C:\Norbanner\norbanner.exe"), Path::new(r"C:\Other\norbanner.exe")));
 }

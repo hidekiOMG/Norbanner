@@ -4,7 +4,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   checkUpdate, defaultConfig, forgetWallpaperPreview, getAutostart, installUpdate, loadConfig, loadWallpaperPreview, listFonts, logoPreview, merge,
-  editDesktop, openReleaseNotes, openRepository, pickLogo, saveConfig, schemePreview, setAutostart,
+  editDesktop, openReleaseNotes, openRepository, pickLogo, saveConfig, schemePreview, setAutostart, getShellState, setShellRunning, type ShellState,
   DESKTOP_ICON_SIZES, HOVER_EFFECTS, LYRICS_ANIMATIONS, VARIANTS, type Config, type DesktopIconSize, type HoverEffect, type LyricsAnimation, type Palette, type Patch, type UpdateInfo,
 } from "./config";
 import { Card, ColourInput, ListEditor, Row, Segmented, Select, Slider, Stepper, SubRow, Toggle, VisualChoices } from "./controls";
@@ -145,6 +145,10 @@ export function App() {
   const [palette, setPalette] = useState<Palette | null>(null);
   const [autostart, setAutostartState] = useState<boolean | undefined>(undefined);
   const [section, setSection] = useState<Section>("wallpaper");
+  const [shellState, setShellState] = useState<ShellState | null>(null);
+  const [shellBusy, setShellBusy] = useState(false);
+  const shellBusyRef = useRef(false);
+  const shellPollGeneration = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [wallpaper, setWallpaper] = useState<string | null>(null);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
@@ -176,6 +180,28 @@ export function App() {
     loadWallpaperPreview().then(setWallpaper);
     getVersion().then(setVersion).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (section !== "general") return;
+    let active = true;
+    let polling = false;
+    const poll = async () => {
+      if (polling || shellBusyRef.current) return;
+      polling = true;
+      const generation = shellPollGeneration.current;
+      try {
+        const state = await getShellState();
+        if (active && generation === shellPollGeneration.current) setShellState(state);
+      } catch {
+        if (active && generation === shellPollGeneration.current) setShellState(null);
+      } finally {
+        polling = false;
+      }
+    };
+    void poll();
+    const interval = window.setInterval(poll, 2000);
+    return () => { active = false; window.clearInterval(interval); };
+  }, [section]);
 
   // Back in Settings after changing the wallpaper elsewhere: show the new one
   // and the colours made from it.
@@ -328,6 +354,31 @@ export function App() {
     }, 140);
   }, [t]);
 
+  const changeShell = useCallback(async (running: boolean) => {
+    if (shellBusyRef.current) return;
+    shellBusyRef.current = true;
+    ++shellPollGeneration.current;
+    setShellBusy(true);
+    try {
+      window.clearTimeout(timer.current);
+      const send = pending.current;
+      pending.current = {};
+      const save = saveQueue.current.then(async () => {
+        if (Object.keys(send).length) setConfigState(await saveConfig(send));
+      });
+      saveQueue.current = save.catch(() => {});
+      await save;
+      setShellState(await setShellRunning(running));
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+      try { setShellState(await getShellState()); } catch { setShellState(null); }
+    } finally {
+      shellBusyRef.current = false;
+      setShellBusy(false);
+    }
+  }, []);
+
   const jumpTo = useCallback((next: Section, target?: string) => {
     setSearchOpen(false);
     setSearch("");
@@ -424,6 +475,7 @@ export function App() {
     { section: "sound", label: t.hideDelay, available: config.osd.enabled, target: "osd", keywords: "hide delay ocultar retraso" },
     { section: "sound", label: t.brightness, available: config.osd.enabled, target: "osd", keywords: "brightness brillo" },
     { section: "sound", label: t.mixer, available: config.osd.enabled, hint: t.mixerHint, target: "osd", keywords: "mixer mezclador volumen apps" },
+    { section: "sound", label: t.osdSide, available: config.osd.enabled, hint: t.osdSideHint, target: "osd", keywords: "side left right lado izquierda derecha" },
     { section: "sound", label: t.osdPosition, available: config.osd.enabled, hint: t.osdPositionHint, target: "osd", keywords: "position posición borde edge arriba abajo top bottom" },
     { section: "panels", label: t.session, hint: t.sessionHint, target: "session", keywords: "session sesion power apagar control centre centro wifi bluetooth temporizador timer bloquear" },
     { section: "desktop", label: t.editDesktop, target: "desktop", keywords: "edit desktop editar escritorio" },
@@ -460,6 +512,7 @@ export function App() {
     { section: "look", label: t.shutdownAnimation, target: "animations", keywords: "shutdown apagado animacion" },
     { section: "plugins", label: t.pluginsAdd, hint: t.pluginsHint, target: "plugins-add", keywords: "plugins github repository repositorio aplicacion extension" },
     { section: "plugins", label: t.pluginsMine, target: "plugins-list", keywords: "plugins installed instalados" },
+    { section: "general", label: t.shellControl, hint: t.shellControlHint, target: "shell-lifecycle", keywords: "start stop exit iniciar salir volver windows norbanner" },
     { section: "general", label: t.language, target: "general", keywords: "language idioma idiomas" },
     { section: "general", label: t.autostart, target: "general", keywords: "autostart inicio windows" },
     { section: "bar", label: t.replaceTaskbar, target: "bar-position", keywords: "taskbar barra tareas windows" },
@@ -1037,6 +1090,15 @@ export function App() {
           <Toggle label={t.mixer} checked={config.osd.enableMixer ?? true}
             onChange={(enableMixer) => change({ osd: { enableMixer } })} />
         </SubRow>
+        <SubRow open={config.osd.enabled} label={t.osdSide} hint={t.osdSideHint}>
+          <Segmented<"auto" | "left" | "right"> label={t.osdSide} value={config.osd.side ?? "auto"}
+            options={[
+              { value: "auto", label: t.osdAuto },
+              { value: "left", label: t.osdLeft },
+              { value: "right", label: t.osdRight },
+            ]}
+            onChange={(side) => change({ osd: { side } })} />
+        </SubRow>
         <SubRow open={config.osd.enabled} label={t.osdPosition} hint={t.osdPositionHint}>
           <Segmented<"top" | "center" | "bottom"> label={t.osdPosition} value={config.osd.position ?? "center"}
             options={[
@@ -1093,6 +1155,15 @@ export function App() {
       </Card>
     </>,
     general: <>
+      <Card id="shell-lifecycle" title={t.shellControl} hint={t.shellControlHint}>
+        <Row label={shellBusy || shellState === "busy" ? t.shellBusy : shellState === "running" ? t.shellRunning : shellState === "stopped" ? t.shellStopped : shellState === "other" ? t.shellOther : t.shellUnknown}>
+          <button type="button" className="tonal-button"
+            disabled={shellBusy || (shellState !== "running" && shellState !== "stopped")}
+            onClick={() => void changeShell(shellState === "stopped")}>
+            {shellState === "running" ? t.shellStop : t.shellStart}
+          </button>
+        </Row>
+      </Card>
       <Card id="general">
         <Row label={t.language}>
           <Select label={t.language} value={config.general.language}

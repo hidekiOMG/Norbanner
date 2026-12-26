@@ -103,6 +103,14 @@ unsafe extern "system" fn console_control(ctrl_type: u32) -> BOOL {
 }
 
 fn main() -> Result<()> {
+    // Bind portable launches to their own existing configuration, before spawning threads.
+    if env::var_os("NORBANNER_CONFIG").is_none()
+        && let Ok(exe) = env::current_exe()
+        && let Some(config) = norbanner_config::adjacent_config(&exe)
+    {
+        // SAFETY: The process has not started its workers yet.
+        unsafe { env::set_var("NORBANNER_CONFIG", config); }
+    }
     // Suppress system modal error dialogs from third-party shell extensions.
     // SAFETY: Affects the process error mode only.
     unsafe {

@@ -2921,6 +2921,27 @@ impl App {
             )
         };
         let wallpaper_changed = wallpaper(&config) != wallpaper(&self.config);
+        let indicator_moved = config.bar.side != self.config.bar.side
+            || config.osd.position != self.config.osd.position
+            || crate::screen::indicator_edge(config.bar.side, &config.osd.side)
+                != crate::screen::indicator_edge(self.config.bar.side, &self.config.osd.side);
+        if indicator_moved {
+            let now = Instant::now();
+            for screen in &mut self.screens {
+                if drawer_visible(&screen.osd, now) || drawer_visible(&screen.mixer, now) {
+                    screen.drag = None;
+                    screen.pressed = None;
+                }
+                screen.osd.close_now();
+                screen.mixer.close_now();
+                screen.osd_dwell = None;
+                screen.osd_state.until = None;
+                screen.hits.clear();
+                screen.placements.osd_open = Default::default();
+                screen.placements.mixer_open = Default::default();
+                screen.dirty = true;
+            }
+        }
         self.config = config;
         if desktop_changed {
             self.desk_note = None;
@@ -5827,10 +5848,6 @@ impl App {
             }
             Action::OpenSettings => {
                 self.close_keyboard_drawers();
-                if !self.config.launcher.settings_seen {
-                    // Found: its button in the launcher stops glowing.
-                    self.save_config(|c| c.launcher.settings_seen = true);
-                }
                 if !settings_dev_server_available() {
                     norbanner_shell::log::line(
                         "Settings dev server is unavailable; opening shell configuration",
@@ -6795,12 +6812,6 @@ impl App {
                 }
                 if self.screens.iter().any(|s| s.launcher.wanted) {
                     self.request_wall_thumbs();
-                }
-                // The launcher's Settings button breathes until it is used.
-                if !self.config.launcher.settings_seen {
-                    for screen in &mut self.screens {
-                        screen.dirty |= screen.launcher.wanted;
-                    }
                 }
                 self.poll_pointer();
                 self.desk_poll();
@@ -7903,7 +7914,7 @@ impl App {
                 let (w, _) = p.size;
                 let open = p.osd_open;
                 let shown = if screen.osd.wanted { open.w } else { 0.0 };
-                let on_left = crate::screen::indicator_edge(config.bar.side) == Edge::Left;
+                let on_left = crate::screen::indicator_edge(config.bar.side, &config.osd.side) == Edge::Left;
                 let shared = if on_left {
                     screen.left_shared
                 } else {
@@ -7920,7 +7931,7 @@ impl App {
                     } else {
                         x >= mix.x - 8.0
                     };
-                    (at_edge && y >= open.y && y <= open.bottom())
+                    (open.w > 0.0 && open.h > 0.0 && at_edge && y >= open.y && y <= open.bottom())
                         || (mixing && at_mixer && y >= mix.y - 8.0 && y <= mix.bottom() + 8.0)
                 });
                 // Only resting at the edge counts, not crossing it to another

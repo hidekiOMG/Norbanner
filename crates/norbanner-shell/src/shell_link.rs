@@ -5,7 +5,7 @@
 //! hidden control window, so a command line like
 //! `norbanner shell drawers toggle launcher` works from any script.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows::{
     Win32::{
@@ -22,7 +22,7 @@ use windows::{
             },
         },
         UI::WindowsAndMessaging::{
-            FindWindowW, PostMessageW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
+            FindWindowW, GetWindowThreadProcessId, PostMessageW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
             SendMessageTimeoutW, WM_COPYDATA,
         },
     },
@@ -105,6 +105,26 @@ pub fn is_executable_running(executable: &Path) -> bool {
     }
 }
 
+/// Resolve the executable owning this specific control window.
+pub fn window_executable(hwnd: HWND) -> Option<PathBuf> {
+    let mut pid = 0;
+    // SAFETY: The API writes a PID into our local variable; every opened handle is closed.
+    unsafe {
+        if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 || pid == 0 {
+            return None;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buffer = vec![0u16; 32768];
+        let mut len = buffer.len() as u32;
+        let result = QueryFullProcessImageNameW(
+            process, PROCESS_NAME_FORMAT(0), PWSTR(buffer.as_mut_ptr()), &mut len,
+        );
+        let _ = CloseHandle(process);
+        result.ok()?;
+        Some(PathBuf::from(String::from_utf16_lossy(&buffer[..len as usize])))
+    }
+}
+
 /// Asks the shell, if running, to reload `shell.json`.
 pub fn notify_config_changed() {
     if let Some(shell) = window() {
@@ -120,7 +140,11 @@ pub fn notify_config_changed() {
 /// shell. Returns the shell's reply code: 0 unknown command, 1 done; `None`
 /// when no shell is running or it did not answer within a second.
 pub fn send(command: &str) -> Option<isize> {
-    let shell = window()?;
+    send_to(window()?, command)
+}
+
+/// Send to the specific control window whose owner the caller verified.
+pub fn send_to(shell: HWND, command: &str) -> Option<isize> {
     let bytes = command.as_bytes();
     let data = COPYDATASTRUCT {
         dwData: COMMAND_TAG,

@@ -1719,14 +1719,15 @@ pub fn scroll_mark(ui: &mut Ui, area: Rect, first: usize, shown: usize, total: u
     );
 }
 
-/// How lit the Settings button is now (0–1), breathing every 1.6 s.
-fn settings_pulse(now: std::time::Instant) -> f32 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    let t = now.duration_since(*START.get_or_init(|| now)).as_secs_f32();
-    0.5 - 0.5 * (t * std::f32::consts::TAU / 1.6).cos()
+/// Keep the footer focused on system settings and the existing control centre.
+fn footer_buttons(session_enabled: bool) -> Vec<(char, Action)> {
+    let mut buttons = vec![(icons::SETTINGS, Action::OpenPath(PathBuf::from("ms-settings:")))];
+    if session_enabled {
+        buttons.push((icons::POWER_SETTINGS_NEW, Action::ToggleSession));
+    }
+    buttons
 }
-
-/// The account on the left; tools, files, settings and power on the right.
+ 
 fn strip(ui: &mut Ui, rect: Rect, m: &Metrics) {
     let t = *ui.t;
     let pal = *ui.pal;
@@ -1747,82 +1748,38 @@ fn strip(ui: &mut Ui, rect: Rect, m: &Metrics) {
         );
     }
     let name = ui.state.user_name.clone();
-    let buttons = [
-        (icons::SCREENSHOT_REGION, Action::Screenshot),
-        (icons::CONTENT_PASTE, Action::ClipboardHistory),
-        (icons::MOOD, Action::EmojiPanel),
-        (
-            icons::FOLDER,
-            Action::OpenPath(PathBuf::from("explorer.exe")),
-        ),
-        (icons::SETTINGS, Action::OpenSettings),
-        // Back to Windows as it was (asks first).
-        (icons::LOGOUT, Action::ReturnToWindows),
-        (icons::POWER_SETTINGS_NEW, Action::ToggleSession),
-    ];
+    let buttons = footer_buttons(ui.config.session.enabled);
     let gap = 4.0 * m.d;
-    let total = buttons.len() as f32 * (side + gap) - gap + 10.0 * m.d;
+    let total = buttons.len() as f32 * (side + gap) - gap;
     ui.p.text(
         &name,
-        Rect::new(
-            avatar.right() + 10.0 * m.d,
-            rect.y,
-            rect.w - side - 20.0 * m.d - total,
-            rect.h,
-        ),
+        Rect::new(avatar.right() + 10.0 * m.d, rect.y,
+            (rect.w - side - 20.0 * m.d - total).max(0.0), rect.h),
         TextStyle::new(t.font.smaller).weight(600.0),
         pal.on_surface,
     );
     let mut x = rect.right() - total;
-    for (k, (glyph, action)) in buttons.into_iter().enumerate() {
-        // A thin divider between the tools and the system buttons.
-        if k == 3 {
-            ui.p.rect(
-                Rect::new(x + 4.0 * m.d, cy - side * 0.3, 1.0, side * 0.6),
-                0.0,
-                pal.outline_variant,
-            );
-            x += 10.0 * m.d;
-        }
+    for (glyph, action) in buttons {
         let r = Rect::new(x, cy - side / 2.0, side, side);
         let hovered = ui.hovered(r);
-        // Settings breathes until it has been opened once: the gear itself
-        // fills, takes the accent, turns a little and glows (a halo of the
-        // same glyph), with no box behind it.
-        let beckon = glyph == icons::SETTINGS && !ui.config.launcher.settings_seen;
         if hovered {
             ui.p.rect(r, t.rounding.small, pal.on_surface.with_alpha(0.08));
         }
         ui.click(r, action);
-        let (icx, size) = (r.center().0, side * 0.56);
-        if beckon {
-            let pulse = settings_pulse(ui.now);
-            let ink = pal.on_surface.mix(pal.primary, 0.35 + 0.65 * pulse);
-            ui.p.rotated(pulse * 45.0, icx, cy, |p| {
-                for (grow, alpha) in [(1.5, 0.12), (1.3, 0.2), (1.14, 0.3)] {
-                    p.icon(
-                        glyph,
-                        icx,
-                        cy,
-                        size * (1.0 + (grow - 1.0) * pulse),
-                        1.0,
-                        pal.primary.with_alpha(alpha * pulse),
-                    );
-                }
-                p.icon(glyph, icx, cy, size * (1.0 + 0.08 * pulse), pulse, ink);
-            });
-        } else {
-            ui.p.icon(
-                glyph,
-                icx,
-                cy,
-                size,
-                0.0,
-                if hovered { pal.primary } else { pal.on_surface },
-            );
-        }
+        ui.p.icon(glyph, r.center().0, cy, side * 0.56, 0.0,
+            if hovered { pal.primary } else { pal.on_surface });
         x += side + gap;
     }
+}
+
+#[cfg(test)]
+#[test]
+fn launcher_footer_system_settings_and_existing_session() {
+    let buttons = footer_buttons(true);
+    assert_eq!(buttons.len(), 2);
+    assert_eq!(buttons[0].1, Action::OpenPath(PathBuf::from("ms-settings:")));
+    assert_eq!(buttons[1].1, Action::ToggleSession);
+    assert_eq!(footer_buttons(false).len(), 1);
 }
 
 #[cfg(test)]

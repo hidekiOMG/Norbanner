@@ -254,14 +254,14 @@ pub enum BarDrop {
     Folder(usize),
 }
 
-/// The screen edge the volume and brightness sliders use: the right one, or
-/// the left one when the bar is on the right, so they never share a side.
+/// Resolve the preferred lateral edge without ever sharing a vertical taskbar's edge.
 #[must_use]
-pub fn indicator_edge(bar: Side) -> Edge {
-    if bar == Side::Right {
-        Edge::Left
-    } else {
-        Edge::Right
+pub fn indicator_edge(bar: Side, preferred: &str) -> Edge {
+    match bar {
+        Side::Right => Edge::Left,
+        Side::Left => Edge::Right,
+        _ if preferred == "left" => Edge::Left,
+        _ => Edge::Right,
     }
 }
 
@@ -934,7 +934,8 @@ impl Screen {
         let session_p = self.session.progress(now);
         // The session bubble comes out beside the control capsule; without one
         // in the bar, on the edge the sliders use.
-        let side_edge = indicator_edge(config.bar.side);
+        let side_edge = indicator_edge(config.bar.side, &config.osd.side);
+        let session_edge = indicator_edge(config.bar.side, "auto");
         let (session_place, session_apart) = match self.bar_state.power {
             Some(button) => {
                 let along = hug(button, across(sh, sw));
@@ -947,12 +948,12 @@ impl Screen {
                 )
             }
             None => (
-                place(inner, side_edge, center_y, sw, sh, session_p, radius, k),
+                place(inner, session_edge, center_y, sw, sh, session_p, radius, k),
                 true,
             ),
         };
         // The OSD sits beside a session menu on that edge when both are open.
-        let session_room = if session_apart {
+        let session_room = if session_apart && session_edge == side_edge {
             sw * session_p.clamp(0.0, 1.0)
         } else {
             0.0
@@ -2176,5 +2177,17 @@ mod rounded_glass_mask_tests {
         let blob = Blob { rect: Rect::new(0.0, 0.0, 100.0, 80.0), radius: 0.0 };
         let inner = Rect::new(10.0, 10.0, 80.0, 60.0);
         assert_eq!(rounded_glass_mask(blob, inner), vec![inner]);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn osd_side_resolves_all_bar_positions() {
+    for preference in ["auto", "left", "right"] {
+        assert_eq!(indicator_edge(Side::Left, preference), Edge::Right);
+        assert_eq!(indicator_edge(Side::Right, preference), Edge::Left);
+        for bar in [Side::Top, Side::Bottom] {
+            assert_eq!(indicator_edge(bar, preference), if preference == "left" { Edge::Left } else { Edge::Right });
+        }
     }
 }

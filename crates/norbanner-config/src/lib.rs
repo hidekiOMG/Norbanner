@@ -436,6 +436,8 @@ section!(
         enable_microphone: bool = false,
         /// Each app's volume beside the main one, as Windows' mixer.
         enable_mixer: bool = true,
+        /// Preferred lateral edge (auto, left, right); a vertical bar takes priority.
+        side: String = "auto".into(),
         /// Where along the edge they come out, and so where resting the
         /// pointer opens them: `top`, `center` or `bottom`.
         position: String = "center".into(),
@@ -1074,6 +1076,9 @@ impl Config {
         ) {
             self.dashboard.lyrics_animation = "sweep".into();
         }
+        if !matches!(self.osd.side.as_str(), "auto" | "left" | "right") {
+            self.osd.side = "auto".into();
+        }
         if !matches!(self.osd.position.as_str(), "top" | "center" | "bottom") {
             self.osd.position = "center".into();
         }
@@ -1126,6 +1131,12 @@ impl Config {
         self.version = CURRENT_VERSION;
         self
     }
+}
+
+/// Existing portable configuration next to an executable.
+pub fn adjacent_config(executable: &Path) -> Option<PathBuf> {
+    let config = executable.parent()?.join("shell.json");
+    config.is_file().then_some(config)
 }
 
 /// `%APPDATA%\Norbanner\shell.json`, or `NORBANNER_CONFIG` when set (handy for
@@ -1641,4 +1652,18 @@ mod tests {
         assert_eq!(parse_hex("#9ccbfb"), Some(0x9ccbfb));
         assert_eq!(parse_hex("zz"), None);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn osd_side_defaults_and_preserves_valid_preferences() {
+    let mut config = Config::default();
+    let mut old = serde_json::to_value(&config).unwrap();
+    old["osd"].as_object_mut().unwrap().remove("side");
+    let loaded: Config = serde_json::from_value(old).unwrap();
+    assert_eq!(loaded.osd.side, "auto");
+    config.osd.side = "left".into();
+    assert_eq!(config.clone().sanitized().osd.side, "left");
+    config.osd.side = "invalid".into();
+    assert_eq!(config.sanitized().osd.side, "auto");
 }

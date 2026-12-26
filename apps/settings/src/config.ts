@@ -116,6 +116,8 @@ export interface Config {
     enabled: boolean; hideDelay: number; enableBrightness: boolean; enableMicrophone: boolean;
     /** Each app's volume beside the main one. */
     enableMixer?: boolean;
+    /** Preferred lateral edge; vertical bars take priority. */
+    side?: "auto" | "left" | "right";
     /** Where along the edge the sliders come out. */
     position?: "top" | "center" | "bottom";
   };
@@ -207,6 +209,9 @@ export const listFonts = () => invoke<string[]>("list_fonts");
 export const logoPreview = (path: string) => invoke<string | null>("logo_preview", { path });
 export const getAutostart = () => invoke<boolean>("get_autostart");
 export const setAutostart = (enabled: boolean) => invoke<void>("set_autostart", { enabled });
+export type ShellState = "running" | "stopped" | "busy" | "other";
+export const getShellState = () => invoke<ShellState>("get_shell_state");
+export const setShellRunning = (running: boolean) => invoke<ShellState>("set_shell_running", { running });
 
 export interface UpdateInfo {
   version: string;
