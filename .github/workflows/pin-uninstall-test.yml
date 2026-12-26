@@ -1,8 +1,8 @@
-name: Norbanner 0.2.10 - Recycle Bin and instant fullscreen
+name: Norbanner 0.2.10 - Continuous control centre capsule hover
 
 on:
   push:
-    branches: [recycle-bin-fullscreen-0.2.10]
+    branches: [control-centre-hover-continuity-0.2.10]
   workflow_dispatch:
 
 permissions:
@@ -179,7 +179,7 @@ jobs:
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Norbanner-0.2.10-Recycle-Bin-Fullscreen-Test
+          name: Norbanner-0.2.10-Control-Centre-Hover-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

@@ -156,6 +156,8 @@ const START_GRACE: Duration = Duration::from_millis(600);
 /// leaves them.
 const KEYBOARD_SHOWN: Duration = Duration::from_millis(1600);
 const KEYBOARD_LEFT: Duration = Duration::from_millis(500);
+/// A brief gap crossing from the status capsule to its panel must not blink.
+const CONTROL_CENTRE_LEAVE: Duration = Duration::from_millis(180);
 /// How long that is: longer than crossing to the other monitor takes.
 const EDGE_DWELL: Duration = Duration::from_millis(280);
 /// How long the pointer rests at the sliders' edge before they come out.
@@ -1213,25 +1215,50 @@ fn dashboard_hover_wait(
     Some(delay.saturating_sub(now.saturating_duration_since(started)))
 }
 
-/// Hover never takes focus; a click pins separately. Closing deliberately
-/// suppresses the hover until the pointer leaves the activation region.
-fn control_centre_hover(
-    dismissed: &mut bool,
-    over_button: bool,
-    over_panel: bool,
-    held: bool,
-    blocked: bool,
+/// Hover belongs to the entire rendered capsule, not its individual click
+/// targets. In particular, keyboard and microphone cells still have their
+/// dedicated click actions, but are not holes in the hover region.
+fn control_centre_capsule_hover(
+    bar_shown: bool,
+    capsule: Option<norbanner_core::geom::Rect>,
+    pointer: Option<(f32, f32)>,
 ) -> bool {
-    if !over_button {
-        *dismissed = false;
-    }
-    !blocked && !*dismissed && (over_button || over_panel || held)
+    bar_shown && capsule.is_some_and(|r| pointer.is_some_and(|(x, y)| r.contains(x, y)))
 }
 
-/// Use exactly the same topmost click target as the mouse click handler.
-/// Dedicated language and microphone hits must take precedence.
-fn control_centre_hover_hit(hit: Option<&HitKind>) -> bool {
-    matches!(hit, Some(HitKind::Click(Action::ToggleSession)))
+/// Hover never takes focus; a click pins separately. Explicit dismissal and
+/// other drawers take precedence over the short pointer-crossing grace.
+fn control_centre_hover(
+    dismissed: &mut bool,
+    left_since: &mut Option<Instant>,
+    was_open: bool,
+    over_capsule: bool,
+    inside: bool,
+    blocked: bool,
+    now: Instant,
+) -> bool {
+    if !over_capsule {
+        *dismissed = false;
+    }
+    if blocked || *dismissed {
+        *left_since = None;
+        return false;
+    }
+    if inside {
+        *left_since = None;
+        return true;
+    }
+    if !was_open {
+        *left_since = None;
+        return false;
+    }
+    let since = *left_since.get_or_insert(now);
+    if now.saturating_duration_since(since) < CONTROL_CENTRE_LEAVE {
+        true
+    } else {
+        *left_since = None;
+        false
+    }
 }
 
 /// Whether the bar's app `app_id` (a lowercase program path, or
@@ -4269,6 +4296,7 @@ impl App {
             screen.session.set(true, scale, now);
             screen.session_pinned = true;
             screen.session_dismissed = false;
+            screen.session_left_since = None;
             self.session.focused = None;
         }
         screen.set_activatable(true);
@@ -4300,6 +4328,7 @@ impl App {
             }
             screen.session.set(false, scale, now);
             screen.session_pinned = false;
+            screen.session_left_since = None;
             screen.wifi.set(false, scale, now);
             screen.bluetooth.set(false, scale, now);
             screen.battery.set(false, scale, now);
@@ -4462,10 +4491,39 @@ impl App {
         }
     }
 
+    /// A dedicated click inside the status capsule should not reopen the
+    /// hover centre until the cursor leaves that capsule. This also covers
+    /// quick clicks before a hover-open has had time to happen.
+    fn suppress_status_capsule_hover(&mut self) -> bool {
+        let persistent = self.config.bar.persistent;
+        let mut point = POINT::default();
+        // SAFETY: Read the live pointer, not cached hits from another display.
+        if unsafe { GetCursorPos(&mut point) }.is_err() {
+            return false;
+        }
+        let Some(screen) = self.screens.iter_mut().find(|s|
+            point.x >= s.rect.left && point.x < s.rect.right
+                && point.y >= s.rect.top && point.y < s.rect.bottom
+        ) else {
+            return false;
+        };
+        let pointer = screen.to_logical(point.x - screen.rect.left, point.y - screen.rect.top);
+        if control_centre_capsule_hover(
+            persistent || screen.bar_hovered, screen.bar_state.power, Some(pointer),
+        ) {
+            screen.session_dismissed = true;
+            screen.session_left_since = None;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Opens the keyboard languages on the pointer's screen, or closes them.
     /// They never take the focus: the window in front is the one that
     /// changes language.
     fn toggle_keyboard(&mut self) {
+        self.suppress_status_capsule_hover();
         if self.screens.iter().any(|s| s.keyboard.wanted) {
             self.close_keyboard_languages();
             return;
@@ -5557,7 +5615,15 @@ impl App {
             }
             Action::OpenNetworkSettings => open_uri("ms-settings:network"),
             Action::OpenBluetoothSettings => open_uri("ms-settings:bluetooth"),
-            Action::OpenSoundSettings => open_uri("ms-settings:sound"),
+            Action::OpenSoundSettings => {
+                // The microphone indicator keeps its own action; yield the
+                // centre cleanly instead of leaving it open over Settings.
+                if self.suppress_status_capsule_hover() {
+                    self.prepare_primary_panel();
+                    self.return_focus();
+                }
+                open_uri("ms-settings:sound");
+            }
             Action::OpenPowerSettings => {
                 self.close_battery();
                 open_uri("ms-settings:powersleep");
@@ -8062,32 +8128,34 @@ impl App {
                     }
                 }
             }
-            // The entire grouped click region opens on hover, without a
-            // second geometry or a timer. Language and microphone keep their
-            // own actions and never trigger the centre.
+            // Hover the actual status capsule, including language, microphone,
+            // all current/future enabled indicators and the intervening padding.
+            // Hit ordering is only for clicks; it cannot close a hovered centre.
             if !screen.session.wanted {
                 screen.session_pinned = false;
             }
-            if !screen.session_pinned {
+            if screen.session_pinned {
+                screen.session_left_since = None;
+            } else {
                 let bar_shown = config.bar.persistent || screen.bar_hovered;
-                let on_capsule = bar_shown && screen.bar_state.power
-                    .is_some_and(|r| pointer.is_some_and(|(x, y)| r.contains(x, y)));
-                let over_button = on_capsule && pointer.is_some_and(|(x, y)| {
-                    control_centre_hover_hit(screen.hit_at(x, y, |k| matches!(k, HitKind::Click(_)))
-                        .map(|hit| &hit.kind))
-                });
+                let over_capsule = control_centre_capsule_hover(
+                    bar_shown, screen.bar_state.power, pointer,
+                );
                 let over_panel = screen.session.wanted && free_for(BarSpot::Power)
-                    && (!on_capsule || over_button)
-                    && (spot == Some(BarSpot::Power)
-                        || bubble_reached(pointer, p.session.content, screen.bar_state.power, bar_edge));
+                    && bubble_reached(pointer, p.session.content, screen.bar_state.power, bar_edge);
                 let held = screen.session.wanted && screen.drag.is_some();
-                let busy = !config.session.enabled || carrying
+                let busy = !config.session.enabled || carrying || screen.covered
                     || drawer_visible(&screen.bluetooth, now) || drawer_visible(&screen.battery, now)
                     || drawer_visible(&screen.wifi, now) || side_visible || dashboard_visible
                     || drawer_visible(&screen.keyboard, now) || launcher_blocks
-                    || (!screen.session.wanted && over_button && mouse_button_held());
+                    // Switch to another bar bubble immediately, not after the
+                    // crossing grace. A held slider is still allowed to finish.
+                    || (!held && (pointer.is_none() || !free_for(BarSpot::Power)))
+                    || (!screen.session.wanted && over_capsule && mouse_button_held());
                 let want = control_centre_hover(
-                    &mut screen.session_dismissed, over_button, over_panel, held, busy,
+                    &mut screen.session_dismissed, &mut screen.session_left_since,
+                    screen.session.wanted, over_capsule,
+                    over_capsule || over_panel || held, busy, now,
                 );
                 if want != screen.session.wanted {
                     wanted_session |= want;
@@ -8550,8 +8618,8 @@ impl App {
             || self.state.bt_panel.searching
             || self.state.bt_panel.busy.is_some()
             || launcher
-            // The control centre that the pointer opened: it closes as soon
-            // as the pointer leaves, however it leaves.
+            // Keep polling only for an open unpinned centre: this also
+            // completes the short leave grace even if the pointer stops.
             || self
                 .screens
                 .iter()
@@ -8795,24 +8863,58 @@ mod tests {
 
     #[test]
     fn control_centre_hover_open_dismiss_and_leave() {
+        let now = Instant::now();
         let mut dismissed = false;
-        assert!(control_centre_hover(&mut dismissed, true, false, false, false));
-        assert!(control_centre_hover(&mut dismissed, false, true, false, false));
-        assert!(control_centre_hover(&mut dismissed, false, false, true, false));
+        let mut left = None;
+        assert!(control_centre_hover(&mut dismissed, &mut left, false, true, true, false, now));
+        // Moving through any status child, into the panel, or holding its
+        // slider is still inside; no leave clock starts.
+        assert!(control_centre_hover(&mut dismissed, &mut left, true, true, true, false, now));
+        assert!(control_centre_hover(&mut dismissed, &mut left, true, false, true, false, now));
+        assert!(left.is_none());
         dismissed = true;
-        assert!(!control_centre_hover(&mut dismissed, true, false, false, false));
-        assert!(!control_centre_hover(&mut dismissed, false, false, false, false));
+        assert!(!control_centre_hover(&mut dismissed, &mut left, true, true, true, false, now));
+        assert!(!control_centre_hover(&mut dismissed, &mut left, false, true, true, false, now));
+        assert!(!control_centre_hover(&mut dismissed, &mut left, false, false, false, false, now));
         assert!(!dismissed);
-        assert!(!control_centre_hover(&mut dismissed, true, false, false, true));
-        assert!(control_centre_hover(&mut dismissed, true, false, false, false));
+        assert!(!control_centre_hover(&mut dismissed, &mut left, true, true, true, true, now));
+        assert!(control_centre_hover(&mut dismissed, &mut left, false, true, true, false, now));
     }
 
     #[test]
-    fn control_centre_hover_hit_respects_independent_actions() {
-        assert!(control_centre_hover_hit(Some(&HitKind::Click(Action::ToggleSession))));
-        assert!(!control_centre_hover_hit(Some(&HitKind::Click(Action::ToggleKeyboard))));
-        assert!(!control_centre_hover_hit(Some(&HitKind::Click(Action::OpenSoundSettings))));
-        assert!(!control_centre_hover_hit(None));
+    fn control_centre_hover_capsule_has_no_child_holes_on_any_bar_side() {
+        use norbanner_core::geom::Rect;
+        // Deliberately exercise a full row/column including every cell
+        // boundary/padding, not only the shared controls glyph.
+        for capsule in [Rect::new(15.0, 25.0, 174.0, 40.0), Rect::new(15.0, 25.0, 40.0, 174.0)] {
+            for i in 0..capsule.w as i32 {
+                for j in 0..capsule.h as i32 {
+                    let pointer = Some((capsule.x + i as f32 + 0.5, capsule.y + j as f32 + 0.5));
+                    assert!(control_centre_capsule_hover(true, Some(capsule), pointer));
+                }
+            }
+            assert!(!control_centre_capsule_hover(true, Some(capsule), Some((capsule.right(), capsule.bottom()))));
+            assert!(!control_centre_capsule_hover(false, Some(capsule), Some(capsule.center())));
+            assert!(!control_centre_capsule_hover(true, None, Some(capsule.center())));
+        }
+    }
+
+    #[test]
+    fn control_centre_hover_grace_is_bounded_and_never_delays_panel_switch() {
+        let now = Instant::now();
+        let mut dismissed = false;
+        let mut left = None;
+        let just_before = now + CONTROL_CENTRE_LEAVE - Duration::from_millis(1);
+        assert!(control_centre_hover(&mut dismissed, &mut left, true, false, false, false, now));
+        assert!(control_centre_hover(&mut dismissed, &mut left, true, false, false, false, just_before));
+        assert!(!control_centre_hover(&mut dismissed, &mut left, true, false, false, false, now + CONTROL_CENTRE_LEAVE));
+        assert!(left.is_none());
+        assert!(control_centre_hover(&mut dismissed, &mut left, true, false, false, false, now));
+        assert!(control_centre_hover(&mut dismissed, &mut left, true, true, true, false, just_before));
+        assert!(left.is_none());
+        // A different drawer, monitor or explicit suppression overrides grace.
+        assert!(!control_centre_hover(&mut dismissed, &mut left, true, false, false, true, just_before));
+        assert!(left.is_none());
     }
 
     #[test]

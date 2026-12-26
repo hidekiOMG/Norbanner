@@ -1688,7 +1688,6 @@ fn status_icons(
         state.power = Some(rect);
         ui.click(rect, Action::ToggleSession);
     }
-    let mut dedicated_hovered = false;
     let shown = if show_statuses { statuses(ui) } else { Vec::new() };
     let has_statuses = !shown.is_empty();
     let mut pos = along.span(rect).0 + t.padding.medium;
@@ -1761,14 +1760,15 @@ fn status_icons(
         if let Some(action) = status_action(status, grouped) {
             ui.click(cell, action);
             if grouped && ui.hovered(cell) {
-                dedicated_hovered = true;
-                ui.p.outline(cell, t.full, 1.0, pal.on_surface.with_alpha(0.24));
+                // Subtle click affordance; the outer capsule outline remains
+                // continuous while the pointer crosses this dedicated cell.
+                ui.p.outline(cell, t.full, 1.0, pal.on_surface.with_alpha(0.12));
             }
         }
         pos += len;
     }
     if grouped {
-        if ui.hovered(rect) && !dedicated_hovered {
+        if ui.hovered(rect) {
             ui.p.outline(rect, t.full, 1.0, pal.on_surface.with_alpha(0.24));
         }
         // The controls symbol is always present, even on a desktop PC or
