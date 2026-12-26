@@ -6375,6 +6375,9 @@ impl App {
             Event::MouseUp { hwnd, x, y, right } if let Some(i) = self.desk_index(hwnd) => {
                 return self.desk_mouse_up(i, x, y, right);
             }
+            Event::CaptureLost { hwnd } if let Some(i) = self.desk_index(hwnd) => {
+                return self.desk_capture_lost(i);
+            }
             Event::Wheel { hwnd, x, y, delta } if let Some(i) = self.desk_index(hwnd) => {
                 self.desk_wheel(i, x, y, delta);
                 self.desk_scroll(i, x, y, delta);
@@ -6387,6 +6390,9 @@ impl App {
             _ => {}
         }
         match event {
+            // The screen drawers already recover their interrupted drags
+            // through their pointer poll; this event is for desktop gestures.
+            Event::CaptureLost { .. } => {}
             Event::MouseMove { hwnd, x, y } => {
                 if let Some(i) = self.screen_index(hwnd) {
                     let (lx, ly) = self.screens[i].to_logical(x, y);
@@ -8285,8 +8291,9 @@ impl App {
                     && pt.y >= s.rect.top && pt.y < s.rect.bottom
             }).and_then(|s| {
                 if !s.windows.wanted || s.is_fullscreen || s.covered
-                    || s.launcher.wanted || s.dashboard.wanted || s.session.wanted
-                    || s.wifi.wanted || s.bluetooth.wanted || s.battery.wanted
+                    || primary_panel_visible(s, now) || side_panel_visible(s, now)
+                    || drawer_visible(&s.dashboard, now) || drawer_visible(&s.tray, now)
+                    || drawer_visible(&s.keyboard, now) || drawer_visible(&s.folder, now)
                     || s.drag.is_some() || s.pressed.is_some() || s.bar_drop.is_some() {
                     return None;
                 }

@@ -31,7 +31,7 @@ use windows::{
                 GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, LoadCursorW,
                 MA_NOACTIVATE, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
                 SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-                WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN,
+                WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN,
                 WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
                 WM_RBUTTONUP, WM_SYSKEYDOWN, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
                 WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
@@ -155,16 +155,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_LBUTTONUP | WM_RBUTTONUP => {
-            // SAFETY: Ends the capture begun on button down.
-            unsafe {
-                let _ = ReleaseCapture();
-            }
+            // Queue the legitimate release before WM_CAPTURECHANGED, which
+            // Windows may deliver synchronously during ReleaseCapture.
             events::push(Event::MouseUp {
                 hwnd: id,
                 x: lo(lparam),
                 y: hi(lparam),
                 right: msg == WM_RBUTTONUP,
             });
+            // SAFETY: Ends the capture begun on button down.
+            unsafe { let _ = ReleaseCapture(); }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            events::push(Event::CaptureLost { hwnd: id });
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {

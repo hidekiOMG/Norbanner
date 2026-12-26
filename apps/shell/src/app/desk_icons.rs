@@ -85,6 +85,72 @@ fn fence_click(drag: &FenceDrag, at: (f32, f32), size: u32) -> bool {
         && widgets::category_header(drag.start, size).contains(at.0, at.1)
 }
 
+/// Fit a rectangle without returning the old overlapping/offscreen fallback.
+/// Candidate positions are the obstacle edges, the preferred anchor and the
+/// work-area edges. This bounded search avoids repeatedly scanning a grid.
+fn fence_spot(want: Rect, work: Rect, taken: &[Rect]) -> Option<Rect> {
+    if want.w <= 0.0 || want.h <= 0.0 || want.w > work.w || want.h > work.h {
+        return None;
+    }
+    let fit = |x: f32, y: f32| Rect::new(
+        x.clamp(work.x, work.right() - want.w),
+        y.clamp(work.y, work.bottom() - want.h),
+        want.w, want.h,
+    );
+    let first = fit(want.x, want.y);
+    if !widgets::overlaps(first, taken) {
+        return Some(first);
+    }
+    let gap = widgets::GRID / 2.0 + 0.01;
+    let mut xs = vec![first.x, work.x, work.right() - want.w];
+    let mut ys = vec![first.y, work.y, work.bottom() - want.h];
+    for r in taken {
+        xs.extend([r.right() + gap, r.x - want.w - gap]);
+        ys.extend([r.bottom() + gap, r.y - want.h - gap]);
+    }
+    let mut best: Option<(f32, Rect)> = None;
+    for x in xs {
+        for &y in &ys {
+            let rect = fit(x, y);
+            let distance = (rect.x - first.x).powi(2) + (rect.y - first.y).powi(2);
+            if best.is_none_or(|(d, _)| distance < d) && !widgets::overlaps(rect, taken) {
+                best = Some((distance, rect));
+            }
+        }
+    }
+    best.map(|(_, rect)| rect)
+}
+
+/// Reduce the visible rows (and then the columns) when a large category
+/// will not fit. Its remaining items are still available by scrolling.
+fn fit_fence(want: Rect, work: Rect, taken: &[Rect], cols: u32,
+    cell: (f32, f32), head: f32, pad: f32, header_only: bool) -> Option<(Rect, u32)> {
+    let max_cols = cols.min(((work.w - 2.0 * pad) / cell.0).floor().max(0.0) as u32);
+    let max_rows = if header_only { 0 } else {
+        (((want.h.min(work.h) - head - pad) / cell.1 + 0.001).floor().max(0.0) as u32).min(128)
+    };
+    let min_rows = u32::from(!header_only);
+    if max_cols == 0 || max_rows < min_rows {
+        return None;
+    }
+    for c in (1..=max_cols).rev() {
+        let width = if c == cols { want.w } else { (c as f32 * cell.0 + 2.0 * pad).max(120.0) };
+        for rows in (min_rows..=max_rows).rev() {
+            let height = head + if rows == 0 { 0.0 } else { rows as f32 * cell.1 + pad };
+            let candidate = Rect::new(want.x, want.y, width.min(work.w), height);
+            if let Some(rect) = fence_spot(candidate, work, taken) {
+                return Some((rect, c));
+            }
+        }
+    }
+    None
+}
+
+/// Auto-hide changes only the visible height, not the reserved rectangle.
+fn visible_fence_rect(reserved: Rect, rolled: bool, head: f32) -> Rect {
+    if rolled { Rect::new(reserved.x, reserved.y, reserved.w, head.min(reserved.h)) } else { reserved }
+}
+
 fn ctrl_held() -> bool {
     // SAFETY: Reads the keyboard state of this thread.
     unsafe { GetKeyState(i32::from(VK_CONTROL.0)) < 0 }
@@ -155,15 +221,9 @@ impl App {
         let fence_head = FENCE_HEAD * category_scale;
         let fence_pad = FENCE_PAD * category_scale;
         let fence_gap = FENCE_GAP * category_scale;
-        let (bounds, safe) = self.widget_space(desk);
-        let mut taken: Vec<Rect> = self
-            .config
-            .desktop
-            .widgets
-            .iter()
-            .filter(|w| w.screen == 0)
-            .map(|w| widgets::rect_of(w, bounds, safe))
-            .collect();
+        let (bounds, _) = self.widget_space(desk);
+        let widget_rects = self.widget_obstacles(desk);
+        let mut taken = widget_rects.clone();
         // Each group's members and box size.
         struct Group<'a> {
             group: DeskGroup,
@@ -208,19 +268,24 @@ impl App {
                     .max(120.0);
                 // A box that auto-hides rolls up unless the pointer is over
                 // it (its place in the last frame decides that).
-                let hovered = desk.pointer.is_some_and(|(px, py)| {
-                    desk.fences
-                        .iter()
-                        .any(|(key, r)| key == group.key() && r.contains(px, py))
+                let hovered = !self.desk_editing && desk.pointer.is_some_and(|(px, py)| {
+                    desk.fences.iter().rev().find(|(_, r)| r.contains(px, py))
+                        .is_some_and(|(key, _)| key == group.key())
                 });
-                let rolled = setting.collapsed || (setting.auto_hide && !hovered);
+                let held = self.desk_fence_drag.as_ref().is_some_and(|d| d.key == group.key())
+                    || self.desk_icon_drag.as_ref().is_some_and(|d| {
+                        members.iter().any(|item| item.id == d.anchor)
+                    });
+                let rolled = setting.collapsed || (setting.auto_hide && !hovered && !held);
                 // A full box stops at the screen and scrolls: the wheel over
                 // it moves its rows.
                 let max_h = (work.h - fence_pad * 2.0).max(fence_head + cell.1);
                 // The user can stop a box at any number of rows (even with
                 // room to spare): 0 fits the content.
                 let shown_rows = if setting.rows > 0 { setting.rows } else { rows };
-                let h = if rolled {
+                // Even when auto-hidden, reserve the open footprint. A
+                // hover must not move the header out from under the pointer.
+                let h = if setting.collapsed {
                     fence_head
                 } else {
                     (fence_head + shown_rows as f32 * cell.1 + fence_pad).min(max_h)
@@ -235,66 +300,82 @@ impl App {
                 })
             })
             .collect();
-        let mut rects: Vec<Option<Rect>> = vec![None; groups.len()];
-        // Boxes the user placed keep their place (moved aside only if a
-        // widget now sits there).
-        for (n, g) in groups.iter().enumerate() {
-            if g.setting.x < 0.0 || g.setting.y < 0.0 {
-                continue;
-            }
-            let want = Rect::new(
-                g.setting.x * bounds.w,
-                g.setting.y * bounds.h,
-                g.size.0,
-                g.size.1,
-            );
-            let rect = widgets::free_spot(want, work, &taken).unwrap_or(want);
-            taken.push(rect);
-            rects[n] = Some(rect);
-        }
-        // The others flow down and across the screen around everything.
+        let mut rects: Vec<Option<(Rect, u32)>> = vec![None; groups.len()];
+        let mut reserved = Vec::new();
         let (mut x, mut y, mut column_w) = (work.x + fence_pad, work.y + fence_pad, 0.0_f32);
-        for (n, g) in groups.iter().enumerate() {
-            if rects[n].is_some() {
-                continue;
-            }
+        // Explicit placements get first choice. Automatic boxes follow.
+        let order = (0..groups.len()).filter(|&n| groups[n].setting.x >= 0.0 && groups[n].setting.y >= 0.0)
+            .chain((0..groups.len()).filter(|&n| groups[n].setting.x < 0.0 || groups[n].setting.y < 0.0));
+        for n in order {
+            let g = &groups[n];
+            let manual = g.setting.x >= 0.0 && g.setting.y >= 0.0;
             let (w, h) = g.size;
-            let mut spot = None;
-            for _ in 0..400 {
-                if y + h > work.bottom() - fence_pad && y > work.y + fence_pad {
-                    x += column_w.max(w) + fence_gap;
-                    y = work.y + fence_pad;
-                    column_w = 0.0;
-                }
-                if x + w > work.right() {
-                    break;
-                }
-                let candidate = Rect::new(x, y, w, h);
-                if widgets::overlaps(candidate, &taken) {
-                    y += widgets::GRID * 2.0 * scale;
-                    continue;
-                }
-                spot = Some(candidate);
-                break;
+            if !manual && y + h > work.bottom() - fence_pad && y > work.y + fence_pad {
+                x += column_w.max(w) + fence_gap;
+                y = work.y + fence_pad;
+                column_w = 0.0;
             }
-            let rect = spot.unwrap_or_else(|| Rect::new(x.min(work.right() - w), y, w, h));
-            y = rect.bottom() + fence_gap;
-            column_w = column_w.max(w);
-            taken.push(rect);
-            rects[n] = Some(rect);
+            let want = if manual {
+                Rect::new(g.setting.x * bounds.w, g.setting.y * bounds.h, w, h)
+            } else { Rect::new(x, y, w, h) };
+            // Prefer free space around widgets, even if that requires
+            // scrolling. Only when none is available, put the category in
+            // front of a widget, never behind it or outside the screen.
+            let fit = fit_fence(want, work, &taken, g.cols, cell, fence_head, fence_pad, g.setting.collapsed)
+                .or_else(|| fit_fence(want, work, &reserved, g.cols, cell, fence_head, fence_pad, g.setting.collapsed));
+            if let Some((rect, cols)) = fit {
+                reserved.push(rect);
+                taken.push(rect);
+                rects[n] = Some((rect, cols));
+                if !manual {
+                    x = rect.x;
+                    y = rect.bottom() + fence_gap;
+                    column_w = column_w.max(rect.w);
+                }
+            }
+        }
+        // On crowded displays, give every category a compact scrollable
+        // slot rather than letting earlier large boxes consume all space.
+        if rects.iter().any(Option::is_none) {
+            reserved.clear();
+            taken = widget_rects;
+            for (n, g) in groups.iter().enumerate() {
+                let compact = Rect::new(work.x + fence_pad, work.y + fence_pad,
+                    (cell.0 + 2.0 * fence_pad).max(120.0),
+                    if g.setting.collapsed { fence_head } else { fence_head + cell.1 + fence_pad });
+                let fit = fit_fence(compact, work, &taken, 1, cell, fence_head, fence_pad, g.setting.collapsed)
+                    .or_else(|| fit_fence(compact, work, &reserved, 1, cell, fence_head, fence_pad, g.setting.collapsed));
+                if let Some((rect, cols)) = fit {
+                    reserved.push(rect);
+                    taken.push(rect);
+                    rects[n] = Some((rect, cols));
+                } else {
+                    // Extremely small work areas cannot hold every full box.
+                    // Keep any available header on screen; never create a
+                    // clickable invisible box underneath a widget.
+                    let header = Rect::new(compact.x, compact.y, compact.w.min(work.w), fence_head.min(work.h));
+                    rects[n] = fence_spot(header, work, &reserved).map(|r| {
+                        reserved.push(r);
+                        taken.push(r);
+                        (r, 1)
+                    });
+                }
+            }
         }
         let mut icons = Vec::new();
         let mut fences = Vec::new();
         for (g, rect) in groups.iter().zip(rects) {
-            let Some(rect) = rect else { continue };
-            if !g.rolled {
+            let Some((reserved_rect, cols)) = rect else { continue };
+            let rolled = g.rolled || reserved_rect.h < fence_head + fence_pad + cell.1;
+            let rect = visible_fence_rect(reserved_rect, rolled, fence_head);
+            if !rolled {
                 let view = Rect::new(
                     rect.x,
                     rect.y + fence_head,
                     rect.w,
                     (rect.h - fence_head - fence_pad).max(0.0),
                 );
-                let content = g.members.len().div_ceil(g.cols as usize) as f32 * cell.1;
+                let content = g.members.len().div_ceil(cols as usize) as f32 * cell.1;
                 let offset = self
                     .fence_scroll
                     .get(g.group.key())
@@ -302,7 +383,7 @@ impl App {
                     .unwrap_or(0.0)
                     .min((content - view.h).max(0.0));
                 for (k, item) in g.members.iter().enumerate() {
-                    let (c, r) = (k as u32 % g.cols, k as u32 / g.cols);
+                    let (c, r) = (k as u32 % cols, k as u32 / cols);
                     let icon = Rect::new(
                         rect.x + fence_pad + c as f32 * cell.0,
                         rect.y + fence_head + r as f32 * cell.1 - offset,
@@ -331,7 +412,7 @@ impl App {
                 count: g.members.len(),
                 // The arrow follows what is drawn: a box auto-hidden and
                 // rolled up shows the "expand" chevron too.
-                collapsed: g.rolled,
+                collapsed: rolled,
                 background: g.setting.background.clone(),
                 locked: g.setting.locked,
                 auto_hide: g.setting.auto_hide,
@@ -347,6 +428,7 @@ impl App {
         let Some((key, rect, press, locked)) = self.desks[i]
             .fences
             .iter()
+            .rev()
             .find_map(|(key, rect)| {
                 let setting = self.config.desktop.fences.get(key);
                 let locked = setting.is_some_and(|f| f.locked);
@@ -417,7 +499,11 @@ impl App {
         let Some(drag) = self.desk_fence_drag.take() else {
             return false;
         };
-        if drag.layer == i && fence_click(&drag, at, self.config.desktop.icon_size_px()) {
+        let same_header = self.desks[i].fences.iter().rev()
+            .find(|(_, r)| r.contains(at.0, at.1))
+            .is_some_and(|(key, r)| key == &drag.key
+                && widgets::category_header(*r, self.config.desktop.icon_size_px()).contains(at.0, at.1));
+        if drag.layer == i && same_header && fence_click(&drag, at, self.config.desktop.icon_size_px()) {
             self.edit_fence(&drag.key, |f| f.collapsed = !f.collapsed);
         } else if drag.moved && !drag.locked {
             self.save_fences();
@@ -438,7 +524,7 @@ impl App {
         self.mark_desks_dirty();
     }
 
-    fn save_fences(&mut self) {
+    pub(super) fn save_fences(&mut self) {
         let fences = self.config.desktop.fences.clone();
         self.save_config(|c| c.desktop.fences = fences);
     }
@@ -1038,6 +1124,30 @@ fn band_rect(a: (f32, f32), b: (f32, f32)) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fence_layout_fits_around_widgets_and_reduces_rows() {
+        let work = Rect::new(0.0, 0.0, 500.0, 240.0);
+        let widget = Rect::new(0.0, 0.0, 310.0, 240.0);
+        let want = Rect::new(0.0, 0.0, 184.0, 234.0);
+        let (rect, cols) = fit_fence(want, work, &[widget], 2, (84.0, 96.0), 34.0, 8.0, false).unwrap();
+        assert_eq!(cols, 2);
+        assert!(!widgets::overlaps(rect, &[widget]));
+        assert!(rect.right() <= work.right() && rect.bottom() <= work.bottom());
+        let small = Rect::new(0.0, 0.0, 220.0, 150.0);
+        let (rect, _) = fit_fence(want, small, &[], 2, (84.0, 96.0), 34.0, 8.0, false).unwrap();
+        assert_eq!(rect.h, 138.0);
+        assert!(fence_spot(want, small, &[]).is_none());
+    }
+
+    #[test]
+    fn fence_layout_auto_hide_preserves_header_anchor() {
+        let reserved = Rect::new(310.0, 250.0, 184.0, 234.0);
+        let rolled = visible_fence_rect(reserved, true, 34.0);
+        let opened = visible_fence_rect(reserved, false, 34.0);
+        assert_eq!((rolled.x, rolled.y, rolled.w), (opened.x, opened.y, opened.w));
+        assert_eq!(rolled.h, 34.0);
+    }
 
     #[test]
     fn fence_header_click_has_priority_over_the_resize_corner() {

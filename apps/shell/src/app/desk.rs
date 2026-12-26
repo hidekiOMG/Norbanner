@@ -72,6 +72,22 @@ const TILTS: [(f32, &str); 5] = [
     (-26.0, "tilt_right_strong"),
 ];
 
+/// Desktop icon/category hit regions are above widgets outside edit mode.
+fn item_layer_contains(icons: &[(String, Rect)], fences: &[(String, Rect)], x: f32, y: f32) -> bool {
+    icons.iter().chain(fences).any(|(_, r)| r.contains(x, y))
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_item_layer_covers_only_its_visible_rectangles() {
+    let icons = vec![("app".into(), Rect::new(20.0, 40.0, 80.0, 96.0))];
+    let fences = vec![("group".into(), Rect::new(200.0, 40.0, 150.0, 34.0))];
+    assert!(item_layer_contains(&icons, &fences, 30.0, 50.0));
+    assert!(item_layer_contains(&icons, &fences, 240.0, 50.0));
+    assert!(!item_layer_contains(&icons, &fences, 240.0, 90.0));
+    assert!(!item_layer_contains(&icons, &fences, 120.0, 60.0));
+}
+
 impl App {
     /// Creates, moves or removes desktop layers to match the screens (none
     /// while the desktop is turned off).
@@ -288,6 +304,31 @@ impl App {
         Rect::new(left, top, right - left, bottom - top)
     }
 
+    /// Include the independently positioned clock date as well as each
+    /// widget body. Reserve a conservative rectangle for the date so the
+    /// layout is stable even on the first frame or while it is moved.
+    pub(super) fn widget_obstacles(&self, desk: &DesktopLayer) -> Vec<Rect> {
+        let (bounds, safe) = self.widget_space(desk);
+        let mut rects = Vec::new();
+        for w in self.config.desktop.widgets.iter().filter(|w| w.screen == 0) {
+            let main = widgets::rect_of(w, bounds, safe);
+            rects.push(main);
+            if w.free_date() {
+                let width = (w.date_size * 18.0).min(safe.w);
+                let height = (w.date_size * 1.5).min(safe.h);
+                let (x, y) = if w.date_x < 0.0 || w.date_y < 0.0 {
+                    (main.center().0 - width / 2.0, main.bottom() + 4.0)
+                } else {
+                    (bounds.x + w.date_x * bounds.w, bounds.y + w.date_y * bounds.h)
+                };
+                let estimate = Rect::new(x.clamp(safe.x, (safe.right() - width).max(safe.x)),
+                    y.clamp(safe.y, (safe.bottom() - height).max(safe.y)), width, height);
+                rects.push(estimate);
+            }
+        }
+        rects
+    }
+
     pub(super) fn widget_cells(
         &self,
         desk: &DesktopLayer,
@@ -295,15 +336,7 @@ impl App {
         cols: u32,
         rows: u32,
     ) -> Vec<bool> {
-        let (bounds, safe) = self.widget_space(desk);
-        let rects: Vec<Rect> = self
-            .config
-            .desktop
-            .widgets
-            .iter()
-            .filter(|w| w.screen == 0)
-            .map(|w| widgets::rect_of(w, bounds, safe))
-            .collect();
+        let rects = self.widget_obstacles(desk);
         widgets::blocked_cells(
             (work.x, work.y),
             cols,
@@ -1034,11 +1067,12 @@ impl App {
             .then(|| {
                 self.desks.iter().find_map(|desk| {
                     let (x, y) = desk.pointer?;
-                    if desk.placed.iter().any(|(_, r)| r.contains(x, y)) {
+                    if self.desk_editing {
                         return None;
                     }
                     desk.icons
                         .iter()
+                        .rev()
                         .find(|(_, r)| r.contains(x, y))
                         .map(|(id, _)| id.clone())
                 })
@@ -1053,6 +1087,10 @@ impl App {
     }
 
     fn desk_action_at(&self, i: usize, x: f32, y: f32) -> Option<Action> {
+        let desk = &self.desks[i];
+        if !self.desk_editing && item_layer_contains(&desk.icons, &desk.fences, x, y) {
+            return None; // The same desktop item layer is painted above widgets.
+        }
         self.desks[i]
             .hits
             .iter()
@@ -1204,6 +1242,20 @@ impl App {
         if right {
             return;
         }
+        // In ordinary use, categories and icons are painted above widgets.
+        // Resolve them before looking at a widget's buttons or drag area.
+        if !self.desk_editing && item_layer_contains(&self.desks[i].icons, &self.desks[i].fences, lx, ly) {
+            if self.press_fence(i, (lx, ly)) {
+                return;
+            }
+            let icon = self.desks[i].icons.iter().rev()
+                .find(|(_, r)| r.contains(lx, ly)).map(|(id, _)| id.clone());
+            match icon {
+                Some(id) => self.press_icon(i, id, (lx, ly)),
+                None => self.press_empty(i, (lx, ly)),
+            }
+            return;
+        }
         // On the inspector's colours: picked from the press on.
         let colour = self.desks[i]
             .hits
@@ -1272,19 +1324,7 @@ impl App {
                 });
                 return;
             }
-            // A box's title or corner comes first, even over an icon.
-            if self.press_fence(i, (lx, ly)) {
-                return;
-            }
-            let icon = self.desks[i]
-                .icons
-                .iter()
-                .find(|(_, r)| r.contains(lx, ly))
-                .map(|(id, _)| id.clone());
-            match icon {
-                Some(id) => self.press_icon(i, id, (lx, ly)),
-                None => self.press_empty(i, (lx, ly)),
-            }
+            self.press_empty(i, (lx, ly));
             return;
         }
         let under = self.desks[i]
@@ -1327,6 +1367,38 @@ impl App {
             let (lx, ly) = s.to_logical(px - s.rect.left, py - s.rect.top);
             s.drop_at(lx, ly, side).map(|drop| (n, drop, (lx, ly)))
         })
+    }
+
+    pub(super) fn desk_capture_lost(&mut self, i: usize) {
+        let desk = &mut self.desks[i];
+        let moved = desk.drag.take().is_some_and(|drag| drag.moved);
+        let mut changed = moved | desk.pressed.take().is_some();
+        if self.desk_icon_drag.as_ref().is_some_and(|drag| drag.layer == i) {
+            self.desk_icon_drag = None;
+            changed = true;
+            for screen in &mut self.screens {
+                if screen.bar_drop.take().is_some() | screen.desk_ghost.take().is_some() {
+                    screen.dirty = true;
+                }
+            }
+        }
+        if self.desk_band.as_ref().is_some_and(|(layer, _, _, _)| *layer == i) {
+            self.desk_band = None;
+            changed = true;
+        }
+        let fence_moved = if self.desk_fence_drag.as_ref().is_some_and(|drag| drag.layer == i) {
+            changed = true;
+            self.desk_fence_drag.take().is_some_and(|drag| drag.moved && !drag.locked)
+        } else { false };
+        if moved {
+            self.save_desktop();
+        }
+        if fence_moved {
+            self.save_fences();
+        }
+        if changed {
+            self.mark_desks_dirty();
+        }
     }
 
     pub(super) fn desk_mouse_up(&mut self, i: usize, x: i32, y: i32, right: bool) {
@@ -1374,7 +1446,8 @@ impl App {
             }
             if drag.moved {
                 self.drop_icons(i, &drag, (lx, ly));
-            } else {
+            } else if drag.layer == i && self.desks[i].icons.iter().rev()
+                .find(|(_, r)| r.contains(lx, ly)).is_some_and(|(id, _)| id == &drag.anchor) {
                 self.click_icon(&drag.anchor);
             }
             return;
@@ -1397,11 +1470,15 @@ impl App {
     /// Scrolls the box under the pointer on desktop `i` (the wheel's
     /// coordinates are the screen's, not the window's).
     pub(super) fn desk_scroll(&mut self, i: usize, x: i32, y: i32, delta: i32) {
+        if self.desk_editing {
+            return;
+        }
         let rect = self.desks[i].rect;
         let (lx, ly) = self.desks[i].to_logical(x - rect.left, y - rect.top);
         let Some((key, _)) = self.desks[i]
             .fences
             .iter()
+            .rev()
             .find(|(_, r)| r.contains(lx, ly))
             .cloned()
         else {
@@ -1424,12 +1501,13 @@ impl App {
             .rev()
             .find(|(_, r)| r.contains(lx, ly))
             .map(|(w, _)| *w);
-        if let Some(widget) = widget {
+        if self.desk_editing && let Some(widget) = widget {
             return self.widget_menu(i, widget, at);
         }
         let icon = self.desks[i]
             .icons
             .iter()
+            .rev()
             .find(|(_, r)| r.contains(lx, ly))
             .map(|(id, _)| id.clone());
         if let Some(id) = icon {
@@ -1442,10 +1520,14 @@ impl App {
         let fence = self.desks[i]
             .fences
             .iter()
+            .rev()
             .find(|(_, r)| r.contains(lx, ly))
             .map(|(key, _)| key.clone());
         if let Some(key) = fence {
             return self.fence_menu(i, &key, at);
+        }
+        if let Some(widget) = widget {
+            return self.widget_menu(i, widget, at);
         }
         self.desktop_menu(i, at);
     }
@@ -2286,6 +2368,9 @@ impl App {
         let desk = &self.desks[i];
         // Wheel coordinates are screen coordinates.
         let (lx, ly) = desk.to_logical(x - desk.rect.left, y - desk.rect.top);
+        if !self.desk_editing && item_layer_contains(&desk.icons, &desk.fences, lx, ly) {
+            return;
+        }
         let target = desk
             .hits
             .iter()

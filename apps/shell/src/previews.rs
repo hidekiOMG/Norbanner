@@ -136,6 +136,7 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindow, IsWindowVisible,
+            GetWindowLongPtrW, GWL_EXSTYLE, HWND_TOP, HWND_NOTOPMOST,
             MA_NOACTIVATE, RegisterClassW, SetWindowPos, SWP_NOACTIVATE, SWP_SHOWWINDOW,
             WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
             WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -145,6 +146,8 @@ use windows::{
 };
 
 const PEEK_DELAY: Duration = Duration::from_millis(300);
+// While a peek exists, verify its lifetime even with a stationary pointer.
+const PEEK_CHECK: Duration = Duration::from_millis(120);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PeekKey {
@@ -217,12 +220,13 @@ impl Peek {
             PeekDecision::Wait(left) => return Some(left),
             PeekDecision::Show => self.live = request.and_then(LivePeek::show),
             PeekDecision::Keep => {
-                if self.live.as_ref().is_some_and(|p| !p.source_alive()) {
+                if self.live.as_ref().is_some_and(|p| !p.valid(request)) {
                     self.live = None;
                 }
             }
         }
-        None
+        // This timer runs only while the compositor preview is visible.
+        self.live.as_ref().map(|_| PEEK_CHECK)
     }
 
     /// On click, focus change or another action do not peek again until the
@@ -304,12 +308,40 @@ struct LivePeek {
     source: HWND,
     thumbnail: Option<isize>,
     foreground: isize,
+    shell: HWND,
+    work: RECT,
+}
+
+fn same_bounds(a: RECT, b: RECT) -> bool {
+    (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom)
+}
+
+/// A normal-band preview must never outrank the topmost shell controls.
+fn safe_peek_bands(shell_topmost: bool, host_topmost: bool) -> bool {
+    shell_topmost && !host_topmost
 }
 
 impl LivePeek {
-    fn source_alive(&self) -> bool {
-        // SAFETY: Only querying window state; the handle can have gone away.
-        unsafe { IsWindow(Some(self.source)).as_bool() && IsWindowVisible(self.source).as_bool() }
+    fn valid(&self, request: Option<PeekRequest>) -> bool {
+        let Some(request) = request else { return false };
+        if norbanner_shell::tracker::foreground_window() != self.foreground {
+            return false;
+        }
+        if request.shell != self.shell || request.source != self.source.0 as isize
+            || !same_bounds(request.work, self.work) {
+            return false;
+        }
+        // SAFETY: Read-only window state and z-band checks. If either window
+        // was moved to the wrong band, close rather than fighting the OS.
+        unsafe {
+            IsWindow(Some(self.source)).as_bool() && IsWindowVisible(self.source).as_bool()
+                && IsWindow(Some(self.host)).as_bool() && IsWindowVisible(self.host).as_bool()
+                && IsWindow(Some(self.shell)).as_bool() && IsWindowVisible(self.shell).as_bool()
+                && safe_peek_bands(
+                    GetWindowLongPtrW(self.shell, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0,
+                    GetWindowLongPtrW(self.host, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0,
+                )
+        }
     }
 
     fn show(request: PeekRequest) -> Option<Self> {
@@ -342,7 +374,7 @@ impl LivePeek {
                 });
             });
             let host = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
+                WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
                 class, w!(""), WS_POPUP,
                 request.work.left, request.work.top, 1, 1,
                 None, None, Some(module.into()), None,
@@ -352,6 +384,8 @@ impl LivePeek {
                 source,
                 thumbnail: None,
                 foreground: tracker::foreground_window(),
+                shell: request.shell,
+                work: request.work,
             };
             let thumb = DwmRegisterThumbnail(host, source).ok()?;
             live.thumbnail = Some(thumb);
@@ -363,10 +397,10 @@ impl LivePeek {
             };
             let rect = peek_rect(original, size, request.work)?;
             let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-            // Resize before registering the destination rectangle, while
-            // hidden. Insert beneath the shell so its drawers and neon keep
-            // their normal positions and the cursor stays over the row.
-            SetWindowPos(host, Some(request.shell), rect.left, rect.top, w, h, SWP_NOACTIVATE).ok()?;
+            // Keep the live window in the normal band, independently of the
+            // topmost overlay's z-order. A topmost host inserted behind the
+            // shell can later rise over it when Windows reorders windows.
+            SetWindowPos(host, Some(HWND_NOTOPMOST), rect.left, rect.top, w, h, SWP_NOACTIVATE).ok()?;
             DwmUpdateThumbnailProperties(thumb, &DWM_THUMBNAIL_PROPERTIES {
                 dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY
                     | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
@@ -376,9 +410,10 @@ impl LivePeek {
                 fSourceClientAreaOnly: BOOL(0),
                 ..Default::default()
             }).ok()?;
-            SetWindowPos(host, Some(request.shell), rect.left, rect.top, w, h,
+            // Raise above normal applications, never into the topmost band.
+            SetWindowPos(host, Some(HWND_TOP), rect.left, rect.top, w, h,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW).ok()?;
-            Some(live)
+            live.valid(Some(request)).then_some(live)
         }
     }
 }
@@ -398,6 +433,17 @@ impl Drop for LivePeek {
 #[cfg(test)]
 mod window_peek_tests {
     use super::*;
+
+    #[test]
+    fn window_peek_never_shares_the_shells_topmost_band() {
+        assert!(safe_peek_bands(true, false));
+        assert!(!safe_peek_bands(true, true));
+        assert!(!safe_peek_bands(false, false));
+        assert!(!safe_peek_bands(false, true));
+        let work = RECT { left: -1280, top: 0, right: 0, bottom: 720 };
+        assert!(same_bounds(work, work));
+        assert!(!same_bounds(work, RECT { bottom: 700, ..work }));
+    }
 
     #[test]
     fn window_peek_dwell_cancels_switches_and_fires_once() {

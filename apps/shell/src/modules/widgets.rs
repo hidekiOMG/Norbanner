@@ -96,7 +96,7 @@ pub struct Fence {
     pub auto_hide: bool,
 }
 
-/// What the desktop draws under its widgets: the items, their category
+/// The desktop item layer: the items, their category
 /// boxes, a selection rectangle, and items being dragged (their indices
 /// and how far they moved).
 pub struct DeskExtras<'a> {
@@ -318,6 +318,66 @@ pub fn draw(
     if ui.config.desktop.wallpaper && !ui.state.engine && !ui.state.live {
         wallpaper(ui, bounds);
     }
+    // While editing, widget handles and inspectors stay on top.
+    if view.editing {
+        draw_desktop_items(ui, bounds, &extras);
+    }
+    if view.editing {
+        ui.p.rect(bounds, 0.0, Color::rgba(0.0, 0.0, 0.0, 0.3));
+        grid(ui, bounds);
+    }
+    for (i, widget) in widgets.iter().enumerate() {
+        if widget.screen != view.screen {
+            continue;
+        }
+        let r = rect_of(widget, bounds, safe);
+        placed.push((i, r));
+        if view.editing && widget.in_depth() && ui.state.subject.is_some() {
+            // Its piece of the subject is drawn as the wallpaper has it: so
+            // is the rest of its place, not under the editor's shade.
+            ui.p.clip(r);
+            wallpaper(ui, bounds);
+            ui.p.unclip();
+        }
+        let date = draw_one(ui, widget, i, r, bounds, view, extras.palettes);
+        if view.editing {
+            ui.hits
+                .retain(|h| !matches!(&h.kind, crate::ui::HitKind::Click(Action::OpenPlayer)));
+        }
+        if view.editing {
+            handles(ui, r, view.focus == Some(i));
+        }
+        // A clock's date apart from it is the same widget, elsewhere.
+        if let Some(date) = date {
+            placed.push((i, date));
+            if view.editing {
+                handles(ui, date, view.focus == Some(i));
+            }
+        }
+    }
+    // Normally categories and icons are the interactive desktop surface.
+    // If a crowded layout had to overlap a widget, they must be visible and
+    // clickable rather than trapped behind its glass.
+    if !view.editing {
+        draw_desktop_items(ui, bounds, &extras);
+    }
+    if view.editing {
+        let bar = toolbar(ui, bounds, safe, view.screen);
+        if let Some(focus) = view.focus
+            && let Some(widget) = widgets.get(focus).filter(|w| w.screen == view.screen)
+        {
+            let top = safe.y + 8.0;
+            let area = Rect::new(safe.x, top, safe.w, (bar.y - 12.0 - top).max(1.0));
+            let at = rect_of(widget, bounds, safe);
+            super::inspector::draw(ui, bounds, area, focus, widget, at, view);
+        }
+    }
+    placed
+}
+
+/// Paint the same item layer before widgets in edit mode, and above them
+/// during normal use. The hit test uses this same ordering.
+fn draw_desktop_items(ui: &mut Ui, bounds: Rect, extras: &DeskExtras<'_>) {
     let dragging = extras.dragged.is_some();
     for fence in extras.fences {
         draw_fence(ui, fence, bounds, extras.palettes);
@@ -350,7 +410,7 @@ pub fn draw(
             _ => 0.0,
         }
     };
-    let (moving, shift) = extras.dragged.unwrap_or_default();
+    let (moving, shift) = extras.dragged.as_ref().map(|(indices, shift)| (indices.as_slice(), *shift)).unwrap_or_default();
     let icon_scale_factor = icon_scale(ui.config.desktop.icon_size_px());
     // Items staying put first, then the dragged ones above them.
     for (i, icon) in desk_icons.iter().enumerate() {
@@ -358,7 +418,7 @@ pub fn draw(
             desk_icon(ui, icon, icon.rect, amount(&icon.id));
         }
     }
-    for &i in &moving {
+    for &i in moving {
         let icon = &desk_icons[i];
         let moved = Rect::new(
             icon.rect.x + shift.0,
@@ -408,51 +468,6 @@ pub fn draw(
             edge,
         );
     }
-    if view.editing {
-        ui.p.rect(bounds, 0.0, Color::rgba(0.0, 0.0, 0.0, 0.3));
-        grid(ui, bounds);
-    }
-    for (i, widget) in widgets.iter().enumerate() {
-        if widget.screen != view.screen {
-            continue;
-        }
-        let r = rect_of(widget, bounds, safe);
-        placed.push((i, r));
-        if view.editing && widget.in_depth() && ui.state.subject.is_some() {
-            // Its piece of the subject is drawn as the wallpaper has it: so
-            // is the rest of its place, not under the editor's shade.
-            ui.p.clip(r);
-            wallpaper(ui, bounds);
-            ui.p.unclip();
-        }
-        let date = draw_one(ui, widget, i, r, bounds, view, extras.palettes);
-        if view.editing {
-            ui.hits
-                .retain(|h| !matches!(&h.kind, crate::ui::HitKind::Click(Action::OpenPlayer)));
-        }
-        if view.editing {
-            handles(ui, r, view.focus == Some(i));
-        }
-        // A clock's date apart from it is the same widget, elsewhere.
-        if let Some(date) = date {
-            placed.push((i, date));
-            if view.editing {
-                handles(ui, date, view.focus == Some(i));
-            }
-        }
-    }
-    if view.editing {
-        let bar = toolbar(ui, bounds, safe, view.screen);
-        if let Some(focus) = view.focus
-            && let Some(widget) = widgets.get(focus).filter(|w| w.screen == view.screen)
-        {
-            let top = safe.y + 8.0;
-            let area = Rect::new(safe.x, top, safe.w, (bar.y - 12.0 - top).max(1.0));
-            let at = rect_of(widget, bounds, safe);
-            super::inspector::draw(ui, bounds, area, focus, widget, at, view);
-        }
-    }
-    placed
 }
 
 /// Draws one widget in `r`, turned in depth if it is. Returns where its

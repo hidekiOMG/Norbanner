@@ -24,6 +24,8 @@ pub enum Event {
         y: i32,
         right: bool,
     },
+    /// Mouse capture was taken away by Windows or another window.
+    CaptureLost { hwnd: isize },
     Wheel {
         hwnd: isize,
         x: i32,
