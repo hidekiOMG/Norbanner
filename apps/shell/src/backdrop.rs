@@ -75,43 +75,93 @@ pub fn ambient(image: &IconImage) -> IconImage {
     small
 }
 
-/// The cover's liveliest colour, from its wash (see `ambient`): its pixels
-/// averaged, the saturated and bright ones counting most, then brightened
-/// so it can glow. `None` for a grey cover.
-pub fn cover_color(wash: &IconImage) -> Option<norbanner_theme::Color> {
-    let mut sum = [0.0f32; 3];
-    let mut total = 0.0f32;
-    for px in wash.bgra.as_chunks::<4>().0 {
-        let (b, g, r) = (
-            f32::from(px[0]) / 255.0,
-            f32::from(px[1]) / 255.0,
-            f32::from(px[2]) / 255.0,
+/// Pick a coherent chromatic cluster from the original album art. Mixing
+/// opposite hues (or using the blurred wash) loses the identity of the cover.
+/// Sampling is bounded and the caller caches the result per artwork.
+pub fn cover_color(art: &IconImage) -> Option<norbanner_theme::Color> {
+    const BINS: usize = 24;
+    let mut scores = [0.0f32; BINS];
+    let mut sums = [[0.0f32; 3]; BINS];
+    let mut counts = [0usize; BINS];
+    let pixels = art.bgra.as_chunks::<4>().0;
+    let stride = pixels.len().div_ceil(16_384).max(1);
+    let mut sampled = 0usize;
+    for px in pixels.iter().step_by(stride) {
+        if px[3] < 128 { continue; }
+        sampled += 1;
+        let alpha = f32::from(px[3]);
+        let (r, g, b) = (
+            (f32::from(px[2]) / alpha).min(1.0),
+            (f32::from(px[1]) / alpha).min(1.0),
+            (f32::from(px[0]) / alpha).min(1.0),
         );
-        let most = r.max(g).max(b);
-        let least = r.min(g).min(b);
-        let saturation = if most > 0.0 {
-            (most - least) / most
+        let high = r.max(g).max(b);
+        let low = r.min(g).min(b);
+        let chroma = high - low;
+        if high < 0.10 || chroma < 0.10 || chroma / high < 0.20 { continue; }
+        let hue = if high == r {
+            ((g - b) / chroma).rem_euclid(6.0)
+        } else if high == g {
+            (b - r) / chroma + 2.0
         } else {
-            0.0
+            (r - g) / chroma + 4.0
         };
-        let weight = saturation * saturation * most + 0.0005;
-        sum[0] += r * weight;
-        sum[1] += g * weight;
-        sum[2] += b * weight;
-        total += weight;
+        let bin = (hue * BINS as f32 / 6.0).floor() as usize % BINS;
+        let weight = chroma * chroma / high.sqrt();
+        scores[bin] += weight;
+        counts[bin] += 1;
+        for (sum, value) in sums[bin].iter_mut().zip([r, g, b]) {
+            *sum += value * weight;
+        }
     }
-    if total <= 0.0 {
-        return None;
+    let neighbours = |i: usize| [(i + BINS - 1) % BINS, i, (i + 1) % BINS];
+    let score = |i| {
+        let [a, b, c] = neighbours(i);
+        scores[b] + 0.6 * (scores[a] + scores[c])
+    };
+    let best = (0..BINS).max_by(|&a, &b| score(a).total_cmp(&score(b)))?;
+    let mut total = 0.0f32;
+    let mut count = 0usize;
+    let mut rgb = [0.0f32; 3];
+    for i in neighbours(best) {
+        total += scores[i];
+        count += counts[i];
+        for (sum, value) in rgb.iter_mut().zip(sums[i]) { *sum += value; }
     }
-    let (r, g, b) = (sum[0] / total, sum[1] / total, sum[2] / total);
-    let most = r.max(g).max(b);
-    let least = r.min(g).min(b);
-    if most < 0.02 || (most - least) / most < 0.12 {
-        return None;
+    // Ignore isolated coloured specks in an otherwise monochrome image.
+    if total <= 0.0 || count < sampled.div_ceil(100).max(1) { return None; }
+    let max = rgb[0].max(rgb[1]).max(rgb[2]);
+    if max <= 0.0 { return None; }
+    Some(norbanner_theme::Color::rgba(rgb[0] / max, rgb[1] / max, rgb[2] / max, 1.0))
+}
+
+#[cfg(test)]
+mod music_palette_cover_tests {
+    use super::*;
+
+    fn artwork(colours: &[[u8; 4]]) -> IconImage {
+        IconImage { width: colours.len() as u32, height: 1,
+            bgra: colours.iter().flatten().copied().collect() }
     }
-    // As bright as it goes, keeping its hue.
-    let k = 1.0 / most;
-    Some(norbanner_theme::Color::rgba(r * k, g * k, b * k, 1.0))
+
+    #[test]
+    fn music_palette_does_not_mix_opposite_cover_hues() {
+        let mut colours = vec![[0, 0, 240, 255]; 60];
+        colours.extend([[240, 240, 0, 255]; 40]);
+        let c = cover_color(&artwork(&colours)).unwrap();
+        assert!(c.r > 0.9 && c.g < 0.1 && c.b < 0.1);
+    }
+
+    #[test]
+    fn music_palette_detects_a_colour_accent_but_not_gray_or_noise() {
+        let mut colours = vec![[220, 220, 220, 255]; 1000];
+        assert!(cover_color(&artwork(&colours)).is_none());
+        colours[0] = [255, 0, 255, 255];
+        assert!(cover_color(&artwork(&colours)).is_none());
+        colours.extend([[255, 0, 255, 255]; 80]);
+        let c = cover_color(&artwork(&colours)).unwrap();
+        assert!(c.r > 0.9 && c.b > 0.9 && c.g < 0.1);
+    }
 }
 
 /// Blurs `image` in place with three box passes each way (close to a

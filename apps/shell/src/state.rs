@@ -325,6 +325,8 @@ pub struct SystemState {
     /// The playing song's cover's liveliest colour: the drip, the audio
     /// visualizer and the neon frame take it.
     pub cover_color: Option<norbanner_theme::Color>,
+    /// True only while the active music cover overrides the interface palette.
+    pub music_palette_active: bool,
     /// The sound playing, analysed, while something shows it (an audio
     /// visualizer or the neon frame).
     pub spectrum: norbanner_shell::spectrum::Frame,
@@ -629,6 +631,12 @@ pub fn image_key(text: &str) -> u64 {
 }
 
 impl SystemState {
+    /// All adaptive effects use the same primary colour while the music
+    /// palette is active; otherwise retain the original cover-only effects.
+    pub fn music_accent(&self, primary: norbanner_theme::Color) -> Option<norbanner_theme::Color> {
+        if self.music_palette_active { Some(primary) } else { self.cover_color }
+    }
+
     /// The apps on each desktop as the bar of `monitor` shows them.
     #[must_use]
     pub fn bar_apps(

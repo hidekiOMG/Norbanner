@@ -286,6 +286,73 @@ impl Theme {
     }
 }
 
+// Relative luminance of straight sRGB colours (alpha is handled by the renderer).
+fn luminance(c: Color) -> f32 {
+    let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+}
+
+fn contrast(a: Color, b: Color) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+impl Theme {
+    /// Give the default music palette more chroma without changing the saved
+    /// theme variant. Deliberately selected artistic variants remain intact.
+    #[must_use]
+    pub fn from_music_source(source: u32, dark: bool, variant: Variant) -> Self {
+        if !matches!(variant, Variant::TonalSpot | Variant::Vibrant) {
+            return Self::from_source(source, dark, variant);
+        }
+        let mut theme = Self::from_source(source, dark, Variant::Vibrant);
+        let p = &mut theme.palette;
+        let black = Color::from_u32(0);
+        let white = Color::from_u32(0xffffff);
+        // Keep as much of the actual cover hue as possible without making
+        // accent text unreadable against the opaque theme surfaces.
+        let raw = Color::from_u32(source);
+        for step in (0..=14).rev() {
+            let candidate = p.primary.mix(raw, step as f32 / 20.0);
+            if contrast(candidate, p.surface) < 4.5
+                || contrast(candidate, p.surface_container_highest) < 4.5 { continue; }
+            let ink = if contrast(candidate, black) >= contrast(candidate, white) { black } else { white };
+            p.primary = candidate;
+            if contrast(candidate, p.on_primary) < 4.5 { p.on_primary = ink; }
+            break;
+        }
+        theme
+    }
+}
+
+#[cfg(test)]
+mod music_palette_tests {
+    use super::*;
+
+    #[test]
+    fn music_palette_vivid_hues_and_contrast() {
+        for dark in [true, false] {
+            let mut seen = std::collections::HashSet::new();
+            for source in [0xf51c30, 0xffae13, 0x00e579, 0x00caff, 0x493cff, 0xdf27ed] {
+                let theme = Theme::from_music_source(source, dark, Variant::TonalSpot);
+                assert_eq!(theme.variant, Variant::Vibrant);
+                assert!(seen.insert(theme.palette.primary.hex()));
+                assert!(contrast(theme.palette.primary, theme.palette.surface) >= 4.5);
+                assert!(contrast(theme.palette.primary, theme.palette.on_primary) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn music_palette_preserves_explicit_artistic_variants() {
+        let source = 0x4ac8ff;
+        for v in [Variant::Monochrome, Variant::Expressive, Variant::Fidelity] {
+            assert_eq!(Theme::from_music_source(source, true, v).palette,
+                Theme::from_source(source, true, v).palette);
+        }
+    }
+}
+
 impl Default for Theme {
     fn default() -> Self {
         // Caelestia's signature blue, used until a wallpaper is read.

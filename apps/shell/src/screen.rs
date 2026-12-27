@@ -1535,7 +1535,7 @@ impl Screen {
         // bar; only drawer geometry and the morphing dock can add an outline.
         // Both disappear with fullscreen apps and paused music.
         let mut blob_scene = blob_scene;
-        if let Some(light) = crate::modules::neon::light(config, state, now)
+        if let Some(light) = crate::modules::neon::light(config, state, now, palette.primary)
             && self.scene.inner.w > 0.0
         {
             blob_scene.neon = light.colour.fade(1.0 - fs);

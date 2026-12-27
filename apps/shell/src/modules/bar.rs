@@ -626,7 +626,7 @@ fn music(ui: &mut Ui, rect: Rect, along: Along) {
     let t = *ui.t;
     let pal = *ui.pal;
     let now = ui.now;
-    let main = ui.state.cover_color.unwrap_or(pal.primary);
+    let main = ui.state.music_accent(pal.primary).unwrap_or(pal.primary);
     let progress = track
         .timeline
         .map(|line| line.position_at(now).as_secs_f32() / line.duration.as_secs_f32().max(1.0));
@@ -870,7 +870,7 @@ fn logo(ui: &mut Ui, rect: Rect) {
         ui.config.bar.logo_color_mode,
         &ui.config.bar.logo_color,
         ui.state.media.as_ref().is_some_and(|track| track.playing),
-        ui.state.cover_color,
+        ui.state.music_accent(ui.pal.primary),
     );
     if let Some(logo) = ui.state.logo.clone() {
         let (logo, key) = cached_logo(logo, colour);
@@ -1908,6 +1908,23 @@ mod tests {
         assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", true, Some(Color::from_u32(0x123456))), Some(0x123456));
         assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", false, Some(Color::from_u32(0x123456))), Some(0xffffff));
         assert_eq!(logo_colour(BarLogoColorMode::Original, "", true, None), None);
+    }
+
+    #[test]
+    fn bar_logo_color_matches_the_active_music_palette() {
+        let primary = Color::from_u32(0xff8291);
+        let cover = Color::from_u32(0xe60013);
+        let mut state = crate::state::SystemState {
+            cover_color: Some(cover),
+            music_palette_active: true,
+            ..Default::default()
+        };
+        assert_eq!(state.music_accent(primary), Some(primary));
+        assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", true, state.music_accent(primary)), Some(0xff8291));
+        assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", false, state.music_accent(primary)), Some(0xffffff));
+        state.music_palette_active = false;
+        assert_eq!(state.music_accent(primary), Some(cover));
+        assert_eq!(logo_colour(BarLogoColorMode::Custom, "#123456", true, state.music_accent(primary)), Some(0x123456));
     }
 
     #[test]

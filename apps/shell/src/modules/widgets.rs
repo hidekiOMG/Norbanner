@@ -2171,7 +2171,7 @@ fn music_drip(ui: &mut Ui, widget: &Widget, card: Rect) {
     let t = *ui.t;
     let (main, _, _) = accent(ui, widget);
     let main = if widget.color == "primary" {
-        ui.state.cover_color.unwrap_or(main)
+        ui.state.music_accent(main).unwrap_or(main)
     } else {
         main
     };
@@ -3876,7 +3876,7 @@ fn visualizer(ui: &mut Ui, widget: &Widget, r: Rect) {
     let clock = anim_time(ui.now);
     let (picked, _, _) = accent(ui, widget);
     let main = if widget.color == "primary" {
-        ui.state.cover_color.unwrap_or(picked)
+        ui.state.music_accent(picked).unwrap_or(picked)
     } else {
         picked
     };

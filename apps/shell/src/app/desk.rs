@@ -391,12 +391,8 @@ impl App {
         {
             return;
         }
+        self.state.cover_color = art.as_deref().and_then(crate::backdrop::cover_color);
         self.state.ambient = art.map(|art| (id, Arc::new(crate::backdrop::ambient(&art))));
-        self.state.cover_color = self
-            .state
-            .ambient
-            .as_ref()
-            .and_then(|(_, wash)| crate::backdrop::cover_color(wash));
         self.mark_desks_dirty();
     }
 

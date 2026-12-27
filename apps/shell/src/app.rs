@@ -2216,6 +2216,7 @@ impl App {
             .find(|v| v.id() == self.config.theme.variant)
             .unwrap_or_default();
         self.music_source = self.desired_music_source();
+        self.state.music_palette_active = self.music_source.is_some();
         let source = self.music_source.or_else(|| match self.config.theme.source {
             // Read with the wallpaper's picture, whatever the source is.
             SchemeSource::Wallpaper => self.wallpaper_source,
@@ -2224,8 +2225,13 @@ impl App {
             SchemeSource::Custom => norbanner_config::parse_hex(&self.config.theme.source_color),
         })
         .unwrap_or(norbanner_theme::DEFAULT_SOURCE);
-        self.theme = Theme::from_source(source, dark, variant);
-        self.theme_other = Theme::from_source(source, !dark, variant);
+        let build: fn(u32, bool, Variant) -> Theme = if self.state.music_palette_active {
+            Theme::from_music_source
+        } else {
+            Theme::from_source
+        };
+        self.theme = build(source, dark, variant);
+        self.theme_other = build(source, !dark, variant);
         if self.config.theme.liquid_glass {
             self.theme.palette = self.theme.palette.liquid(dark);
             self.theme_other.palette = self.theme_other.palette.liquid(!dark);

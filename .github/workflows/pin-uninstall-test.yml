@@ -1,8 +1,8 @@
-name: Mewon 0.2.10 - Window previews and icon repair
+name: Mewon 0.2.10 - Music colours
 
 on:
   push:
-    branches: [mewon-preview-icons-0.2.10]
+    branches: [mewon-music-colours-0.2.10]
   workflow_dispatch:
 
 permissions:
@@ -62,6 +62,8 @@ jobs:
         run: cargo test --locked --release -p norbanner-config floating_bar
       - name: Test music palette option and base source preservation
         run: cargo test --locked --release -p norbanner-config music_palette
+      - name: Test expressive music colours and accent contrast
+        run: cargo test --locked --release -p norbanner-theme music_palette
       - name: Test active music palette selection and fallback
         run: cargo test --locked --release -p norbanner music_palette
       - name: Test desktop category header click and resize priority
@@ -187,13 +189,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewon-0.2.10-Preview-Security-Verification
+          name: Mewon-0.2.10-Music-Colour-Security-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewon-0.2.10-Preview-Icons-Test
+          name: Mewon-0.2.10-Music-Colours-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

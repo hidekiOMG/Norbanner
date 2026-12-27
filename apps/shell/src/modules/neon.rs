@@ -23,12 +23,12 @@ pub struct Light {
 /// The wave's phase starts when the shell starts drawing.
 static START: OnceLock<Instant> = OnceLock::new();
 
-pub fn light(config: &Config, state: &SystemState, now: Instant) -> Option<Light> {
+pub fn light(config: &Config, state: &SystemState, now: Instant, primary: norbanner_theme::Color) -> Option<Light> {
     if !config.appearance.neon() {
         return None;
     }
     let playing = state.media.as_ref().is_some_and(|t| t.playing);
-    let colour = state.cover_color?;
+    let colour = state.music_accent(primary)?;
     if !playing {
         return None;
     }
