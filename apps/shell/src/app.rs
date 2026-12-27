@@ -2801,6 +2801,15 @@ impl App {
         }
         self.refresh_fullscreen_state(Instant::now());
         self.see_maximized();
+        // The foreground can change with the pointer stationary. Repair
+        // the grouping panel immediately instead of waiting for movement.
+        if !tool && !windows_panel_in_front() && !crate::popup::active()
+            && self.state.overlay.is_none()
+            && self.screens.iter().any(|s| s.windows.wanted && !s.is_fullscreen) {
+            for screen in &self.screens {
+                screen.ensure_window_picker_front(foreground, false);
+            }
+        }
         self.mark_all_dirty();
     }
 
@@ -8237,14 +8246,18 @@ impl App {
                     let changed = screen
                         .window_app
                         .as_ref()
-                        .is_none_or(|(_, shown)| shown.app_id != app.app_id);
-                    if changed {
+                        .is_none_or(|(_, shown)| shown.app_id != app.app_id || shown.windows != app.windows);
+                    let moved = screen.window_app.as_ref().is_none_or(|(old, _)| old != rect);
+                    if changed || moved {
                         screen.window_app = Some((*rect, app.clone()));
                         screen.dirty = true;
+                    }
+                    if changed {
                         wanted_previews = Some(app.windows.clone());
                     }
                 }
                 let want = allowed && (tile.is_some() || over_panel);
+                let opening = want && !screen.windows.wanted;
                 if want != screen.windows.wanted {
                     screen.windows.set(want, scale, now);
                     screen.dirty = true;
@@ -8255,6 +8268,14 @@ impl App {
                             .as_ref()
                             .map(|(_, app)| app.windows.clone());
                     }
+                }
+                // Opening and hovering a group must put the picker in the
+                // real z-order above the app, not only its large DWM peek.
+                // Check the foreground only while this panel is wanted.
+                if want && !crate::popup::active() && self.state.overlay.is_none()
+                    && !windows_panel_in_front() {
+                    let front = tracker::foreground_window();
+                    screen.ensure_window_picker_front(front, opening);
                 }
             }
             // App folder bubble: over a folder's tile (which one follows the
@@ -8432,7 +8453,12 @@ impl App {
                 Some(crate::previews::PeekRequest { source: *hwnd, shell: s.hwnd, work })
             })
         };
-        let wait = self.peek.update(wanted, now);
+        let wait = self.peek.update(wanted, now).or_else(|| {
+            // Also verify the grouping panel when the mouse remains parked
+            // on an app tile: it may be occluded without a focus event.
+            self.screens.iter().any(|s| s.windows.wanted && !s.is_fullscreen)
+                .then_some(Duration::from_millis(220))
+        });
         // SAFETY: One-shot timer on our UI thread, including stationary pointers.
         unsafe {
             if let Some(left) = wait {

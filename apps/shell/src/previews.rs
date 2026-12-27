@@ -344,16 +344,37 @@ fn is_above(above: HWND, below: HWND) -> bool {
     false
 }
 
+/// Raise only our own non-activating shell surface. A topmost style flag
+/// alone does not repair its actual position inside the topmost band.
+fn raise_picker_surface(shell: HWND) -> bool {
+    // SAFETY: The caller supplies our own shell HWND, never the other app.
+    unsafe {
+        SetWindowPos(shell, Some(HWND_TOPMOST), 0, 0, 0, 0,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE).is_ok()
+    }
+}
+
+pub(crate) fn picker_needs_raise(shell: HWND, front: HWND, opening: bool) -> bool {
+    opening || !is_topmost(shell)
+        || (!front.is_invalid() && front != shell && is_above(front, shell))
+}
+
+/// The app grouping bubble is part of the shell surface itself; it needs
+/// its own z-order repair even before any independent DWM peek exists.
+/// Do not repeatedly raise an already correctly stacked surface.
+pub(crate) fn ensure_picker_above(shell: HWND, front: HWND, opening: bool) -> bool {
+    if !picker_needs_raise(shell, front, opening) { return true; }
+    if !raise_picker_surface(shell) { return false; }
+    is_topmost(shell) && (front.is_invalid() || front == shell || !is_above(front, shell))
+}
+
 /// Put our own overlay above the preview, and both above normal or topmost
 /// apps. Never raise the source window or activate the shell/preview.
 fn place_peek(host: HWND, shell: HWND, rect: RECT, show: bool) -> bool {
     // SAFETY: Only our own windows are repositioned on the UI thread.
     unsafe {
         let no_focus = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-        if SetWindowPos(shell, Some(HWND_TOPMOST), 0, 0, 0, 0,
-            no_focus | SWP_NOMOVE | SWP_NOSIZE).is_err() {
-            return false;
-        }
+        if !raise_picker_surface(shell) { return false; }
         let flags = if show { no_focus | SWP_SHOWWINDOW } else { no_focus };
         let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
         // Inserting immediately after a topmost shell keeps the host in
@@ -361,6 +382,16 @@ fn place_peek(host: HWND, shell: HWND, rect: RECT, show: bool) -> bool {
         SetWindowPos(host, Some(shell), rect.left, rect.top, w, h, flags).is_ok()
             && safe_peek_stack(is_topmost(shell), is_topmost(host), is_above(shell, host))
     }
+}
+
+/// Restore both relative relationships, even if the shell and host were
+/// separated but the foreground app is still below the host.
+fn repair_peek_stack(host: HWND, shell: HWND, front: HWND, rect: RECT) -> bool {
+    let front_above = || !front.is_invalid() && front != shell && front != host
+        && is_above(front, host);
+    let safe = safe_peek_stack(is_topmost(shell), is_topmost(host), is_above(shell, host));
+    if safe && !front_above() { return true; }
+    place_peek(host, shell, rect, true) && !front_above()
 }
 
 impl LivePeek {
@@ -373,14 +404,12 @@ impl LivePeek {
             || !same_bounds(request.work, self.work) {
             return false;
         }
-        // SAFETY: Read-only window state and z-band checks. If either window
-        // was moved to the wrong band, close rather than fighting the OS.
+        // SAFETY: Read-only window lifetime checks. Relative stacking is
+        // repaired separately so a transient reorder doesn't discard a peek.
         unsafe {
             IsWindow(Some(self.source)).as_bool() && IsWindowVisible(self.source).as_bool()
                 && IsWindow(Some(self.host)).as_bool() && IsWindowVisible(self.host).as_bool()
                 && IsWindow(Some(self.shell)).as_bool() && IsWindowVisible(self.shell).as_bool()
-                && safe_peek_stack(is_topmost(self.shell), is_topmost(self.host),
-                    is_above(self.shell, self.host))
         }
     }
 
@@ -389,12 +418,7 @@ impl LivePeek {
         // (for example, a topmost browser), repair the two owned windows'
         // order only when necessary. Don't raise periodically otherwise.
         let front = HWND(self.foreground as *mut _);
-        if front.is_invalid() || front == self.shell || front == self.host
-            || !is_above(front, self.host) {
-            return true;
-        }
-        place_peek(self.host, self.shell, self.rect, true)
-            && !is_above(front, self.host)
+        repair_peek_stack(self.host, self.shell, front, self.rect)
     }
 
     fn show(request: PeekRequest) -> Option<Self> {
@@ -524,6 +548,30 @@ mod window_peek_tests {
         assert!(is_above(shell.0, host.0));
         assert!(is_above(host.0, blocker.0));
         assert!(is_topmost(blocker.0), "do not demote another app");
+
+        // The grouping bubble must also work before the independent
+        // preview exists. Simulate another topmost app being raised.
+        unsafe {
+            SetWindowPos(blocker.0, Some(HWND_TOPMOST), 0, 0, 0, 0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE).unwrap();
+        }
+        assert!(picker_needs_raise(shell.0, blocker.0, false));
+        assert!(ensure_picker_above(shell.0, blocker.0, false));
+        assert!(is_above(shell.0, blocker.0));
+        assert!(!picker_needs_raise(shell.0, blocker.0, false));
+        assert!(is_topmost(blocker.0));
+
+        // A reorder between the shell and peek must be repaired rather
+        // than discarding the preview until the mouse is moved away.
+        unsafe {
+            SetWindowPos(host.0, Some(HWND_TOPMOST), 0, 0, 0, 0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE).unwrap();
+        }
+        assert!(is_above(host.0, shell.0));
+        assert!(repair_peek_stack(host.0, shell.0, blocker.0,
+            RECT { left: 0, top: 0, right: 10, bottom: 10 }));
+        assert!(is_above(shell.0, host.0));
+        assert!(is_above(host.0, blocker.0));
     }
 
     #[test]

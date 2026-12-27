@@ -1,8 +1,8 @@
-name: Mewon 0.2.10 - Music colours
+name: Mewon 0.2.10 - Music colours and window picker repair
 
 on:
   push:
-    branches: [mewon-music-colours-0.2.10]
+    branches: [mewon-window-picker-0.2.10]
   workflow_dispatch:
 
 permissions:
@@ -189,13 +189,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewon-0.2.10-Music-Colour-Security-Verification
+          name: Mewon-0.2.10-Window-Picker-Security-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewon-0.2.10-Music-Colours-Test
+          name: Mewon-0.2.10-Window-Picker-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

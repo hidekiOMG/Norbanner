@@ -761,6 +761,23 @@ impl Screen {
             || self.bar_state.animating(now)
     }
 
+    /// The transient grouping panel shares our shell HWND. Repair its
+    /// topmost placement only while it is explicitly open, without focus
+    /// theft, revealing hidden layers or interfering with fullscreen apps.
+    pub fn ensure_window_picker_front(&self, foreground: isize, opening: bool) {
+        if !self.windows.wanted || self.window_app.is_none()
+            || self.is_fullscreen || self.covered || self.hidden {
+            return;
+        }
+        let front = HWND(foreground as *mut _);
+        // Process-name lookup for the capture overlay is only needed when
+        // a reorder would actually happen, never on ordinary hover polls.
+        if crate::previews::picker_needs_raise(self.hwnd, front, opening)
+            && !norbanner_shell::tracker::foreground_is_capture_overlay() {
+            let _ = crate::previews::ensure_picker_above(self.hwnd, front, opening);
+        }
+    }
+
     /// Whether logical `(x, y)` is on the bare frame (see
     /// [`norbanner_core::sdf::Scene::on_bare_frame`]).
     pub fn scene_bare_frame(&self, x: f32, y: f32) -> bool {
@@ -1722,6 +1739,9 @@ impl Screen {
     ) -> Vec<RECT> {
         let p = &self.placements;
         let busy = !self.scene.blobs.is_empty()
+            // Preserve the entire picker while music redraws the bar,
+            // including the frame before its detached geometry is settled.
+            || self.windows.wanted || self.windows.progress(now) > 0.0
             || self.animating(now)
             || self.fullscreen.value(now) > 0.0
             || self.bar_drop.is_some()
