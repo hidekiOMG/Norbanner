@@ -526,11 +526,11 @@ impl Icons {
                     }
                     IconRequest::Launcher(id, original) => {
                         use norbanner_shell::icons::{
-                            launcher_high_res_icon, launcher_icon_needs_normalization,
+                            launcher_high_res_icon, launcher_icon_needs_repair,
                             normalize_launcher_icon,
                         };
-                        let icon = if launcher_icon_needs_normalization(&original) {
-                            let higher = launcher_high_res_icon(&id);
+                        let icon = if launcher_icon_needs_repair(&original) {
+                            let higher = launcher_high_res_icon(&id, &original);
                             normalize_launcher_icon(&original, higher.as_ref())
                         } else {
                             None

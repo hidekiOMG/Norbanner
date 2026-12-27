@@ -136,8 +136,9 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindow, IsWindowVisible,
-            GetWindowLongPtrW, GWL_EXSTYLE, HWND_TOP, HWND_NOTOPMOST,
-            MA_NOACTIVATE, RegisterClassW, SetWindowPos, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+            GetWindow, GetWindowLongPtrW, GWL_EXSTYLE, GW_HWNDPREV, HWND_TOPMOST,
+            MA_NOACTIVATE, RegisterClassW, SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW,
             WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
             WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
@@ -220,7 +221,7 @@ impl Peek {
             PeekDecision::Wait(left) => return Some(left),
             PeekDecision::Show => self.live = request.and_then(LivePeek::show),
             PeekDecision::Keep => {
-                if self.live.as_ref().is_some_and(|p| !p.valid(request)) {
+                if self.live.as_ref().is_some_and(|p| !p.valid(request) || !p.keep_above_foreground()) {
                     self.live = None;
                 }
             }
@@ -310,15 +311,56 @@ struct LivePeek {
     foreground: isize,
     shell: HWND,
     work: RECT,
+    rect: RECT,
 }
 
 fn same_bounds(a: RECT, b: RECT) -> bool {
     (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom)
 }
 
-/// A normal-band preview must never outrank the topmost shell controls.
-fn safe_peek_bands(shell_topmost: bool, host_topmost: bool) -> bool {
-    shell_topmost && !host_topmost
+/// A transient preview shares the topmost band so a topmost application
+/// cannot obscure it. It must still be below our own shell controls.
+fn safe_peek_stack(shell_topmost: bool, host_topmost: bool, shell_above_host: bool) -> bool {
+    shell_topmost && host_topmost && shell_above_host
+}
+
+fn is_topmost(hwnd: HWND) -> bool {
+    // SAFETY: This only queries the window style.
+    unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+}
+
+/// Check z-order without activating or changing another application's window.
+fn is_above(above: HWND, below: HWND) -> bool {
+    if above == below { return false; }
+    let mut current = below;
+    // Bounded traversal: windows may be created/destroyed between queries.
+    for _ in 0..4096 {
+        // SAFETY: Read-only sibling query. The returned HWND is not owned.
+        let Ok(prev) = (unsafe { GetWindow(current, GW_HWNDPREV) }) else { return false; };
+        if prev == above { return true; }
+        if prev == current || prev.is_invalid() { return false; }
+        current = prev;
+    }
+    false
+}
+
+/// Put our own overlay above the preview, and both above normal or topmost
+/// apps. Never raise the source window or activate the shell/preview.
+fn place_peek(host: HWND, shell: HWND, rect: RECT, show: bool) -> bool {
+    // SAFETY: Only our own windows are repositioned on the UI thread.
+    unsafe {
+        let no_focus = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        if SetWindowPos(shell, Some(HWND_TOPMOST), 0, 0, 0, 0,
+            no_focus | SWP_NOMOVE | SWP_NOSIZE).is_err() {
+            return false;
+        }
+        let flags = if show { no_focus | SWP_SHOWWINDOW } else { no_focus };
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        // Inserting immediately after a topmost shell keeps the host in
+        // its z-band without covering the bar or the window picker.
+        SetWindowPos(host, Some(shell), rect.left, rect.top, w, h, flags).is_ok()
+            && safe_peek_stack(is_topmost(shell), is_topmost(host), is_above(shell, host))
+    }
 }
 
 impl LivePeek {
@@ -337,11 +379,22 @@ impl LivePeek {
             IsWindow(Some(self.source)).as_bool() && IsWindowVisible(self.source).as_bool()
                 && IsWindow(Some(self.host)).as_bool() && IsWindowVisible(self.host).as_bool()
                 && IsWindow(Some(self.shell)).as_bool() && IsWindowVisible(self.shell).as_bool()
-                && safe_peek_bands(
-                    GetWindowLongPtrW(self.shell, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0,
-                    GetWindowLongPtrW(self.host, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0,
-                )
+                && safe_peek_stack(is_topmost(self.shell), is_topmost(self.host),
+                    is_above(self.shell, self.host))
         }
+    }
+
+    fn keep_above_foreground(&self) -> bool {
+        // If a foreground app remains ahead of the preview in the z-order
+        // (for example, a topmost browser), repair the two owned windows'
+        // order only when necessary. Don't raise periodically otherwise.
+        let front = HWND(self.foreground as *mut _);
+        if front.is_invalid() || front == self.shell || front == self.host
+            || !is_above(front, self.host) {
+            return true;
+        }
+        place_peek(self.host, self.shell, self.rect, true)
+            && !is_above(front, self.host)
     }
 
     fn show(request: PeekRequest) -> Option<Self> {
@@ -374,7 +427,7 @@ impl LivePeek {
                 });
             });
             let host = CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
+                WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 class, w!(""), WS_POPUP,
                 request.work.left, request.work.top, 1, 1,
                 None, None, Some(module.into()), None,
@@ -386,6 +439,7 @@ impl LivePeek {
                 foreground: tracker::foreground_window(),
                 shell: request.shell,
                 work: request.work,
+                rect: request.work,
             };
             let thumb = DwmRegisterThumbnail(host, source).ok()?;
             live.thumbnail = Some(thumb);
@@ -397,10 +451,8 @@ impl LivePeek {
             };
             let rect = peek_rect(original, size, request.work)?;
             let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-            // Keep the live window in the normal band, independently of the
-            // topmost overlay's z-order. A topmost host inserted behind the
-            // shell can later rise over it when Windows reorders windows.
-            SetWindowPos(host, Some(HWND_NOTOPMOST), rect.left, rect.top, w, h, SWP_NOACTIVATE).ok()?;
+            live.rect = rect;
+            if !place_peek(host, request.shell, rect, false) { return None; }
             DwmUpdateThumbnailProperties(thumb, &DWM_THUMBNAIL_PROPERTIES {
                 dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY
                     | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
@@ -410,10 +462,8 @@ impl LivePeek {
                 fSourceClientAreaOnly: BOOL(0),
                 ..Default::default()
             }).ok()?;
-            // Raise above normal applications, never into the topmost band.
-            SetWindowPos(host, Some(HWND_TOP), rect.left, rect.top, w, h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW).ok()?;
-            live.valid(Some(request)).then_some(live)
+            if !place_peek(host, request.shell, rect, true) { return None; }
+            (live.valid(Some(request)) && live.keep_above_foreground()).then_some(live)
         }
     }
 }
@@ -435,14 +485,45 @@ mod window_peek_tests {
     use super::*;
 
     #[test]
-    fn window_peek_never_shares_the_shells_topmost_band() {
-        assert!(safe_peek_bands(true, false));
-        assert!(!safe_peek_bands(true, true));
-        assert!(!safe_peek_bands(false, false));
-        assert!(!safe_peek_bands(false, true));
+    fn window_peek_topmost_only_below_shell_controls() {
+        assert!(safe_peek_stack(true, true, true));
+        assert!(!safe_peek_stack(true, true, false));
+        assert!(!safe_peek_stack(true, false, true));
+        assert!(!safe_peek_stack(false, true, true));
+        assert!(!safe_peek_stack(false, false, true));
         let work = RECT { left: -1280, top: 0, right: 0, bottom: 720 };
         assert!(same_bounds(work, work));
         assert!(!same_bounds(work, RECT { bottom: 700, ..work }));
+    }
+
+    // Exercise real z-band ordering with private invisible tool windows.
+    // No DWM thumbnails are required, and no app or desktop is activated.
+    #[test]
+    fn window_peek_orders_host_between_shell_and_topmost_app() {
+        struct Window(HWND);
+        impl Drop for Window {
+            fn drop(&mut self) { unsafe { let _ = DestroyWindow(self.0); } }
+        }
+        fn hidden() -> Window {
+            // SAFETY: Built-in static class; private nonactivating window.
+            Window(unsafe {
+                CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                    w!("STATIC"), w!(""), WS_POPUP, 0, 0, 10, 10,
+                    None, None, None, None).unwrap()
+            })
+        }
+        let shell = hidden();
+        let host = hidden();
+        let blocker = hidden();
+        // SAFETY: These three windows belong to this test thread.
+        unsafe {
+            SetWindowPos(blocker.0, Some(HWND_TOPMOST), 0, 0, 0, 0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE).unwrap();
+        }
+        assert!(place_peek(host.0, shell.0, RECT { left: 0, top: 0, right: 10, bottom: 10 }, false));
+        assert!(is_above(shell.0, host.0));
+        assert!(is_above(host.0, blocker.0));
+        assert!(is_topmost(blocker.0), "do not demote another app");
     }
 
     #[test]

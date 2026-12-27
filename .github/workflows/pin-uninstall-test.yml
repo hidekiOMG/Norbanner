@@ -1,8 +1,8 @@
-name: Mewon 0.2.10 - Smart launcher icons
+name: Mewon 0.2.10 - Window previews and icon repair
 
 on:
   push:
-    branches: [mewon-smart-icons-0.2.10]
+    branches: [mewon-preview-icons-0.2.10]
   workflow_dispatch:
 
 permissions:
@@ -187,13 +187,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewon-0.2.10-Security-Verification
+          name: Mewon-0.2.10-Preview-Security-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewon-0.2.10-Smart-Icons-Test
+          name: Mewon-0.2.10-Preview-Icons-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

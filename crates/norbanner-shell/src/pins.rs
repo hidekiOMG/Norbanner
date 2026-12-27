@@ -283,6 +283,71 @@ fn shortcuts() -> Vec<PathBuf> {
     list
 }
 
+/// Find the actual installed executable for an AppsFolder entry or shortcut
+/// using Windows' existing metadata. Only accept an absolute file on a fixed
+/// local drive; do not resolve a network location, run a command, or fetch an
+/// icon from the internet.
+pub(crate) fn local_launcher_icon_target(id: &str, search_menu: bool) -> Option<String> {
+    fn fixed_path(path: &Path) -> bool {
+        if !path.is_absolute() { return false; }
+        let Some(root) = path.ancestors().last() else { return false; };
+        // SAFETY: The root string lives for the drive-type query.
+        unsafe { GetDriveTypeW(&HSTRING::from(root.to_string_lossy().as_ref())) == 3 }
+    }
+    fn local_file(path: &str) -> bool {
+        let path = Path::new(path);
+        fixed_path(path) && path.is_file()
+    }
+    fn executable(path: &str) -> bool {
+        crate::tracker::is_program(path) && local_file(path)
+    }
+    if executable(id) { return Some(id.to_owned()); }
+    let entry = apps_entry(id);
+    if let Some(entry) = entry {
+        if executable(entry) { return Some(entry.to_owned()); }
+    } else if !crate::tracker::is_shortcut(id) || !local_file(id) {
+        return None;
+    }
+    if let Some(target) = shortcut_property(id, &PKEY_Link_TargetParsingPath).filter(|p| executable(p)) {
+        return Some(target);
+    }
+    // Only for a generic placeholder whose AppsFolder item has no executable
+    // property: match an exact Start-menu shortcut name. Reject ambiguity
+    // instead of guessing. The scan is bounded and never leaves local folders.
+    if !search_menu || entry.is_none() { return None; }
+    use std::os::windows::fs::MetadataExt;
+    let name = crate::names::display_name(id);
+    if name.trim().is_empty() { return None; }
+    let mut pending: Vec<_> = crate::apps::start_menu_folders().into_iter()
+        .filter(|p| fixed_path(p)).map(|p| (p, 0u8)).collect();
+    let mut visited = 0usize;
+    let mut found: Option<String> = None;
+    while let Some((folder, depth)) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(folder) else { continue; };
+        for item in entries {
+            visited += 1;
+            if visited > 4096 { return None; } // cannot establish uniqueness
+            let Ok(item) = item else { continue; };
+            let Ok(meta) = item.metadata() else { continue; };
+            // Do not traverse junctions, symlinks or other reparse points.
+            if meta.file_attributes() & 0x400 != 0 { continue; }
+            let path = item.path();
+            if meta.is_dir() && depth < 8 {
+                pending.push((path, depth + 1));
+            } else if meta.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+                && path.file_stem().is_some_and(|stem| stem.to_string_lossy().eq_ignore_ascii_case(&name)) {
+                let Some(target) = shortcut_property(&path.to_string_lossy(), &PKEY_Link_TargetParsingPath)
+                    .filter(|p| executable(p)) else { continue; };
+                if found.as_ref().is_some_and(|previous| !previous.eq_ignore_ascii_case(&target)) {
+                    return None;
+                }
+                found = Some(target);
+            }
+        }
+    }
+    found
+}
+
 /// A text property of a shortcut or an app (its AppUserModelID, its
 /// target), by parsing name.
 fn shortcut_property(path: &str, key: &windows::Win32::Foundation::PROPERTYKEY) -> Option<String> {

@@ -217,25 +217,76 @@ fn launcher_bounds(image: &IconImage) -> Option<LauncherBounds> {
 #[must_use]
 pub fn launcher_icon_needs_normalization(image: &IconImage) -> bool {
     launcher_bounds(image).is_some_and(|bounds| {
-        bounds.span() * 5 <= image.width.max(image.height) as usize * 4
+        bounds.span() * 100 <= image.width.max(image.height) as usize * 82
     })
 }
 
-/// Prefer a larger installed logo only for undersized artwork. In
-/// particular, do not use the Shell's coloured tile as a higher-res fallback
-/// for a Store app. This only reads the user's existing local resources.
+/// Detect the Windows blank-document fallback conservatively: a tall,
+/// nearly solid neutral-white sheet. Real coloured artwork and square
+/// or wide logos are not candidates for this repair.
+fn blank_page_icon(image: &IconImage) -> bool {
+    let Some(bounds) = launcher_bounds(image) else { return false; };
+    let w = bounds.right - bounds.left;
+    let h = bounds.bottom - bounds.top;
+    if h < 10 || w * 5 > h * 4 || w * 2 < h { return false; }
+    let mut solid = 0;
+    let mut bright = 0;
+    for y in bounds.top..bounds.bottom {
+        for x in bounds.left..bounds.right {
+            let p = (y * image.width as usize + x) * 4;
+            let px = &image.bgra[p..p + 4];
+            if px[3] < 200 { continue; }
+            solid += 1;
+            let low = *px[..3].iter().min().unwrap_or(&0) as u32;
+            let high = *px[..3].iter().max().unwrap_or(&0) as u32;
+            if low * 100 >= u32::from(px[3]) * 75 && high - low <= 24 {
+                bright += 1;
+            }
+        }
+    }
+    solid * 100 >= w * h * 78 && bright * 100 >= solid * 90
+}
+
+/// Include the placeholder case even if its artwork fills the canvas.
 #[must_use]
-pub fn launcher_high_res_icon(parsing_name: &str) -> Option<IconImage> {
+pub fn launcher_icon_needs_repair(image: &IconImage) -> bool {
+    blank_page_icon(image) || launcher_icon_needs_normalization(image)
+}
+
+/// Prefer larger or missing artwork from an actual installed resource.
+/// Never use the Shell's coloured tile as the larger Store app logo.
+
+#[must_use]
+pub fn launcher_high_res_icon(parsing_name: &str, original: &IconImage) -> Option<IconImage> {
     const SIDE: u32 = 128;
     let mut image = if let Some(aumid) = packaged_aumid(parsing_name) {
         package_logo(aumid, SIDE)?
-    } else if crate::tracker::is_program(parsing_name) {
-        program_icon(parsing_name, SIDE)?
     } else {
-        return None;
+        let target = crate::pins::local_launcher_icon_target(parsing_name, blank_page_icon(original))?;
+        program_icon(&target, SIDE)?
     };
     tidy(&mut image);
     Some(image)
+}
+
+/// A desktop shortcut may target a browser or updater. Don't replace a
+/// real logo with a completely different target's brand merely because the
+/// target has more pixels. Sample the opaque artwork rather than padding.
+fn similar_launcher_art(a: &IconImage, b: &IconImage, ab: LauncherBounds, bb: LauncherBounds) -> bool {
+    let aspect = |q: LauncherBounds| (q.right - q.left) as f32 / (q.bottom - q.top) as f32;
+    let ratio = aspect(ab) / aspect(bb);
+    if !(0.65..=1.55).contains(&ratio) { return false; }
+    fn mean(image: &IconImage) -> Option<[f32; 3]> {
+        let mut sum = [0u64; 3];
+        let mut n = 0u64;
+        for px in image.bgra.chunks_exact(4).filter(|px| px[3] >= 200) {
+            for c in 0..3 { sum[c] += u64::from(px[c]) * 255 / u64::from(px[3]); }
+            n += 1;
+        }
+        (n > 0).then(|| sum.map(|v| v as f32 / n as f32))
+    }
+    let (Some(a), Some(b)) = (mean(a), mean(b)) else { return false; };
+    a.iter().zip(b).map(|(a, b)| (*a - b).abs()).sum::<f32>() <= 150.0
 }
 
 /// A launcher-only alternative, retaining the original alpha and colours.
@@ -247,15 +298,24 @@ pub fn normalize_launcher_icon(
     original: &IconImage,
     higher: Option<&IconImage>,
 ) -> Option<IconImage> {
-    if !launcher_icon_needs_normalization(original) {
+    let initial = launcher_bounds(original)?;
+    // For a genuine blank-document fallback, only replace it with a
+    // non-placeholder, transparent installed icon. No guessed branding.
+    let placeholder = blank_page_icon(original);
+    if !placeholder && !launcher_icon_needs_normalization(original) {
         return None;
     }
-    let initial = launcher_bounds(original)?;
     let preferred = higher.and_then(|image| {
         let bounds = launcher_bounds(image)?;
-        (bounds.span() > initial.span()).then_some((image, bounds))
+        (!blank_page_icon(image) && (placeholder ||
+            (bounds.span() > initial.span() && similar_launcher_art(original, image, initial, bounds))))
+            .then_some((image, bounds))
     });
-    let (source, bounds) = preferred.unwrap_or((original, initial));
+    let (source, bounds) = if placeholder {
+        preferred?
+    } else {
+        preferred.unwrap_or((original, initial))
+    };
     if !launcher_icon_needs_normalization(source) {
         return Some(source.clone());
     }
@@ -342,6 +402,34 @@ mod launcher_icon_tests {
         let expected = normalize_launcher_icon(&original, None);
         assert_eq!(normalize_launcher_icon(&original, Some(&tiny)), expected);
         assert_eq!(normalize_launcher_icon(&original, Some(&opaque)), expected);
+    }
+
+    #[test]
+    fn smart_launcher_icons_repair_blank_page_from_local_artwork() {
+        let mut blank = artwork(64, 14, 5, 36, 54);
+        for px in blank.bgra.chunks_exact_mut(4).filter(|px| px[3] == 255) {
+            px[..3].fill(248);
+        }
+        assert!(blank_page_icon(&blank));
+        assert!(launcher_icon_needs_repair(&blank));
+        assert!(normalize_launcher_icon(&blank, None).is_none());
+        assert!(normalize_launcher_icon(&blank, Some(&blank)).is_none());
+        // Genuine colour and compact artwork replace the generic page.
+        let real = artwork(128, 18, 18, 92, 92);
+        assert!(!blank_page_icon(&real));
+        let repaired = normalize_launcher_icon(&blank, Some(&real)).unwrap();
+        assert_eq!(repaired.bgra.chunks_exact(4).filter(|p| p[3] == 255).count(), 92 * 92);
+    }
+
+    #[test]
+    fn smart_launcher_icons_do_not_swap_real_brand_for_unrelated_target() {
+        let original = artwork(64, 24, 24, 16, 16);
+        let mut unrelated = artwork(128, 16, 16, 96, 96);
+        for px in unrelated.bgra.chunks_exact_mut(4).filter(|px| px[3] == 255) {
+            px[..3].copy_from_slice(&[10, 230, 240]);
+        }
+        let repaired = normalize_launcher_icon(&original, Some(&unrelated)).unwrap();
+        assert!(repaired.bgra.chunks_exact(4).all(|p| p == [0,0,0,0] || p == [220,70,20,255]));
     }
 
     #[test]
