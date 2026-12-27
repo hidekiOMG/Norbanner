@@ -107,6 +107,8 @@ export interface Config {
     /** The screen edge the launcher opens from. */
     side: "left" | "right" | "top" | "bottom";
     actionPrefix: string; hotkey: string; enableCalculator: boolean;
+    /** Opt-in: normalize app artwork only in the launcher. */
+    smartIcons?: boolean;
     galleryStyle: "cinematic" | "minimal" | "neon";
     galleryAnimation: boolean;
     /** Keys that run a command (`wallpaper` → `ctrl+shift+w`). */

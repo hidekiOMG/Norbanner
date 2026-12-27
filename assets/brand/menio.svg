@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128" role="img" aria-labelledby="title">
-  <title id="title">Menio — icono base</title>
+  <title id="title">Mewon — icono base</title>
   <rect x="5" y="5" width="118" height="118" rx="24" fill="#FFCF24"/>
   <g fill="none" stroke="#202020" stroke-width="3.4" stroke-linecap="round">
     <path d="M19 30 L26 36 M32 19 L35 29"/>

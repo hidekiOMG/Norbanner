@@ -506,6 +506,7 @@ export function App() {
     { section: "panels", label: t.launcher, hint: t.launcherHint, target: "launcher", keywords: "launcher lanzador apps aplicaciones" },
     { section: "wallpaper", label: t.galleryStyle, target: "wallpaper-gallery", keywords: "gallery style estilo galeria" },
     { section: "panels", label: t.calculator, available: config.launcher.enabled, target: "launcher", keywords: "calculator calculadora" },
+    { section: "panels", label: t.smartLauncherIcons, hint: t.smartLauncherIconsHint, available: config.launcher.enabled, target: "launcher", keywords: "app icons transparent size normalize iconos tamaño inteligentes" },
     { section: "wallpaper", label: t.galleryAnimation, target: "wallpaper-gallery", keywords: "gallery wallpaper animation galeria animacion" },
     { section: "sound", label: t.osd, hint: t.osdHint, target: "osd", keywords: "osd volume brightness volumen brillo" },
     { section: "sound", label: t.hideDelay, available: config.osd.enabled, target: "osd", keywords: "hide delay ocultar retraso" },
@@ -1116,6 +1117,10 @@ export function App() {
             ]}
             onChange={(side) => change({ launcher: { side } })} />
         </SubRow>
+        <SubRow open={config.launcher.enabled} label={t.smartLauncherIcons} hint={t.smartLauncherIconsHint}>
+          <Toggle label={t.smartLauncherIcons} checked={config.launcher.smartIcons ?? false}
+            onChange={(smartIcons) => change({ launcher: { smartIcons } })} />
+        </SubRow>
         <SubRow open={config.launcher.enabled} label={t.calculator}>
           <Toggle label={t.calculator} checked={config.launcher.enableCalculator}
             onChange={(enableCalculator) => change({ launcher: { enableCalculator } })} />
@@ -1251,7 +1256,7 @@ export function App() {
         <div className="about">
           <img className="about-logo" src={menioLogo} alt="" />
           <div>
-            <h2 className="about-title">Menio</h2>
+            <h2 className="about-title">Mewon</h2>
             <p className="about-body">{t.aboutBody}</p>
             <p className="about-version">{t.version} {version}</p>
           </div>
@@ -1286,7 +1291,7 @@ export function App() {
         ))}
         <div className="nav-foot" data-tauri-drag-region>
           <span className="nav-foot-dot" />
-          <span>Menio{version ? ` v${version}` : ""}</span>
+          <span>Mewon{version ? ` v${version}` : ""}</span>
         </div>
       </nav>
       <main className="content">

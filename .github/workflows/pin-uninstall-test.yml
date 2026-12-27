@@ -1,8 +1,8 @@
-name: Menio 0.2.10 - Branding and icon correction
+name: Mewon 0.2.10 - Smart launcher icons
 
 on:
   push:
-    branches: [menio-brand-icons-0.2.10]
+    branches: [mewon-smart-icons-0.2.10]
   workflow_dispatch:
 
 permissions:
@@ -40,6 +40,14 @@ jobs:
         run: cargo test --locked --release -p norbanner-config bar_logo_color
       - name: Verify packaged app logo fallback
         run: cargo test --locked --release -p norbanner-shell package_logo
+      - name: Verify launcher-only smart icon normalization
+        run: cargo test --locked --release -p norbanner-shell smart_launcher_icons
+      - name: Verify smart icons opt in and preserve the original icon cache
+        run: cargo test --locked --release -p norbanner smart_launcher_icons
+      - name: Verify smart icon configuration compatibility
+        run: cargo test --locked --release -p norbanner-config smart_launcher_icons
+      - name: Test Classic desktop defaults and migration
+        run: cargo test --locked --release -p norbanner-config classic_desktop
       - name: Test floating bar geometry and transparent margins
         run: cargo test --locked --release -p norbanner floating_bar
       - name: Compile surface shaders and verify constant buffer
@@ -179,13 +187,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Menio-0.2.10-Security-Verification
+          name: Mewon-0.2.10-Security-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Menio-0.2.10-Brand-Icons-Test
+          name: Mewon-0.2.10-Smart-Icons-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

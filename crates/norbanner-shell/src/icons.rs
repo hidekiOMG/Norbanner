@@ -171,6 +171,190 @@ mod package_logo_tests {
     }
 }
 
+/// Visible artwork bounds, excluding empty transparent canvas. A threshold
+/// of 8 ignores almost-invisible noise; the crop keeps a small surrounding
+/// margin for antialiasing. No RGB values are used to identify backgrounds.
+#[derive(Clone, Copy)]
+struct LauncherBounds {
+    left: usize,
+    top: usize,
+    right: usize,
+    bottom: usize,
+}
+
+impl LauncherBounds {
+    fn span(self) -> usize {
+        (self.right - self.left).max(self.bottom - self.top)
+    }
+}
+
+fn launcher_bounds(image: &IconImage) -> Option<LauncherBounds> {
+    let (w, h) = (image.width as usize, image.height as usize);
+    if !(1..=512).contains(&w)
+        || !(1..=512).contains(&h)
+        || image.bgra.len() != w * h * 4
+        || !transparent_logo(image)
+    {
+        return None;
+    }
+    let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+    for (i, px) in image.bgra.chunks_exact(4).enumerate() {
+        if px[3] > 8 {
+            let (x, y) = (i % w, i / w);
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + 1);
+            bottom = bottom.max(y + 1);
+        }
+    }
+    (left < right && top < bottom).then_some(LauncherBounds {
+        left, top, right, bottom,
+    })
+}
+
+/// Leave icons with a normal visual footprint alone, as well as opaque
+/// artwork, so that the optional launcher mode cannot remove real colours.
+#[must_use]
+pub fn launcher_icon_needs_normalization(image: &IconImage) -> bool {
+    launcher_bounds(image).is_some_and(|bounds| {
+        bounds.span() * 5 <= image.width.max(image.height) as usize * 4
+    })
+}
+
+/// Prefer a larger installed logo only for undersized artwork. In
+/// particular, do not use the Shell's coloured tile as a higher-res fallback
+/// for a Store app. This only reads the user's existing local resources.
+#[must_use]
+pub fn launcher_high_res_icon(parsing_name: &str) -> Option<IconImage> {
+    const SIDE: u32 = 128;
+    let mut image = if let Some(aumid) = packaged_aumid(parsing_name) {
+        package_logo(aumid, SIDE)?
+    } else if crate::tracker::is_program(parsing_name) {
+        program_icon(parsing_name, SIDE)?
+    } else {
+        return None;
+    };
+    tidy(&mut image);
+    Some(image)
+}
+
+/// A launcher-only alternative, retaining the original alpha and colours.
+/// The renderer scales the cropped image proportionally; keep roughly 8%
+/// breathing room around the visible artwork. No work is done for normal
+/// icons. A larger variant must offer more actual visible pixels.
+#[must_use]
+pub fn normalize_launcher_icon(
+    original: &IconImage,
+    higher: Option<&IconImage>,
+) -> Option<IconImage> {
+    if !launcher_icon_needs_normalization(original) {
+        return None;
+    }
+    let initial = launcher_bounds(original)?;
+    let preferred = higher.and_then(|image| {
+        let bounds = launcher_bounds(image)?;
+        (bounds.span() > initial.span()).then_some((image, bounds))
+    });
+    let (source, bounds) = preferred.unwrap_or((original, initial));
+    if !launcher_icon_needs_normalization(source) {
+        return Some(source.clone());
+    }
+    let margin = bounds.span().div_ceil(12).max(1);
+    let (width, height) = (
+        bounds.right - bounds.left + 2 * margin,
+        bounds.bottom - bounds.top + 2 * margin,
+    );
+    let mut bgra = vec![0; width * height * 4];
+    let (origin_x, origin_y) = (
+        bounds.left as isize - margin as isize,
+        bounds.top as isize - margin as isize,
+    );
+    // Copy the padded source region, with transparent fill outside its
+    // canvas. Keep the premultiplied BGRA bytes intact.
+    for y in 0..height {
+        let sy = origin_y + y as isize;
+        if sy < 0 || sy >= source.height as isize {
+            continue;
+        }
+        for x in 0..width {
+            let sx = origin_x + x as isize;
+            if sx < 0 || sx >= source.width as isize {
+                continue;
+            }
+            let from = (sy as usize * source.width as usize + sx as usize) * 4;
+            let to = (y * width + x) * 4;
+            bgra[to..to + 4].copy_from_slice(&source.bgra[from..from + 4]);
+        }
+    }
+    Some(IconImage { width: width as u32, height: height as u32, bgra })
+}
+
+#[cfg(test)]
+mod launcher_icon_tests {
+    use super::*;
+
+    fn artwork(side: u32, left: u32, top: u32, w: u32, h: u32) -> IconImage {
+        let mut image = IconImage {
+            width: side,
+            height: side,
+            bgra: vec![0; (side * side * 4) as usize],
+        };
+        for y in top..top + h {
+            for x in left..left + w {
+                let i = ((y * side + x) * 4) as usize;
+                // Real blue artwork must never be interpreted as a background.
+                image.bgra[i..i + 4].copy_from_slice(&[220, 70, 20, 255]);
+            }
+        }
+        image
+    }
+
+    #[test]
+    fn smart_launcher_icons_trim_empty_padding_preserving_colour_and_aspect() {
+        let original = artwork(64, 23, 25, 12, 8);
+        let before = original.clone();
+        let result = normalize_launcher_icon(&original, None).unwrap();
+        assert_eq!((result.width, result.height), (14, 10));
+        assert_eq!(result.bgra.chunks_exact(4).filter(|px| px[3] == 255).count(), 96);
+        assert!(result.bgra.chunks_exact(4).all(|px| px == [0, 0, 0, 0] || px == [220, 70, 20, 255]));
+        assert_eq!(original, before);
+    }
+
+    #[test]
+    fn smart_launcher_icons_leave_large_opaque_empty_or_invalid_artwork_alone() {
+        let already_good = artwork(64, 4, 4, 56, 56);
+        let opaque = artwork(64, 0, 0, 64, 64);
+        let empty = artwork(64, 0, 0, 0, 0);
+        let invalid = IconImage { width: 64, height: 64, bgra: vec![0; 3] };
+        for image in [already_good, opaque, empty, invalid] {
+            assert!(!launcher_icon_needs_normalization(&image));
+            assert!(normalize_launcher_icon(&image, None).is_none());
+        }
+    }
+
+    #[test]
+    fn smart_launcher_icons_prefer_larger_visible_art_and_reject_opaque_tiles() {
+        let original = artwork(64, 23, 23, 12, 12);
+        let higher = artwork(128, 44, 44, 40, 40);
+        let tiny = artwork(128, 60, 60, 8, 8);
+        let opaque = artwork(128, 0, 0, 128, 128);
+        assert_eq!(normalize_launcher_icon(&original, Some(&higher)).unwrap().width, 48);
+        let expected = normalize_launcher_icon(&original, None);
+        assert_eq!(normalize_launcher_icon(&original, Some(&tiny)), expected);
+        assert_eq!(normalize_launcher_icon(&original, Some(&opaque)), expected);
+    }
+
+    #[test]
+    fn smart_launcher_icons_keep_real_translucent_pixels_near_edge() {
+        let mut original = artwork(64, 0, 20, 12, 12);
+        let i = ((20 * 64 + 12) * 4) as usize;
+        original.bgra[i..i + 4].copy_from_slice(&[48, 10, 5, 64]);
+        let result = normalize_launcher_icon(&original, None).unwrap();
+        assert!(result.bgra.chunks_exact(4).any(|px| px == [48, 10, 5, 64]));
+        assert_eq!(result.width, 17);
+    }
+}
+
 /// The icon of a shell item (a file, a folder, a known folder) at `size`
 /// pixels, as Explorer shows it.
 #[must_use]

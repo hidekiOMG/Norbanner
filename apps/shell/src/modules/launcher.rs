@@ -1288,9 +1288,16 @@ fn back_title(ui: &mut Ui, rect: Rect, m: &Metrics, text: &str, glyph: Option<ch
 fn item_icon(ui: &mut Ui, item: &Item, rect: Rect) {
     let pal = *ui.pal;
     if let Kind::App(id) = &item.kind
-        && let Some(image) = ui.state.icons.get(id)
+        && let Some((image, normalized)) =
+            ui.state.icons.get_launcher(id, ui.config.launcher.smart_icons)
     {
-        ui.p.image_fit(state::image_key(id), &image, rect);
+        // Keep the original bitmap cache entry for the bar and desktop.
+        let key = if normalized {
+            state::image_key(&format!("launcher-smart:{id}"))
+        } else {
+            state::image_key(id)
+        };
+        ui.p.image_fit(key, &image, rect);
         return;
     }
     let (cx, cy) = rect.center();

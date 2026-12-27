@@ -429,6 +429,8 @@ section!(
         /// (`ctrl+shift+w`).
         shortcuts: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new(),
         enable_calculator: bool = true,
+        /// Normalize only launcher app artwork using installed resources.
+        smart_icons: bool = false,
         /// Wallpaper gallery selection style.
         gallery_style: GalleryStyle = GalleryStyle::Cinematic,
         /// Enables the gallery's selection animation and motion effects.
@@ -803,17 +805,6 @@ pub fn widget_size(kind: &str, style: &str) -> (f32, f32) {
     }
 }
 
-fn widget(kind: &str, x: f32, y: f32, width: f32, height: f32) -> Widget {
-    Widget {
-        kind: kind.into(),
-        x,
-        y,
-        width,
-        height,
-        ..Widget::default()
-    }
-}
-
 section!(
     /// A category box on the desktop, as the user left it.
     FenceSetting {
@@ -846,6 +837,26 @@ section!(
     }
 );
 
+/// The bundled desktop theme is also used by the Settings preset picker.
+fn classic_desktop_theme() -> &'static DesktopTheme {
+    static THEME: std::sync::OnceLock<DesktopTheme> = std::sync::OnceLock::new();
+    THEME.get_or_init(|| {
+        serde_json::from_str(include_str!("classic-desktop.json"))
+            .expect("valid bundled Classic desktop theme")
+    })
+}
+
+// Keep the legacy defaults for missing individual fields in an existing
+// desktop configuration. A new Desktop::default() uses Classic instead.
+fn legacy_desktop_hover_effect() -> String { "lift".into() }
+fn legacy_desktop_arrange() -> String { "free".into() }
+fn legacy_desktop_widgets() -> Vec<Widget> {
+    vec![
+        Widget { kind: "clock".into(), x: 0.05, y: 0.08, width: 330.0, height: 170.0, ..Widget::default() },
+        Widget { kind: "music".into(), x: 0.05, y: 0.3, width: 360.0, height: 150.0, ..Widget::default() },
+    ]
+}
+
 /// Playback source quality: optimized copies or the unchanged legacy video.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -877,7 +888,8 @@ section!(
         custom_icon_size: u32 = 46,
         /// What an icon does under the pointer: `lift`, `glow`, `tile` or
         /// `none`.
-        hover_effect: String = "lift".into(),
+        #[serde(default = "legacy_desktop_hover_effect")]
+        hover_effect: String = classic_desktop_theme().hover_effect.clone(),
         /// Folders drawn in the theme's colours instead of Windows' yellow.
         themed_folders: bool = true,
         /// Those folders as panes of glass: the wallpaper, blurred, shows
@@ -889,7 +901,8 @@ section!(
         icon_cells: std::collections::BTreeMap<String, [u32; 2]> = std::collections::BTreeMap::new(),
         /// How icons are laid out: `free` (where the user puts them) or
         /// `categories` (grouped in a box per category, placed by the shell).
-        arrange: String = "free".into(),
+        #[serde(default = "legacy_desktop_arrange")]
+        arrange: String = classic_desktop_theme().arrange.clone(),
         /// Categories the user gave items (id, lowercase → category key),
         /// over the ones guessed from their names.
         icon_categories: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new(),
@@ -910,10 +923,8 @@ section!(
         layouts: std::collections::BTreeMap<String, Vec<Widget>> = std::collections::BTreeMap::new(),
         /// The arrangement `widgets` belongs to.
         layout_key: String = String::new(),
-        widgets: Vec<Widget> = vec![
-            widget("clock", 0.05, 0.08, 330.0, 170.0),
-            widget("music", 0.05, 0.3, 360.0, 150.0),
-        ],
+        #[serde(default = "legacy_desktop_widgets")]
+        widgets: Vec<Widget> = classic_desktop_theme().widgets.clone(),
     }
 );
 
@@ -1347,6 +1358,38 @@ mod tests {
     }
 
     #[test]
+    fn classic_desktop_is_the_fresh_install_default() {
+        let config = Config::default().sanitized();
+        let classic = classic_desktop_theme();
+        assert_eq!(config.desktop.widgets, classic.widgets);
+        assert_eq!(config.desktop.arrange, "categories");
+        assert_eq!(config.desktop.hover_effect, "glow");
+        assert_eq!(classic.widgets.len(), 5);
+        assert_eq!(classic.widgets[0].tilt_y, -22.0);
+        assert!(classic.widgets.iter().all(|w| w.text.is_empty() && w.note == 0));
+        assert!(config.desktop.themes.is_empty());
+        assert!(config.desktop.live_wallpaper.is_empty());
+    }
+
+    #[test]
+    fn classic_desktop_preserves_existing_config() -> Result<(), serde_json::Error> {
+        let existing: Config = serde_json::from_str(
+            r#"{"desktop":{"arrange":"free","hoverEffect":"tile","widgets":[],"liveWallpaper":"local.mp4","themes":[{"name":"Custom","widgets":[]}]}}"#,
+        )?;
+        assert!(existing.desktop.widgets.is_empty());
+        assert_eq!(existing.desktop.arrange, "free");
+        assert_eq!(existing.desktop.hover_effect, "tile");
+        assert_eq!(existing.desktop.live_wallpaper, "local.mp4");
+        assert_eq!(existing.desktop.themes[0].name, "Custom");
+        let partial: Config = serde_json::from_str(r#"{"desktop":{"enabled":false}}"#)?;
+        assert!(!partial.desktop.enabled);
+        assert_eq!(partial.desktop.widgets.len(), 2);
+        assert_eq!(partial.desktop.arrange, "free");
+        assert_eq!(partial.desktop.hover_effect, "lift");
+        Ok(())
+    }
+
+    #[test]
     fn every_style_is_designed_at_least_at_its_minimum() {
         for (kind, styles) in WIDGET_STYLES {
             for style in *styles {
@@ -1605,6 +1648,17 @@ mod tests {
             assert_eq!(config.desktop.live_wallpaper, "original.mp4");
             assert_eq!(serde_json::to_value(config).unwrap()["desktop"]["liveWallpaperQuality"], name);
         }
+    }
+
+    #[test]
+    fn smart_launcher_icons_default_to_off_and_round_trip() {
+        let old: Config = serde_json::from_str(r#"{"launcher":{"enabled":true}}"#).unwrap();
+        assert!(!old.launcher.smart_icons);
+        let enabled: Config = serde_json::from_str(r#"{"launcher":{"smartIcons":true}}"#).unwrap();
+        assert!(enabled.launcher.smart_icons);
+        assert_eq!(serde_json::to_value(&enabled).unwrap()["launcher"]["smartIcons"], true);
+        let restored: Config = serde_json::from_value(serde_json::to_value(enabled).unwrap()).unwrap();
+        assert!(restored.launcher.smart_icons);
     }
 
     #[test]

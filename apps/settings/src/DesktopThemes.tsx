@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Config, DeskTheme, DeskWidget, Patch, VariantId } from "./config";
 import type { Texts } from "./i18n";
+import classic from "../../../crates/norbanner-config/src/classic-desktop.json";
 
 /** A widget as the presets write it: only what differs from the defaults. */
 function w(kind: string, style: string, x: number, y: number, width: number, height: number, extra: Partial<DeskWidget> = {}): DeskWidget {
@@ -10,11 +11,20 @@ function w(kind: string, style: string, x: number, y: number, width: number, hei
   };
 }
 
-type Preset = { id: string; variant: VariantId; theme: Omit<DeskTheme, "name"> };
+type Preset = { id: string; variant?: VariantId; theme: Omit<DeskTheme, "name"> };
 
 /** Arrangements that ship with Norbanner, named by `presetName`. Each one
  * also sets the shell's colour scheme variant, so the whole look changes. */
 const PRESETS: Preset[] = [
+  {
+    id: "classic",
+    // Keep the existing adaptive colour scheme and wallpaper when reapplied.
+    theme: {
+      widgets: classic.widgets,
+      arrange: classic.arrange as DeskTheme["arrange"],
+      hoverEffect: classic.hoverEffect as DeskTheme["hoverEffect"],
+    },
+  },
   {
     id: "minimal", variant: "tonalSpot",
     theme: {
@@ -100,6 +110,7 @@ const PRESETS: Preset[] = [
 
 function presetName(t: Texts, id: string): [string, string] {
   return ({
+    classic: [t.themeClassic, t.themeClassicHint],
     minimal: [t.themeMinimal, t.themeMinimalHint],
     neon: [t.themeNeon, t.themeNeonHint],
     editorial: [t.themeEditorial, t.themeEditorialHint],
@@ -111,15 +122,16 @@ function presetName(t: Texts, id: string): [string, string] {
 }
 
 /** The screen in miniature: each widget as a rounded block where it sits. */
-function Preview({ widgets }: { widgets: DeskWidget[] }) {
-  // A 16:9 screen of 1920×1080 logical pixels.
+function Preview({ widgets, classic = false }: { widgets: DeskWidget[]; classic?: boolean }) {
+  // Classic was designed at 1366×768; other presets use 1920×1080.
+  const [width, height] = classic ? [1366, 768] : [1920, 1080];
   return (
     <div className="theme-preview" aria-hidden="true">
       {widgets.map((widget, i) => (
         <span key={i} className={`theme-block theme-${widget.kind} role-${widget.color} bg-${widget.background}`} style={{
           left: `${widget.x * 100}%`, top: `${widget.y * 100}%`,
-          width: `${(widget.width / 1920) * 100}%`, height: `${(widget.height / 1080) * 100}%`,
-          transform: widget.tilt ? `perspective(160px) rotateY(${-widget.tilt}deg)` : undefined,
+          width: `${(widget.width / width) * 100}%`, height: `${(widget.height / height) * 100}%`,
+          transform: (widget.tilt || widget.tiltY) ? `perspective(160px) rotateY(${-widget.tilt}deg) rotateX(${widget.tiltY ?? 0}deg)` : undefined,
         }} />
       ))}
     </div>
@@ -161,7 +173,7 @@ export function DesktopThemes({ t, config, change }: Props) {
           const [title, hint] = presetName(t, preset.id);
           return (
             <div key={preset.id} className="theme-card">
-              <Preview widgets={preset.theme.widgets} />
+              <Preview widgets={preset.theme.widgets} classic={preset.id === "classic"} />
               <div className="theme-text"><strong>{title}</strong><span>{hint}</span></div>
               <button type="button" className="tonal-button" onClick={() => apply(preset.theme, preset.variant)}>{t.applyTheme}</button>
             </div>

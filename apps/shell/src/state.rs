@@ -476,9 +476,18 @@ pub struct LyricsView {
     pub offset_changed: Option<Instant>,
 }
 
-/// What the icon worker sends back: the app id and, if found, its icon
-/// and display name.
-type Loaded = (String, Option<(IconImage, String)>);
+/// Launcher requests are lazy and separate from the standard icon cache.
+enum IconRequest {
+    Original(String),
+    Launcher(String, Arc<IconImage>),
+}
+
+/// The launcher variant does not change the app's name, its standard icon,
+/// or other shell surfaces.
+enum Loaded {
+    Original(String, Option<(IconImage, String)>),
+    Launcher(String, Option<IconImage>),
+}
 
 /// App icons, loaded off the UI thread (the shell can take a quarter of a
 /// second per app the first time).
@@ -487,7 +496,9 @@ pub struct Icons {
     loaded: RefCell<HashMap<String, Arc<IconImage>>>,
     names: RefCell<HashMap<String, String>>,
     requested: RefCell<HashSet<String>>,
-    tx: Option<Sender<String>>,
+    launcher_loaded: RefCell<HashMap<String, Option<Arc<IconImage>>>>,
+    launcher_requested: RefCell<HashSet<String>>,
+    tx: Option<Sender<IconRequest>>,
     rx: Option<Receiver<Loaded>>,
 }
 
@@ -496,7 +507,7 @@ pub const WM_ICONS: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 40;
 
 impl Icons {
     pub fn start(&mut self, notify: HWND) {
-        let (tx, worker_rx) = mpsc::channel::<String>();
+        let (tx, worker_rx) = mpsc::channel::<IconRequest>();
         let (worker_tx, rx) = mpsc::channel();
         let notify = notify.0 as isize;
         let cache_dir = norbanner_config::data_dir().join("icons");
@@ -504,12 +515,30 @@ impl Icons {
             // SAFETY: Initializes COM for this worker thread only.
             let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
             let cache = norbanner_shell::icon_cache::IconCache::new(cache_dir);
-            while let Ok(id) = worker_rx.recv() {
-                let icon = cache.get(&id, 64).ok().map(|mut visual| {
-                    norbanner_shell::icons::tidy(&mut visual.icon);
-                    (visual.icon, visual.name)
-                });
-                if worker_tx.send((id, icon)).is_err() {
+            while let Ok(request) = worker_rx.recv() {
+                let result = match request {
+                    IconRequest::Original(id) => {
+                        let icon = cache.get(&id, 64).ok().map(|mut visual| {
+                            norbanner_shell::icons::tidy(&mut visual.icon);
+                            (visual.icon, visual.name)
+                        });
+                        Loaded::Original(id, icon)
+                    }
+                    IconRequest::Launcher(id, original) => {
+                        use norbanner_shell::icons::{
+                            launcher_high_res_icon, launcher_icon_needs_normalization,
+                            normalize_launcher_icon,
+                        };
+                        let icon = if launcher_icon_needs_normalization(&original) {
+                            let higher = launcher_high_res_icon(&id);
+                            normalize_launcher_icon(&original, higher.as_ref())
+                        } else {
+                            None
+                        };
+                        Loaded::Launcher(id, icon)
+                    }
+                };
+                if worker_tx.send(result).is_err() {
                     break;
                 }
                 // SAFETY: Posting to a window handle is safe even if it
@@ -534,9 +563,31 @@ impl Icons {
         if self.requested.borrow_mut().insert(app_id.to_string())
             && let Some(tx) = &self.tx
         {
-            let _ = tx.send(app_id.to_string());
+            let _ = tx.send(IconRequest::Original(app_id.to_string()));
         }
         None
+    }
+
+    /// Optimized artwork is only requested when an enabled launcher draws
+    /// an app. Keep the already-loaded standard icon until the worker has
+    /// finished. The bool tells the renderer to use a separate bitmap key.
+    pub fn get_launcher(&self, app_id: &str, smart: bool) -> Option<(Arc<IconImage>, bool)> {
+        let original = self.get(app_id)?;
+        if !smart {
+            return Some((original, false));
+        }
+        if let Some(result) = self.launcher_loaded.borrow().get(app_id) {
+            return Some(match result {
+                Some(icon) => (icon.clone(), true),
+                None => (original, false),
+            });
+        }
+        if self.launcher_requested.borrow_mut().insert(app_id.to_string())
+            && let Some(tx) = &self.tx
+        {
+            let _ = tx.send(IconRequest::Launcher(app_id.to_string(), original.clone()));
+        }
+        Some((original, false))
     }
 
     /// The app's display name ("Google Chrome"), once its icon was loaded.
@@ -549,13 +600,20 @@ impl Icons {
     pub fn receive(&mut self) -> bool {
         let Some(rx) = &self.rx else { return false };
         let mut any = false;
-        while let Ok((id, icon)) = rx.try_recv() {
-            if let Some((icon, name)) = icon {
-                if !name.is_empty() {
-                    self.names.borrow_mut().insert(id.clone(), name);
+        while let Ok(result) = rx.try_recv() {
+            match result {
+                Loaded::Original(id, Some((icon, name))) => {
+                    if !name.is_empty() {
+                        self.names.borrow_mut().insert(id.clone(), name);
+                    }
+                    self.loaded.borrow_mut().insert(id, Arc::new(icon));
+                    any = true;
                 }
-                self.loaded.borrow_mut().insert(id, Arc::new(icon));
-                any = true;
+                Loaded::Original(_, None) => {}
+                Loaded::Launcher(id, icon) => {
+                    any |= icon.is_some();
+                    self.launcher_loaded.borrow_mut().insert(id, icon.map(Arc::new));
+                }
             }
         }
         any
@@ -605,6 +663,36 @@ impl SystemState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smart_launcher_icons_opt_in_and_do_not_replace_the_standard_cache() {
+        let mut icons = Icons::default();
+        let (tx, rx) = mpsc::channel();
+        icons.tx = Some(tx);
+        let original = Arc::new(IconImage { width: 1, height: 1, bgra: vec![0, 0, 0, 255] });
+        let adjusted = Arc::new(IconImage { width: 1, height: 1, bgra: vec![255, 0, 0, 255] });
+        icons.loaded.borrow_mut().insert("app".into(), original.clone());
+        let (image, changed) = icons.get_launcher("app", false).unwrap();
+        assert!(Arc::ptr_eq(&image, &original));
+        assert!(!changed);
+        assert!(rx.try_recv().is_err());
+
+        let (pending, changed) = icons.get_launcher("app", true).unwrap();
+        assert!(Arc::ptr_eq(&pending, &original));
+        assert!(!changed);
+        assert!(matches!(rx.try_recv(), Ok(IconRequest::Launcher(id, _)) if id == "app"));
+        let _ = icons.get_launcher("app", true);
+        assert!(rx.try_recv().is_err());
+
+        icons.launcher_loaded.borrow_mut().insert("app".into(), Some(adjusted.clone()));
+        let (smart, changed) = icons.get_launcher("app", true).unwrap();
+        assert!(Arc::ptr_eq(&smart, &adjusted));
+        assert!(changed);
+        let (normal, changed) = icons.get_launcher("app", false).unwrap();
+        assert!(Arc::ptr_eq(&normal, &original));
+        assert!(!changed);
+        assert!(Arc::ptr_eq(&icons.get("app").unwrap(), &original));
+    }
 
     #[test]
     fn each_bar_shows_its_monitors_apps() {

@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Menio",
+  "productName": "Mewon",
   "identifier": "app.norbanner.settings.experiment",
   "build": {
     "frontendDist": "../dist",
@@ -13,7 +13,7 @@
       {
         "label": "main",
         "create": false,
-        "title": "Menio",
+        "title": "Mewon",
         "width": 780,
         "height": 560,
         "minWidth": 680,
