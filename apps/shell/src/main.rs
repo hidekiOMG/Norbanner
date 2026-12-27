@@ -154,7 +154,7 @@ fn main() -> Result<()> {
             return match shell_link::send(&command) {
                 Some(1) => Ok(()),
                 Some(_) => bail!("the shell does not know `{command}`"),
-                None => bail!("Norbanner is not running"),
+                None => bail!("Mewon is not running"),
             };
         }
         Some(RECOVERED_FLAG) => {

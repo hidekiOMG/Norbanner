@@ -840,7 +840,7 @@ fn cached_logo(source: Arc<IconImage>, colour: Option<u32>) -> (Arc<IconImage>, 
             Some(rgb) => Arc::new(tinted_logo(&source, rgb)),
             None => Arc::clone(&source),
         };
-        let key = image_key(&format!("menio-bar-logo:{}", LOGO_GENERATION.fetch_add(1, Ordering::Relaxed)));
+        let key = image_key(&format!("mewon-bar-logo:{}", LOGO_GENERATION.fetch_add(1, Ordering::Relaxed)));
         *slot = Some(CachedLogo { source, colour, image: Arc::clone(&image), key });
         (image, key)
     })
@@ -1329,7 +1329,7 @@ fn active_label(ui: &Ui) -> String {
         .map_or_else(|| DESKTOP_LABEL.to_string(), |active| app_label(ui, active))
 }
 
-const DESKTOP_LABEL: &str = "Norbanner";
+const DESKTOP_LABEL: &str = "Mewon";
 
 fn active_window(ui: &mut Ui, rect: Rect, along: Along) {
     let active = ui.state.active.clone();

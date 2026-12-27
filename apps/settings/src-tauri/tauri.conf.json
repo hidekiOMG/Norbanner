@@ -45,7 +45,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBBODREMTZFRDAwNUIzM0IKUldRN3N3WFFidEdFQ3VEYm1uYytNSTlTTGM3V0t5UlQxcVpBc0NWMW5qYWNQenA5amVPRmxjSlIK",
       "endpoints": [
-        "https://github.com/NobodyNot543/Norbanner/releases/latest/download/latest.json"
+        "https://github.com/hidekiOMG/Norbanner/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"

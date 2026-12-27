@@ -24,6 +24,10 @@ use thiserror::Error;
 
 pub const CURRENT_VERSION: u32 = 4;
 
+/// Keep pre-release builds isolated from other products' signed update channels.
+/// Enable only once Mewon has its own published manifest and signing key.
+pub const OFFICIAL_UPDATES_AVAILABLE: bool = false;
+
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("could not access `{path}`")]

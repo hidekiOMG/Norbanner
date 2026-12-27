@@ -953,7 +953,7 @@ impl Drop for HiddenLayers {
 /// with transparency included), or Norbanner's own when empty or unreadable.
 /// Requires COM on the calling thread.
 fn load_logo(path: &str) -> Option<IconImage> {
-    static BUNDLED: &[u8] = include_bytes!("../../../assets/brand/norbanner-1024.png");
+    static BUNDLED: &[u8] = include_bytes!("../../../assets/brand/mewon-1024.png");
     let path = path.trim();
     if !path.is_empty()
         && let Some(image) = norbanner_shell::wallpaper::thumbnail(std::path::Path::new(path), 256)
@@ -5172,6 +5172,9 @@ impl App {
     /// is remembered as pending, and its bubble comes out unless the user
     /// put it off a moment ago.
     fn update_available(&mut self, version: &str) {
+        if !norbanner_config::OFFICIAL_UPDATES_AVAILABLE {
+            return;
+        }
         let version = version.trim_start_matches('v');
         if !self.config.general.check_updates || !newer(version, env!("CARGO_PKG_VERSION")) {
             return;
@@ -5209,6 +5212,9 @@ impl App {
     /// At start: a pending version that is now the running one was just
     /// installed, and the bubble says so; one still waiting comes back.
     fn resume_update(&mut self) {
+        if !norbanner_config::OFFICIAL_UPDATES_AVAILABLE {
+            return;
+        }
         let current = env!("CARGO_PKG_VERSION");
         if let Some(pending) = self.update_check.pending.clone()
             && !newer(&pending, current)
@@ -5228,6 +5234,9 @@ impl App {
 
     /// Brings the bubble of the pending update back once "Later" is over.
     fn remind_update(&mut self) {
+        if !norbanner_config::OFFICIAL_UPDATES_AVAILABLE {
+            return;
+        }
         if self.state.update.is_some() || !self.config.general.check_updates {
             return;
         }
@@ -5252,6 +5261,9 @@ impl App {
     /// the shell (Settings → automatic updates). The shell itself never
     /// touches the network.
     fn maybe_check_for_update(&mut self) {
+        if !norbanner_config::OFFICIAL_UPDATES_AVAILABLE {
+            return;
+        }
         if !self.config.general.check_updates
             || self.state.update.is_some()
             || !self.update_check.due(SystemTime::now())

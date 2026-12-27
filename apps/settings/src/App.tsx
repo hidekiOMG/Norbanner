@@ -19,8 +19,7 @@ import { DesktopThemes } from "./DesktopThemes";
 import { FONTS_CHANGED, GoogleFonts } from "./GoogleFonts";
 import { Plugins } from "./Plugins";
 import { startLens, type Lens, type Look } from "./lens";
-import norbannerLogo from "./assets/norbanner-logo.png";
-import menioLogo from "./assets/menio-logo.png";
+import mewonLogo from "./assets/mewon-logo.png";
 
 export type Section = "wallpaper" | "style" | "look" | "desktop" | "bar" | "panels" | "sound" | "shortcuts" | "performance" | "plugins" | "general" | "about";
 /** Quick choices for the system's main colour (`theme.sourceColor`). */
@@ -310,11 +309,7 @@ export function App() {
       .catch(() => setChecking("failed"));
   }, []);
 
-  useEffect(() => {
-    if (config?.general.checkUpdates) checkForUpdate();
-    // Only once, when the configuration first arrives.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [config === null]);
+  // Portable releases are updated manually until Mewon has a signed channel.
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -988,7 +983,7 @@ export function App() {
         </SubRow>
         <div className="logo-picker">
           <img className={config.bar.logo && customLogo ? "logo-preview" : "logo-preview brand-logo"}
-            src={config.bar.logo ? customLogo ?? norbannerLogo : norbannerLogo} alt="" />
+            src={config.bar.logo ? customLogo ?? mewonLogo : mewonLogo} alt="" />
           <div className="logo-text">
             <span className="row-label">{config.bar.logo ? t.logoCustom : t.logoDefault}</span>
             <span className={config.bar.logo ? "row-hint logo-path" : "row-hint"} title={config.bar.logo || undefined}>{config.bar.logo || t.barLogoHint}</span>
@@ -1242,7 +1237,7 @@ export function App() {
           <Toggle label={t.autoUpdate} checked={config.general.autoUpdate} disabled
             onChange={(autoUpdate) => change({ general: { autoUpdate } })} />
         </SubRow>
-        <Row label={t.checkNow} hint={checking === "checking" ? t.checking : checking === "current" ? t.upToDate : checking === "failed" ? t.checkFailed : undefined}>
+        <Row label={t.checkNow} hint={checking === "checking" ? t.checking : checking === "current" ? t.upToDate : checking === "failed" ? t.checkFailed : t.experimentalManaged}>
           <button type="button" className="tonal-button" disabled onClick={checkForUpdate}>{t.checkNow}</button>
         </Row>
       </Card>
@@ -1254,11 +1249,12 @@ export function App() {
     about: <>
       <Card id="about">
         <div className="about">
-          <img className="about-logo" src={menioLogo} alt="" />
+          <img className="about-logo" src={mewonLogo} alt="" />
           <div>
             <h2 className="about-title">Mewon</h2>
             <p className="about-body">{t.aboutBody}</p>
             <p className="about-version">{t.version} {version}</p>
+            <p className="about-body">Norbanner · Caelestia · Muelle</p>
           </div>
         </div>
         <Row label={t.repository}>
@@ -1275,7 +1271,7 @@ export function App() {
       {liquid ? <canvas key={wallpaper} ref={canvas} className="lens" aria-hidden="true" /> : null}
       <nav className="nav" data-tauri-drag-region>
         <div className="nav-header" data-tauri-drag-region>
-          <img className="nav-logo" src={menioLogo} alt="" />
+          <img className="nav-logo" src={mewonLogo} alt="" />
           <span className="nav-titles" data-tauri-drag-region>
             <span className="nav-title">{t.title}</span>
             <span className="nav-subtitle">{t.subtitle}</span>

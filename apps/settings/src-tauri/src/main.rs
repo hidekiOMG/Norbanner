@@ -94,11 +94,11 @@ async fn set_shell_running(running: bool) -> Result<ShellState, String> {
                 let same = shell_link::window_executable(hwnd)
                     .is_some_and(|path| belongs_to(&shell, &path));
                 if !same || shell_link::send_to(hwnd, "quit") != Some(1) {
-                    return Err("Could not request a graceful exit from this copy of Norbanner.".into());
+                    return Err("Could not request a graceful exit from this copy of Mewon.".into());
                 }
             }
-            (_, ShellState::Other) => return Err("Another copy of Norbanner is running.".into()),
-            _ => return Err("Norbanner is starting or closing. Try again in a moment.".into()),
+            (_, ShellState::Other) => return Err("Another copy of Mewon is running.".into()),
+            _ => return Err("Mewon is starting or closing. Try again in a moment.".into()),
         }
         let until = Instant::now() + Duration::from_secs(12);
         loop {
@@ -107,7 +107,7 @@ async fn set_shell_running(running: bool) -> Result<ShellState, String> {
                 return Ok(state);
             }
             if state == ShellState::Other || Instant::now() >= until {
-                return Err("Norbanner did not reach the requested state. Check again.".into());
+                return Err("Mewon did not reach the requested state. Check again.".into());
             }
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -280,7 +280,8 @@ async fn check_update(
     app: tauri::AppHandle,
     pending: State<'_, PendingUpdate>,
 ) -> Result<Option<UpdateInfo>, String> {
-    if env::var_os("NORBANNER_CONFIG").is_some() {
+    if !norbanner_config::OFFICIAL_UPDATES_AVAILABLE || env::var_os("NORBANNER_CONFIG").is_some() {
+        *pending.0.lock().map_err(|error| error.to_string())? = None;
         return Ok(None);
     }
     let update = app
@@ -312,7 +313,7 @@ struct Progress {
     total: Option<u64>,
 }
 
-const RELEASES: &str = "https://github.com/NobodyNot543/Norbanner/releases/";
+const RELEASES: &str = "https://github.com/hidekiOMG/Norbanner/releases/";
 
 /// The update manifest is not signed (only the installer is), so the only
 /// link it may open is a release page of this repository.
@@ -333,7 +334,7 @@ fn open_release_notes(url: String) -> Result<(), String> {
 fn edit_desktop() -> Result<(), String> {
     match shell_link::send("desktop edit on") {
         Some(1) => Ok(()),
-        _ => Err("Norbanner is not running".into()),
+        _ => Err("Mewon is not running".into()),
     }
 }
 
@@ -341,7 +342,7 @@ fn edit_desktop() -> Result<(), String> {
 #[tauri::command]
 async fn open_repository() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(|| {
-        launcher::open("https://github.com/NobodyNot543/Norbanner")
+        launcher::open("https://github.com/hidekiOMG/Norbanner")
             .map_err(|error| error.to_string())
     })
     .await
@@ -613,7 +614,7 @@ async fn install_update(
     app: tauri::AppHandle,
     pending: State<'_, PendingUpdate>,
 ) -> Result<(), String> {
-    if env::var_os("NORBANNER_CONFIG").is_some() {
+    if !norbanner_config::OFFICIAL_UPDATES_AVAILABLE || env::var_os("NORBANNER_CONFIG").is_some() {
         return Err("Official updates are disabled in this portable test build.".into());
     }
     // Cloned, not taken: if the download fails the user can try again.
@@ -645,6 +646,10 @@ const INSTALL_ARG: &str = "--install-update";
 /// version at once, telling the bubble how far it got. The installer stops
 /// and restarts the shell, whose bubble then says it was updated.
 async fn install_now(app: AppHandle) {
+    if !norbanner_config::OFFICIAL_UPDATES_AVAILABLE {
+        app.exit(0);
+        return;
+    }
     let tell = |what: &str| {
         let _ = shell_link::send(&format!("update {what}"));
     };
@@ -691,6 +696,10 @@ async fn install_now(app: AppHandle) {
 /// tells the shell, whose bubble offers to install it here. Exits when
 /// there is nothing to do or anything fails: the next try is tomorrow.
 async fn update_in_background(app: AppHandle) {
+    if !norbanner_config::OFFICIAL_UPDATES_AVAILABLE {
+        app.exit(0);
+        return;
+    }
     let config = match get_config() {
         Ok(config) => config,
         Err(error) => {

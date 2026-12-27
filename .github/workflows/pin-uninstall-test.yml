@@ -1,8 +1,8 @@
-name: Mewon 0.2.10 - Music colours and window picker repair
+name: Mewon 0.2.10 - Brand integration
 
 on:
   push:
-    branches: [mewon-window-picker-0.2.10]
+    branches: [mewon-brand-0.2.10]
   workflow_dispatch:
 
 permissions:
@@ -172,6 +172,16 @@ jobs:
         run: cargo test --locked --release -p norbanner fullscreen_snap
       - name: Build portable experimental shell and settings (no installer)
         run: cargo build --locked --release -p norbanner -p norbanner-settings
+      - name: Verify Mewon brand resources
+        shell: pwsh
+        run: |
+          $shell = Get-Item target/release/norbanner.exe
+          if ($shell.VersionInfo.ProductName -ne 'Mewon') { throw 'Incorrect shell product name' }
+          Add-Type -AssemblyName System.Drawing
+          $logo = [System.Drawing.Bitmap]::new((Resolve-Path assets/brand/mewon-1024.png).Path)
+          try {
+            if ($logo.Width -ne 1024 -or $logo.Height -ne 1024 -or $logo.GetPixel(0,0).A -ne 0 -or $logo.GetPixel(377,757).A -ne 0 -or $logo.GetPixel(653,757).A -ne 0 -or $logo.GetPixel(509,494).A -ne 255) { throw 'Invalid logo geometry or transparency' }
+          } finally { $logo.Dispose() }
       - name: Record executable checksums
         shell: pwsh
         run: |
@@ -189,13 +199,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewon-0.2.10-Window-Picker-Security-Verification
+          name: Mewon-0.2.10-Brand-Integration-Security-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewon-0.2.10-Window-Picker-Test
+          name: Mewon-0.2.10-Brand-Integration-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

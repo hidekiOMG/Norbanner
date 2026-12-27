@@ -93,7 +93,7 @@ pub fn draw(ui: &mut Ui, rect: Rect) {
         pal.on_surface_variant,
     );
     ui.p.text(
-        &format!("Norbanner {version}"),
+        &format!("Mewon {version}"),
         Rect::new(text_x, area.y + side * 0.45, text_w, side * 0.55),
         TextStyle::new(t.font.normal).weight(600.0),
         pal.on_surface,

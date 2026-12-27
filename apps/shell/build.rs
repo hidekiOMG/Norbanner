@@ -42,10 +42,10 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 "#;
 
 fn main() {
-    println!("cargo:rerun-if-changed=../../assets/brand/norbanner.ico");
+    println!("cargo:rerun-if-changed=../../assets/brand/mewon.ico");
     println!("cargo:rerun-if-changed=build.rs");
     let mut resources = winresource::WindowsResource::new();
-    resources.set_icon("../../assets/brand/norbanner.ico");
+    resources.set_icon("../../assets/brand/mewon.ico");
     // Code signing checks that every signed file names the same product.
     resources.set("ProductName", "Mewon");
     resources.set("FileDescription", "Mewon desktop shell");
