@@ -577,10 +577,10 @@ const WORDS: &[(&str, [&str; 4])] = &[
     (
         "wall_proxy_failed_body",
         [
-            "A still image is shown. Try a different MP4, or choose Original quality in Settings.",
-            "Se muestra una imagen fija. Prueba otro MP4 o elige calidad Original en Ajustes.",
-            "Une image fixe est affichée. Essayez un autre MP4 ou choisissez Original dans les paramètres.",
-            "Uma imagem fixa é exibida. Tente outro MP4 ou escolha Original nos ajustes.",
+            "The Windows wallpaper is restored. Choose another video or select Original quality and choose the video again.",
+            "Se restaura el fondo de Windows. Elige otro vídeo o selecciona calidad Original y vuelve a elegirlo.",
+            "Le fond de Windows est restauré. Choisissez une autre vidéo ou le mode Original, puis resélectionnez-la.",
+            "O fundo do Windows foi restaurado. Escolha outro vídeo ou selecione Original e escolha o vídeo novamente.",
         ],
     ),
     (

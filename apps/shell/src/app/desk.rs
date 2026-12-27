@@ -1913,7 +1913,9 @@ impl App {
                 self.perform(Action::ToggleDesktopIcons);
             }
             6 => {
-                self.open_launcher_at("wallpaper ");
+                // Run after pending dismissals from the context menu, not while
+                // the previous popup is still handing the mouse/focus back.
+                self.defer_wallpaper_gallery();
             }
             8 => self.perform(Action::OpenSettings),
             9 => self.sync_layouts(),

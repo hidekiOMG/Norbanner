@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Card, Row, Select } from "./controls";
 import { pickAnimation, pickFolder, wallpaperFolder, type Config, type Patch, type WallpaperFolder } from "./config";
 import type { Texts } from "./i18n";
@@ -9,7 +9,25 @@ interface Props { t: Texts; config: Config; change: (patch: Patch<Config>) => vo
  * with the picture. */
 export function AnimatedWallpaper({ t, config, change }: Props) {
   const playing = config.desktop.liveWallpaper ?? "";
-  const set = (liveWallpaper: string) => change({ desktop: { liveWallpaper } });
+  const [picking, setPicking] = useState(false);
+  const pickingRef = useRef(false);
+  const [pickError, setPickError] = useState(false);
+  const set = (liveWallpaper: string) => { setPickError(false); change({ desktop: { liveWallpaper } }); };
+  const choose = async () => {
+    if (pickingRef.current) return;
+    pickingRef.current = true;
+    setPicking(true);
+    setPickError(false);
+    try {
+      const path = await pickAnimation(t.wallpaperAnimated);
+      if (path) set(path);
+    } catch {
+      setPickError(true);
+    } finally {
+      pickingRef.current = false;
+      setPicking(false);
+    }
+  };
   return <Card id="wallpaper-animated" title={t.wallpaperAnimated} hint={t.wallpaperAnimatedHint}>
     <Row label={t.wallpaperQuality} hint={t.wallpaperQualityHint} stacked>
       <Select label={t.wallpaperQuality} value={config.desktop.liveWallpaperQuality ?? "balanced"}
@@ -22,12 +40,12 @@ export function AnimatedWallpaper({ t, config, change }: Props) {
     </Row>
     <div className="folder-status" title={playing || undefined}>{playing ? fileName(playing) : t.hotkeyNone}</div>
     <div className="folder-actions">
-      {playing ? <button type="button" className="text-link" onClick={() => set("")}>{t.wallpaperAnimatedOff}</button> : null}
-      <button type="button" className="tonal-button"
-        onClick={() => { pickAnimation(t.wallpaperFiles).then((path) => { if (path) set(path); }).catch(() => {}); }}>
+      {playing ? <button type="button" className="text-link" disabled={picking} onClick={() => set("")}>{t.wallpaperAnimatedOff}</button> : null}
+      <button type="button" className="tonal-button" disabled={picking} onClick={() => void choose()}>
         {t.wallpaperAnimatedChoose}
       </button>
     </div>
+    {pickError ? <p role="alert">{t.wallpaperApplyError}</p> : null}
   </Card>;
 }
 

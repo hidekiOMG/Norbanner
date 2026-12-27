@@ -145,6 +145,7 @@ const TIMER_NUMBERS: usize = 44;
 const TIMER_DASHBOARD_DWELL: usize = 45;
 const TIMER_WINDOW_PEEK: usize = 46;
 const TIMER_DESKTOP_REVEAL: usize = 47;
+const TIMER_WALLPAPER_GALLERY: usize = 48;
 const DESKTOP_REVEAL_WINDOW: Duration = Duration::from_millis(700);
 const DESKTOP_REVEAL_TICK: u32 = 35;
 /// Start reaches the front a little before Windows says it is open.
@@ -2110,6 +2111,8 @@ impl App {
         // the wallpaper: a wallpaper program draws its own picture, and a
         // preview can look nothing like it.
         let from_screen = self.samples_screen();
+        let low_memory_video = self.config.desktop.live_wallpaper_quality
+            == norbanner_config::LiveWallpaperQuality::Performance;
         let rect = self
             .screens
             .iter()
@@ -2149,6 +2152,9 @@ impl App {
                     // A file that cannot be read (a scene of Wallpaper
                     // Engine's, a damaged one) leaves its place to the next.
                     files().iter().find_map(|path| match full_side {
+                        Some(side) if low_memory_video && wallpaper::media(path) == Some(wallpaper::Media::Video) => {
+                            wallpaper::full(path, side.min(640))
+                        }
                         Some(side) => wallpaper::full(path, side),
                         None => wallpaper::thumbnail(path, 360),
                     })
@@ -6701,7 +6707,10 @@ impl App {
                 }
             }
             Event::Deactivated { hwnd } => {
-                if self.keyboard == Some(hwnd) && self.start_replaced.is_none() {
+                // A queued deactivation from a context menu can arrive after
+                // the very same screen has already regained focus.
+                if self.keyboard == Some(hwnd) && self.start_replaced.is_none()
+                    && tracker::foreground_window() != hwnd {
                     self.close_keyboard_drawers();
                 }
             }
@@ -6940,6 +6949,14 @@ impl App {
                 self.refresh_desktop_dock();
             }
             Event::Timer(TIMER_DESKTOP_REVEAL) => self.desktop_reveal_tick(now),
+            Event::Timer(TIMER_WALLPAPER_GALLERY) => {
+                // SAFETY: Kill this one-shot timer on our own control window.
+                unsafe { let _ = KillTimer(Some(self.control), TIMER_WALLPAPER_GALLERY); }
+                if self.config.launcher.enabled && let Some(i) = self.pointer_screen() {
+                    self.open_keyboard_drawer(i, true);
+                    self.open_launcher_at("wallpaper ");
+                }
+            }
             Event::Timer(TIMER_WALLPAPER) => {
                 // SAFETY: One-shot: stop it.
                 unsafe {

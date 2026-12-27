@@ -162,6 +162,7 @@ export function App() {
   const pending = useRef<Patch<Config>>({});
   const timer = useRef<number | undefined>(undefined);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
+  const changeGeneration = useRef(0);
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchIndex, setSearchIndex] = useState(0);
@@ -214,6 +215,38 @@ export function App() {
     }).then((unlisten) => { stop = unlisten; }).catch(() => {});
     return () => stop?.();
   }, []);
+
+  // If the shell rejects a bad animation or the desktop menu changes it,
+  // reflect the actual saved choice, but never overwrite a newer local edit.
+  useEffect(() => {
+    if (section !== "wallpaper") return;
+    let active = true;
+    let reading = false;
+    const refresh = async () => {
+      if (reading || Object.keys(pending.current).length) return;
+      reading = true;
+      const generation = changeGeneration.current;
+      try {
+        await saveQueue.current;
+        const saved = await loadConfig();
+        if (!active || generation !== changeGeneration.current || Object.keys(pending.current).length) return;
+        setConfigState(current => {
+          if (!current || (current.desktop.liveWallpaper === saved.desktop.liveWallpaper
+              && current.desktop.liveWallpaperQuality === saved.desktop.liveWallpaperQuality)) return current;
+          return merge(current, { desktop: {
+            liveWallpaper: saved.desktop.liveWallpaper,
+            liveWallpaperQuality: saved.desktop.liveWallpaperQuality,
+          } });
+        });
+      } catch {
+        // Keep the last known values while the config is unavailable.
+      } finally {
+        reading = false;
+      }
+    };
+    const interval = window.setInterval(() => void refresh(), 2000);
+    return () => { active = false; window.clearInterval(interval); };
+  }, [section]);
 
   // The window's own material (acrylic) is dark or light by Windows' mode:
   // it follows the shell's instead, or dark glass would look grey.
@@ -336,6 +369,7 @@ export function App() {
 
   /** Applies a change at once and saves it shortly after (sliders send bursts). */
   const change = useCallback((patch: Patch<Config>) => {
+    ++changeGeneration.current;
     setConfigState((current) => current && merge(current, patch));
     pending.current = merge(pending.current as Config, patch) as Patch<Config>;
     window.clearTimeout(timer.current);

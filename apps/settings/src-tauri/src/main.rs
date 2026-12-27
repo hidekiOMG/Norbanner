@@ -435,19 +435,30 @@ struct PickedWallpaper {
 const ANIMATIONS: &str = "*.gif;*.mp4;*.m4v;*.webm;*.mkv;*.mov;*.wmv;*.avi";
 
 #[tauri::command]
-async fn pick_wallpaper(window: tauri::WebviewWindow, filter: String) -> Option<PickedWallpaper> {
+async fn pick_wallpaper(window: tauri::WebviewWindow, filter: String) -> Result<Option<PickedWallpaper>, String> {
     let patterns = format!("*.jpg;*.jpeg;*.jfif;*.png;*.bmp;*.webp;{ANIMATIONS}");
-    let path = pick(window, Some((filter, patterns))).await?;
-    let moves = norbanner_shell::wallpaper::media(Path::new(&path))?.moves();
-    Some(PickedWallpaper { path, moves })
+    let Some(path) = pick(window, Some((filter, patterns))).await else { return Ok(None); };
+    let file = Path::new(&path);
+    let Some(kind) = norbanner_shell::wallpaper::media(file) else {
+        return Err("The selected wallpaper is unsupported.".into());
+    };
+    if !std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() > 0) {
+        return Err("The selected wallpaper is missing or empty.".into());
+    }
+    Ok(Some(PickedWallpaper { path, moves: kind.moves() }))
 }
 
 #[tauri::command]
-async fn pick_animation(window: tauri::WebviewWindow, filter: String) -> Option<String> {
-    let path = pick(window, Some((filter, ANIMATIONS.into()))).await?;
-    norbanner_shell::wallpaper::media(Path::new(&path))
-        .is_some_and(norbanner_shell::wallpaper::Media::moves)
-        .then_some(path)
+async fn pick_animation(window: tauri::WebviewWindow, filter: String) -> Result<Option<String>, String> {
+    let Some(path) = pick(window, Some((filter, ANIMATIONS.into()))).await else {
+        return Ok(None);
+    };
+    let file = Path::new(&path);
+    if !norbanner_shell::wallpaper::media(file).is_some_and(norbanner_shell::wallpaper::Media::moves)
+        || !std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() > 0) {
+        return Err("The selected animation is missing, empty or unsupported.".into());
+    }
+    Ok(Some(path))
 }
 
 #[tauri::command]

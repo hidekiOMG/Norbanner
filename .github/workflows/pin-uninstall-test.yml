@@ -1,8 +1,8 @@
-name: Norbanner 0.2.10 - Continuous control centre capsule hover
+name: Norbanner 0.2.10 - Low-memory animated wallpaper and recovery
 
 on:
   push:
-    branches: [control-centre-hover-continuity-0.2.10]
+    branches: [wallpaper-low-memory-recovery-0.2.10]
   workflow_dispatch:
 
 permissions:
@@ -179,7 +179,7 @@ jobs:
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Norbanner-0.2.10-Control-Centre-Hover-Test
+          name: Norbanner-0.2.10-Wallpaper-Low-Memory-Recovery-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

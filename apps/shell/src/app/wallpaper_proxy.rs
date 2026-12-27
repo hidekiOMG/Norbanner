@@ -24,7 +24,10 @@ use windows::{
 };
 use windows_future::AsyncStatus;
 
-const CACHE_PREFIX: &str = "norbanner-video-v1-";
+const CACHE_PREFIX: &str = "norbanner-video-v2-";
+const PREVIOUS_CACHE_PREFIX: &str = "norbanner-video-v1-";
+const PERFORMANCE_LONG: u32 = 960;
+const PERFORMANCE_SHORT: u32 = 540;
 const CACHE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_COPIES: usize = 4;
 const MAX_SOURCE_PIXELS: u64 = 4096 * 2304;
@@ -46,7 +49,7 @@ impl Key {
             length: metadata.len(),
             modified: metadata.modified().ok(),
             quality,
-            side: screen.max(2).min(if quality == LiveWallpaperQuality::Performance { 1280 } else { 1920 }),
+            side: screen.max(2).min(if quality == LiveWallpaperQuality::Performance { PERFORMANCE_LONG } else { 1920 }),
         })
     }
     fn filename(&self) -> String {
@@ -70,8 +73,8 @@ fn target(w: u32, h: u32, side: u32, quality: LiveWallpaperQuality) -> Option<Ta
         return None;
     }
     let performance = quality == LiveWallpaperQuality::Performance;
-    let long = side.min(if performance { 1280 } else { 1920 });
-    let short = if performance { 720 } else { 1080 };
+    let long = side.min(if performance { PERFORMANCE_LONG } else { 1920 });
+    let short = if performance { PERFORMANCE_SHORT } else { 1080 };
     let scale = (f64::from(long) / f64::from(w.max(h)))
         .min(f64::from(short) / f64::from(w.min(h))).min(1.0);
     // H.264 requires even dimensions; never upscale.
@@ -80,7 +83,7 @@ fn target(w: u32, h: u32, side: u32, quality: LiveWallpaperQuality) -> Option<Ta
     let height = even(h);
     let fps = if performance { 24 } else { 30 };
     let bitrate = ((u64::from(width) * u64::from(height) * u64::from(fps)) / 10)
-        .clamp(500_000, if performance { 2_500_000 } else { 5_000_000 }) as u32;
+        .clamp(500_000, if performance { 1_400_000 } else { 5_000_000 }) as u32;
     Some(Target { width, height, fps, bitrate })
 }
 
@@ -171,6 +174,7 @@ impl ProxyState {
         }
         let Ok(key) = Key::new(source, quality, side) else {
             self.clear();
+            self.notice = Some(Notice::Failed);
             return Choice::Failed;
         };
         if self.key.as_ref() != Some(&key) {
@@ -254,15 +258,46 @@ fn prepare(key: &Key, cancel: &AtomicBool) -> std::result::Result<PathBuf, Failu
     }
 }
 
+// A nonempty MP4 is not necessarily a usable video. Ask Windows to read the
+// container and stream metadata before publishing or reusing a prepared copy.
+// Playback itself still has a separate first-frame/error check.
+fn validate_copy(path: &Path, key: &Key) -> Result<()> {
+    let bytes = fs::metadata(path)?.len();
+    if bytes == 0 || bytes > CACHE_BYTES { bail!("limit: invalid output size"); }
+    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.to_string_lossy().as_ref()))?.join()?;
+    let props = file.Properties()?.GetVideoPropertiesAsync()?.join()?;
+    if props.Duration()?.Duration <= 0 { bail!("prepared video has no duration"); }
+    let profile = MediaEncodingProfile::CreateFromFileAsync(&file)?.join()?;
+    let video = profile.Video()?;
+    let (width, height) = (video.Width()?, video.Height()?);
+    let expected = target(width, height, key.side, key.quality).context("invalid prepared dimensions")?;
+    let rate = video.FrameRate()?;
+    let (n, d) = (rate.Numerator()?, rate.Denominator()?);
+    if width != expected.width || height != expected.height || n == 0 || d == 0
+        || u64::from(n) > u64::from(expected.fps) * u64::from(d)
+        || !video.Subtype()?.to_string().eq_ignore_ascii_case("H264") {
+        bail!("prepared video does not match the selected playback profile");
+    }
+    Ok(())
+}
+
 fn prepare_inner(key: &Key, cancel: &AtomicBool) -> Result<PathBuf> {
     let cache = cache_dir()?;
     let output = cache.join(key.filename());
-    if output == key.source { bail!("refusing to replace the input"); }
-    if fs::metadata(&output).is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= CACHE_BYTES) {
-        return Ok(output);
+    if output.as_os_str().eq_ignore_ascii_case(key.source.as_os_str())
+        || fs::canonicalize(&output).ok().zip(fs::canonicalize(&key.source).ok())
+            .is_some_and(|(a, b)| a.as_os_str().eq_ignore_ascii_case(b.as_os_str())) {
+        bail!("refusing to replace the input");
     }
-
     let _apartment = WinRt::start()?;
+    if output.is_file() {
+        if validate_copy(&output, key).is_ok() {
+            return Ok(output);
+        }
+        // Only a generated cache file, never the input selected by the user.
+        fs::remove_file(&output)?;
+    }
+    if cancel.load(Ordering::Relaxed) { bail!("cancelled"); }
     let source = StorageFile::GetFileFromPathAsync(&HSTRING::from(key.source.to_string_lossy().as_ref()))?.join()?;
     let properties = source.Properties()?.GetVideoPropertiesAsync()?.join()?;
     let source_encoding = MediaEncodingProfile::CreateFromFileAsync(&source)?.join()?;
@@ -279,8 +314,11 @@ fn prepare_inner(key: &Key, cancel: &AtomicBool) -> Result<PathBuf> {
     let source_bitrate = video.Bitrate().unwrap_or(0);
     let h264 = video.Subtype()?.to_string().eq_ignore_ascii_case("H264");
     // Keep a video that already fits; size on disk alone is not a reason to re-encode.
+    // Strip audio in memory-saving mode even when the video already fits.
+    let silent_or_balanced = key.quality != LiveWallpaperQuality::Performance
+        || source_encoding.Audio().is_err();
     if h264 && width == target.width && height == target.height && under_fps
-        && source_bitrate > 0 && source_bitrate <= target.bitrate {
+        && source_bitrate > 0 && source_bitrate <= target.bitrate && silent_or_balanced {
         return Ok(key.source.clone());
     }
     // Reject excessive output/unknown duration rather than repeatedly allocating or filling the disk.
@@ -305,10 +343,18 @@ fn prepare_inner(key: &Key, cancel: &AtomicBool) -> Result<PathBuf> {
     fs::File::create(&temp)?;
     let outcome = (|| -> Result<()> {
         let destination = StorageFile::GetFileFromPathAsync(&HSTRING::from(temp.to_string_lossy().as_ref()))?.join()?;
-        let transcoder = MediaTranscoder::new()?;
+        let mut transcoder = MediaTranscoder::new()?;
         transcoder.SetHardwareAccelerationEnabled(true)?;
         transcoder.SetAlwaysReencode(true)?;
-        let prepared = transcoder.PrepareFileTranscodeAsync(&source, &destination, &profile)?.join()?;
+        let mut prepared = transcoder.PrepareFileTranscodeAsync(&source, &destination, &profile)?.join()?;
+        // Some drivers reject a small or portrait profile. Try the system
+        // software encoder once if preparation (not playback) is refused.
+        if !prepared.CanTranscode()? && !cancel.load(Ordering::Relaxed) {
+            transcoder = MediaTranscoder::new()?;
+            transcoder.SetHardwareAccelerationEnabled(false)?;
+            transcoder.SetAlwaysReencode(true)?;
+            prepared = transcoder.PrepareFileTranscodeAsync(&source, &destination, &profile)?.join()?;
+        }
         if !prepared.CanTranscode()? { bail!("Windows cannot transcode the video: {:?}", prepared.FailureReason()?); }
         if cancel.load(Ordering::Relaxed) { bail!("cancelled"); }
         let action = prepared.TranscodeAsync()?;
@@ -337,11 +383,11 @@ fn prepare_inner(key: &Key, cancel: &AtomicBool) -> Result<PathBuf> {
         let _ = fs::remove_file(&temp);
         bail!("cancelled or source changed");
     }
-    let bytes = fs::metadata(&temp)?.len();
-    if bytes == 0 || bytes > CACHE_BYTES {
+    if let Err(error) = validate_copy(&temp, key) {
         let _ = fs::remove_file(&temp);
-        bail!("limit: invalid output size");
+        return Err(error);
     }
+    let bytes = fs::metadata(&temp)?.len();
     if output.exists() { let _ = fs::remove_file(&output); }
     if let Err(error) = fs::rename(&temp, &output) {
         let _ = fs::remove_file(&temp);
@@ -357,7 +403,8 @@ fn trim_cache(dir: &Path, keep: &Path, bytes: u64) {
     let mut copies: Vec<_> = entries.flatten().filter_map(|entry| {
         let path = entry.path();
         let name = entry.file_name();
-        let text = name.to_str()?.strip_prefix(CACHE_PREFIX)?.strip_suffix(".mp4")?;
+        let name = name.to_str()?;
+        let text = name.strip_prefix(CACHE_PREFIX).or_else(|| name.strip_prefix(PREVIOUS_CACHE_PREFIX))?.strip_suffix(".mp4")?;
         if text.len() != 16 || !text.bytes().all(|c| c.is_ascii_hexdigit()) || path == keep { return None; }
         let meta = entry.metadata().ok()?;
         if !meta.is_file() { return None; }
@@ -383,7 +430,12 @@ mod tests {
         let t = target(3840, 2160, 1366, Balanced).unwrap();
         assert_eq!((t.width, t.height, t.fps), (1366, 768, 30));
         let t = target(3840, 2160, 3840, Performance).unwrap();
-        assert_eq!((t.width, t.height, t.fps), (1280, 720, 24));
+        assert_eq!((t.width, t.height, t.fps), (960, 540, 24));
+        assert!(t.bitrate <= 1_400_000);
+        let t = target(1080, 1920, 3840, Performance).unwrap();
+        assert_eq!((t.width, t.height, t.fps), (540, 960, 24));
+        let t = target(640, 360, 1920, Performance).unwrap();
+        assert_eq!((t.width, t.height), (640, 360));
         let t = target(1080, 1920, 1920, Balanced).unwrap();
         assert_eq!((t.width, t.height), (1080, 1920));
         let t = target(640, 360, 1920, Balanced).unwrap();

@@ -108,6 +108,12 @@ impl Gallery {
         self.current = Some(path.to_path_buf());
     }
 
+    /// A failed animated selection is no longer the current wallpaper.
+    pub fn stopped(&mut self) {
+        self.live = false;
+        self.current = wallpaper::current();
+    }
+
     /// The wallpapers whose name matches `filter`; without any in the
     /// folder, what to do about it.
     pub fn items(&self, filter: &str) -> Vec<Item> {
