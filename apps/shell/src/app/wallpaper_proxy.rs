@@ -5,6 +5,8 @@ use std::{
     fs,
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
+    os::windows::io::AsRawHandle,
+    process::Command,
     sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc},
     thread,
     time::{Duration, Instant, SystemTime},
@@ -19,8 +21,15 @@ use windows::{
         Transcoding::MediaTranscoder,
     },
     Storage::StorageFile,
-    Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
-    core::HSTRING,
+    Win32::{
+        Foundation::HANDLE,
+        System::{
+            JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, SetInformationJobObject},
+            WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
+        },
+    },
+    core::{HSTRING, Owned, PCWSTR},
 };
 use windows_future::AsyncStatus;
 
@@ -32,6 +41,11 @@ const CACHE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_COPIES: usize = 4;
 const MAX_SOURCE_PIXELS: u64 = 4096 * 2304;
 const MAX_PREPARE: Duration = Duration::from_secs(20 * 60);
+pub(crate) const WORKER_FLAG: &str = "--prepare-wallpaper";
+const WORKER_SOURCE: i32 = 0;
+const WORKER_PROXY: i32 = 10;
+const WORKER_LIMIT: i32 = 11;
+const WORKER_FAILED: i32 = 12;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
@@ -198,7 +212,7 @@ impl ProxyState {
         let worker_cancel = cancel.clone();
         let worker_key = key.clone();
         let started = thread::Builder::new().name("wallpaper-optimize".into()).spawn(move || {
-            let result = prepare(&worker_key, &worker_cancel);
+            let result = prepare_isolated(&worker_key, &worker_cancel);
             let _ = tx.send(result);
         });
         if started.is_err() {
@@ -211,6 +225,8 @@ impl ProxyState {
         Choice::Pending
     }
 
+    pub(super) fn is_preparing(&self) -> bool { self.job.is_some() }
+
     pub(super) fn take_notice(&mut self) -> Option<Notice> { self.notice.take() }
 
     pub(super) fn fail_output(&mut self, path: &Path) {
@@ -222,6 +238,143 @@ impl ProxyState {
             self.result = Some(Err(Failure::Failed("prepared video could not play".into())));
             self.notice = Some(Notice::Failed);
         }
+    }
+}
+
+// MediaTranscoder can load codec runtimes and large driver caches into its
+// process even after its COM objects drop. Keep those allocations out of the
+// long-lived desktop shell. A private job object bounds the worker lifetime;
+// it cannot survive a shell crash or an intentional shutdown.
+fn worker_job() -> Result<Owned<HANDLE>> {
+    // SAFETY: Unnamed, non-inherited job owned solely by this shell process.
+    unsafe {
+        let job = Owned::new(CreateJobObjectW(None, PCWSTR::null())?);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(
+            *job, JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(), std::mem::size_of_val(&limits) as u32,
+        )?;
+        Ok(job)
+    }
+}
+
+fn staging_path(cache: &Path, key: &Key, pid: u32) -> PathBuf {
+    cache.join(format!("{}-{pid}.pending.mp4", key.filename()))
+}
+
+fn worker_quality(quality: LiveWallpaperQuality) -> Option<&'static str> {
+    match quality {
+        LiveWallpaperQuality::Performance => Some("performance"),
+        LiveWallpaperQuality::Balanced => Some("balanced"),
+        LiveWallpaperQuality::Original => None,
+    }
+}
+
+/// The child accepts only a source, bounded profile and matching cache key.
+/// It cannot be made to overwrite an arbitrary destination.
+pub(crate) fn worker_main(args: &[String]) -> i32 {
+    let [source, profile, side, expected] = args else { return WORKER_FAILED; };
+    let quality = match profile.as_str() {
+        "performance" => LiveWallpaperQuality::Performance,
+        "balanced" => LiveWallpaperQuality::Balanced,
+        _ => return WORKER_FAILED,
+    };
+    let Ok(side) = side.parse::<u32>() else { return WORKER_FAILED; };
+    let source = Path::new(source);
+    if media(source) != Some(Media::Video) || !source.is_file() {
+        return WORKER_FAILED;
+    }
+    let Ok(key) = Key::new(source, quality, side) else { return WORKER_FAILED; };
+    if key.filename() != *expected { return WORKER_FAILED; }
+    match prepare(&key, &AtomicBool::new(false)) {
+        Ok(path) if path == key.source => WORKER_SOURCE,
+        Ok(_) => WORKER_PROXY,
+        Err(Failure::TooHeavy) => WORKER_LIMIT,
+        Err(Failure::Failed(reason)) => {
+            norbanner_shell::log::line(&format!("isolated wallpaper preparation failed: {reason}"));
+            WORKER_FAILED
+        }
+        Err(Failure::Cancelled) => WORKER_FAILED,
+    }
+}
+
+fn prepare_isolated(key: &Key, cancel: &AtomicBool) -> std::result::Result<PathBuf, Failure> {
+    if cancel.load(Ordering::Relaxed) { return Err(Failure::Cancelled); }
+    // Restricted environments can refuse job assignment. Retain the previous
+    // bounded in-process path only if the isolated worker cannot be started.
+    let job = match worker_job() {
+        Ok(job) => job,
+        Err(error) => {
+            norbanner_shell::log::line(&format!("wallpaper worker job unavailable: {error:#}"));
+            return prepare(key, cancel);
+        }
+    };
+    let Some(profile) = worker_quality(key.quality) else { return Ok(key.source.clone()); };
+    let Ok(exe) = std::env::current_exe() else {
+        return prepare(key, cancel);
+    };
+    let cache = cache_dir().map_err(|e| Failure::Failed(e.to_string()))?;
+    let mut child = match Command::new(exe)
+        .arg(WORKER_FLAG).arg(&key.source).arg(profile)
+        .arg(key.side.to_string()).arg(key.filename()).spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            norbanner_shell::log::line(&format!("wallpaper worker could not start: {error}"));
+            return prepare(key, cancel);
+        }
+    };
+    let staging = staging_path(&cache, key, child.id());
+    // SAFETY: The process handle belongs to this exact child and is valid
+    // while Child lives. No other process is terminated or manipulated.
+    if let Err(error) = unsafe { AssignProcessToJobObject(*job, HANDLE(child.as_raw_handle())) } {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_file(&staging);
+        norbanner_shell::log::line(&format!("wallpaper worker containment unavailable: {error}"));
+        return prepare(key, cancel);
+    }
+    let started = Instant::now();
+    let code = loop {
+        if cancel.load(Ordering::Relaxed)
+            || started.elapsed() >= MAX_PREPARE + Duration::from_secs(60)
+            || fs::metadata(&staging).is_ok_and(|m| m.len() > CACHE_BYTES) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_file(&staging);
+            return Err(if cancel.load(Ordering::Relaxed) { Failure::Cancelled } else { Failure::TooHeavy });
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code(),
+            Ok(None) => thread::sleep(Duration::from_millis(100)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_file(&staging);
+                return Err(Failure::Failed(error.to_string()));
+            }
+        }
+    };
+    // The encoder's process has actually exited; Windows has reclaimed its
+    // heaps and COM/codec libraries before the shell opens the video.
+    let _ = fs::remove_file(&staging);
+    if cancel.load(Ordering::Relaxed)
+        || !Key::new(&key.source, key.quality, key.side).is_ok_and(|new| new == *key) {
+        return Err(Failure::Cancelled);
+    }
+    match code {
+        Some(WORKER_SOURCE) => Ok(key.source.clone()),
+        Some(WORKER_PROXY) => {
+            let path = cache.join(key.filename());
+            if fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= CACHE_BYTES) {
+                Ok(path)
+            } else {
+                Err(Failure::Failed("worker produced no valid cache file".into()))
+            }
+        }
+        Some(WORKER_LIMIT) => Err(Failure::TooHeavy),
+        _ => Err(Failure::Failed(format!("wallpaper worker exited with {code:?}"))),
     }
 }
 
@@ -338,9 +491,10 @@ fn prepare_inner(key: &Key, cancel: &AtomicBool) -> Result<PathBuf> {
     profile.SetAudio(None::<&AudioEncodingProperties>)?;
 
     // The output is a separate staging file; only a completed video is published.
-    let temp = cache.join(format!("{}-{}.pending.mp4", key.filename(), std::process::id()));
+    let temp = staging_path(&cache, key, std::process::id());
     let _ = fs::remove_file(&temp);
-    fs::File::create(&temp)?;
+    // Never truncate an existing pathname if the stale staging file could not be removed.
+    fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
     let outcome = (|| -> Result<()> {
         let destination = StorageFile::GetFileFromPathAsync(&HSTRING::from(temp.to_string_lossy().as_ref()))?.join()?;
         let mut transcoder = MediaTranscoder::new()?;
@@ -425,6 +579,15 @@ fn trim_cache(dir: &Path, keep: &Path, bytes: u64) {
 mod tests {
     use super::*;
     use LiveWallpaperQuality::*;
+    #[test]
+    fn wallpaper_proxy_worker_is_bounded_to_optimized_profiles() {
+        assert_eq!(worker_quality(Performance), Some("performance"));
+        assert_eq!(worker_quality(Balanced), Some("balanced"));
+        assert_eq!(worker_quality(Original), None);
+        assert_eq!(worker_main(&[]), WORKER_FAILED);
+        assert_eq!(worker_main(&["unused.mp4".into(), "original".into(), "960".into(), "bad".into()]), WORKER_FAILED);
+    }
+
     #[test]
     fn wallpaper_proxy_caps_source_without_upscaling() {
         let t = target(3840, 2160, 1366, Balanced).unwrap();

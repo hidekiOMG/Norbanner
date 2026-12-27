@@ -248,6 +248,15 @@ impl Cache {
         self.tilt_pool.clear();
     }
 
+    /// On retirement of an animated wallpaper, free uploaded pictures as well
+    /// as layouts. CPU image owners remain intact and visible pictures are
+    /// uploaded on the next draw. This is not part of the recurring idle trim.
+    pub(super) fn release_images(&mut self) {
+        self.images.clear();
+        self.image_order.clear();
+        self.image_bytes = 0;
+    }
+
     /// A new frame: what has not been drawn for a while goes.
     fn next_frame(&mut self) {
         self.frame += 1;

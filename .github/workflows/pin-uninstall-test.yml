@@ -1,8 +1,8 @@
-name: Norbanner 0.2.10 - Low-memory animated wallpaper and recovery
+name: Norbanner 0.2.10 - Animated wallpaper memory retirement
 
 on:
   push:
-    branches: [wallpaper-low-memory-recovery-0.2.10]
+    branches: [wallpaper-memory-release-0.2.10]
   workflow_dispatch:
 
 permissions:
@@ -179,7 +179,7 @@ jobs:
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Norbanner-0.2.10-Wallpaper-Low-Memory-Recovery-Test
+          name: Norbanner-0.2.10-Wallpaper-Memory-Release-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

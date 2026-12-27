@@ -655,16 +655,17 @@ impl App {
             .name("wallpaper-subject".into())
             .spawn(move || {
                 // SAFETY: COM and the priority of this worker thread only.
-                unsafe {
+                let _com = unsafe {
                     use windows::Win32::System::{
                         Com::{COINIT_MULTITHREADED, CoInitializeEx},
                         Threading::{
                             GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
                         },
                     };
-                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                    let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
                     let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-                }
+                    initialized.then(|| super::WallpaperCom)
+                };
                 let subject = norbanner_shell::subject::Subject::find(&image);
                 let _ = tx.send(super::Work::Subject(number, subject));
                 super::wake(control);

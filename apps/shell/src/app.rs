@@ -85,7 +85,16 @@ use crate::{
 mod desk;
 mod desk_icons;
 mod wallpaper;
-mod wallpaper_proxy;
+pub(crate) mod wallpaper_proxy;
+
+/// Balances a successful COM initialization on a wallpaper worker, including early returns.
+struct WallpaperCom;
+impl Drop for WallpaperCom {
+    fn drop(&mut self) {
+        // SAFETY: The guard is only made after CoInitializeEx succeeds on this thread.
+        unsafe { windows::Win32::System::Com::CoUninitialize(); }
+    }
+}
 
 pub const HEALTH_CHECK: u32 = WM_APP + 1;
 pub const WM_AUDIO: u32 = WM_APP + 10;
@@ -1642,6 +1651,8 @@ pub struct App {
     /// The animated wallpaper playing behind the desktop, if any.
     live: Option<crate::live_wallpaper::Live>,
     live_proxy: wallpaper_proxy::ProxyState,
+    /// One deferred resource cleanup after an animation stops, not a periodic trim.
+    wallpaper_cleanup_at: Option<Instant>,
     /// The launcher commands with a shortcut (id, keys), in the order they
     /// were registered, and the shortcuts Windows refused.
     shortcuts: Vec<(String, String)>,
@@ -1829,6 +1840,7 @@ impl App {
             renaming_folder: None,
             live: None,
             live_proxy: wallpaper_proxy::ProxyState::default(),
+            wallpaper_cleanup_at: None,
             shortcuts: Vec::new(),
             shortcuts_taken: Vec::new(),
             wall_setting: None,
@@ -2129,8 +2141,9 @@ impl App {
         let _ = thread::Builder::new()
             .name("backdrop".into())
             .spawn(move || {
-                // SAFETY: COM for this worker thread only.
-                let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+                // SAFETY: COM for this worker thread only, balanced at every exit.
+                let _com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+                    .is_ok().then(|| WallpaperCom);
                 use norbanner_shell::wallpaper;
                 let sharp = if from_screen {
                     // A game in front is not what is behind the card: keep
@@ -7661,6 +7674,7 @@ impl App {
             || self.screens.iter().any(|s| {
                 interactive_panel_visible(s, now) || s.animating(now)
             });
+        self.retire_wallpaper_if_idle(now, open);
         if open {
             self.rest_at = Some(now + REST_AFTER);
         } else if self.rest_at.is_some_and(|at| now >= at) {

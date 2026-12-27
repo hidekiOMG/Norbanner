@@ -520,6 +520,16 @@ pub struct Video {
     waiting: Option<Instant>,
 }
 
+impl Drop for Video {
+    fn drop(&mut self) {
+        // Release our own picture and texture before shutting down the
+        // decoder. The caller flushes/cleans graphics state after this drop.
+        drop(self.bitmap.take());
+        drop(self.texture.take());
+        drop(self.decoder.take());
+    }
+}
+
 /// The size to keep a video's frames at: its own, or smaller when it is
 /// larger than the screen (even numbers, as video processors want).
 fn frame_size(w: u32, h: u32, side: u32) -> (u32, u32) {

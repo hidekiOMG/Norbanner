@@ -105,15 +105,12 @@ impl App {
             .name("wallpaper-thumbs".into())
             .spawn(move || {
                 // SAFETY: COM for this worker thread only.
-                let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+                let _com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+                    .is_ok().then(|| super::WallpaperCom);
                 for path in wanted {
                     let image = wallpaper::preview(&path, side);
                     let _ = tx.send(Work::WallThumb(path, image));
                     wake(control);
-                }
-                if initialized {
-                    // SAFETY: The COM apartment belongs to this worker.
-                    unsafe { windows::Win32::System::Com::CoUninitialize(); }
                 }
             });
     }
@@ -175,8 +172,9 @@ impl App {
         let _ = thread::Builder::new()
             .name("set-wallpaper".into())
             .spawn(move || {
-                // SAFETY: COM for this worker thread only.
-                let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+                // SAFETY: COM for this worker thread only, balanced on exit.
+                let _com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+                    .is_ok().then(|| super::WallpaperCom);
                 let result = wallpaper::set(&path);
                 if let Err(error) = &result {
                     norbanner_shell::log::line(&format!("could not set the wallpaper: {error}"));
@@ -348,12 +346,37 @@ impl App {
     }
 
     fn drop_live_decoder(&mut self) {
-        if self.live.take().is_some() {
+        if let Some(live) = self.live.take() {
+            log_wallpaper_memory("before decoder shutdown");
+            drop(live);
             self.state.live = false;
             self.gpu.rest();
             norbanner_shell::power::release_heap();
+            log_wallpaper_memory("after decoder shutdown");
+            self.wallpaper_cleanup_at = Some(Instant::now() + WALLPAPER_CLEANUP_DELAY);
             self.mark_desks_dirty();
         }
+    }
+
+    /// The decoder and optional transcode worker may retire asynchronously.
+    /// Give the graphics driver, preview worker and COM servers time to release
+    /// references, then reclaim caches once with the static desktop stable.
+    pub(super) fn retire_wallpaper_if_idle(&mut self, now: Instant, panel_open: bool) {
+        let busy = panel_open || self.live.is_some() || self.live_proxy.is_preparing()
+            || self.wall_reading.is_some_and(|since| now.saturating_duration_since(since) < HANDOVER);
+        if !wallpaper_retire_due(self.wallpaper_cleanup_at, now, busy) {
+            return;
+        }
+        self.wallpaper_cleanup_at = None;
+        log_wallpaper_memory("before idle resource release");
+        self.drop_old_wallpaper();
+        self.gpu.retire_wallpaper_resources();
+        // SAFETY: Called on the initialized UI COM apartment after the video
+        // and its preparation worker exit. Only servers reporting themselves
+        // unused can be unloaded; no DLL is forcibly unloaded.
+        unsafe { windows::Win32::System::Com::CoFreeUnusedLibraries(); }
+        norbanner_shell::power::release_heap();
+        log_wallpaper_memory("after idle resource release");
     }
 
     /// Keep the original selection in the config. Only the actual playback
@@ -361,6 +384,9 @@ impl App {
     pub(super) fn sync_live(&mut self) {
         let path = self.live_path().to_string();
         if path.is_empty() {
+            if self.live_proxy.is_preparing() && self.wallpaper_cleanup_at.is_none() {
+                self.wallpaper_cleanup_at = Some(Instant::now() + WALLPAPER_CLEANUP_DELAY);
+            }
             self.live_proxy.clear();
             let waits = self.wall_reading.is_some_and(|since| since.elapsed() < HANDOVER)
                 && self.config.desktop.wallpaper;
@@ -426,6 +452,8 @@ impl App {
             return self.live_failed("wall_live_failed_body");
         }
         if let Some(live) = self.live.as_mut() {
+            // A new video must not trigger the old video's full cache retirement.
+            self.wallpaper_cleanup_at = None;
             if live.set_paused(covered) {
                 // The video decoder is now gone. Release only unused graphics
                 // caches and free heap allocations, not the retained last frame.
@@ -444,6 +472,31 @@ impl App {
         let changed = live.advance(&self.gpu, now);
         self.state.live = live.shown();
         changed
+    }
+}
+
+const WALLPAPER_CLEANUP_DELAY: Duration = Duration::from_secs(12);
+
+fn wallpaper_retire_due(at: Option<Instant>, now: Instant, busy: bool) -> bool {
+    !busy && at.is_some_and(|at| now >= at)
+}
+
+/// Diagnostic only: report working set AND actual private committed bytes.
+/// Do not empty the working set just to make Task Manager show a smaller number.
+fn log_wallpaper_memory(stage: &str) {
+    use windows::Win32::System::{
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+        Threading::GetCurrentProcess,
+    };
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+    counters.cb = std::mem::size_of_val(&counters) as u32;
+    let size = counters.cb;
+    // SAFETY: The extended structure's size is supplied and belongs to this process.
+    if unsafe { GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), size) }.is_ok() {
+        norbanner_shell::log::line(&format!(
+            "wallpaper memory {stage}: working_set={} MiB, private={} MiB",
+            counters.WorkingSetSize / (1024 * 1024), counters.PrivateUsage / (1024 * 1024)
+        ));
     }
 }
 
@@ -473,6 +526,16 @@ fn next_after<'a>(files: &'a [PathBuf], now: Option<&Path>) -> Option<&'a Path> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wallpaper_proxy_retirement_waits_for_idle_and_delay() {
+        let now = Instant::now();
+        let due = now + WALLPAPER_CLEANUP_DELAY;
+        assert!(!wallpaper_retire_due(None, due, false));
+        assert!(!wallpaper_retire_due(Some(due), now, false));
+        assert!(!wallpaper_retire_due(Some(due), due, true));
+        assert!(wallpaper_retire_due(Some(due), due, false));
+    }
 
     #[test]
     fn wallpaper_proxy_recovery_does_not_erase_a_newer_selection() {

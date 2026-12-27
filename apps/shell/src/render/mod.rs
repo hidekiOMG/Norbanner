@@ -340,6 +340,14 @@ impl Gpu {
         })
     }
 
+    /// Once a live wallpaper is gone, its sharp texture and formerly uploaded
+    /// pictures are disposable. The renderer recreates just what is visible.
+    pub fn retire_wallpaper_resources(&self) {
+        drop(self.wallpaper.borrow_mut().take());
+        paint::with_cache(paint::Cache::release_images);
+        self.rest();
+    }
+
     /// Gives back what Direct2D and the driver keep only to be quicker next
     /// time. The next frame makes again the little it needs.
     pub fn rest(&self) {
