@@ -1,8 +1,8 @@
-name: Mewon 0.2.10 - Brand integration
+name: Mewon 0.2.10 - Start button choices
 
 on:
   push:
-    branches: [mewon-brand-0.2.10]
+    branches: [mewon-start-logo-0.2.10]
   workflow_dispatch:
 
 permissions:
@@ -34,6 +34,8 @@ jobs:
           pnpm test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm build
+      - name: Test start button artwork selection and compatibility
+        run: cargo test --locked --release -p norbanner-config bar_logo_kind
       - name: Test start button colour modes
         run: cargo test --locked --release -p norbanner bar_logo_color
       - name: Verify start button colour configuration
@@ -199,13 +201,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewon-0.2.10-Brand-Integration-Security-Verification
+          name: Mewon-0.2.10-Start-Logo-Security-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewon-0.2.10-Brand-Integration-Test
+          name: Mewon-0.2.10-Start-Logo-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

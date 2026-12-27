@@ -18,7 +18,7 @@ use std::{
 use std::net::{SocketAddr, TcpStream};
 
 use anyhow::{Context, Result};
-use norbanner_config::{Config, Mode, SchemeSource, Side};
+use norbanner_config::{BarLogoKind, Config, Mode, SchemeSource, Side};
 use norbanner_shell::{
     desktops::{self, WindowDesktops},
     icons::IconImage,
@@ -281,7 +281,7 @@ enum Work {
     /// None means the shell namespace could not be enumerated.
     Apps(Option<CatalogueSnapshot>),
     Avatar(IconImage),
-    Logo(IconImage),
+    Logo(BarLogoKind, String, IconImage),
     Backdrop(u64, IconImage),
     /// The colours beside the corners of the windows' hole, per monitor.
     Corners(Vec<(isize, [[f32; 4]; 4])>),
@@ -949,13 +949,16 @@ impl Drop for HiddenLayers {
     }
 }
 
-/// The bar's logo: the image at `path` (any format Windows decodes, PNG
-/// with transparency included), or Norbanner's own when empty or unreadable.
-/// Requires COM on the calling thread.
-fn load_logo(path: &str) -> Option<IconImage> {
+/// The chosen built-in or custom logo. An unreadable custom path falls back
+/// to Mewon. Requires COM on the calling thread.
+fn load_logo(kind: BarLogoKind, path: &str) -> Option<IconImage> {
     static BUNDLED: &[u8] = include_bytes!("../../../assets/brand/mewon-1024.png");
+    static WINDOWS: &[u8] = include_bytes!("../../../assets/brand/windows-start.png");
+    if kind == BarLogoKind::Windows {
+        return norbanner_shell::imagery::decode(WINDOWS, 128, 4_000_000).map(trim_transparent);
+    }
     let path = path.trim();
-    if !path.is_empty()
+    if kind == BarLogoKind::Custom && !path.is_empty()
         && let Some(image) = norbanner_shell::wallpaper::thumbnail(std::path::Path::new(path), 256)
     {
         return Some(trim_transparent(image));
@@ -1952,13 +1955,14 @@ impl App {
         // Account picture and logo, once, independently of app enumeration.
         let tx = self.work_tx.clone();
         let logo_path = self.config.bar.logo.clone();
+        let logo_kind = self.config.bar.effective_logo_kind();
         let _ = thread::Builder::new()
             .name("identity".into())
             .spawn(move || {
                 // SAFETY: COM for this worker thread only.
                 let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-                if let Some(logo) = load_logo(&logo_path) {
-                    let _ = tx.send(Work::Logo(logo));
+                if let Some(logo) = load_logo(logo_kind, &logo_path) {
+                    let _ = tx.send(Work::Logo(logo_kind, logo_path, logo));
                 }
                 if let Some(avatar) = norbanner_shell::user::picture()
                     .and_then(|p| norbanner_shell::wallpaper::thumbnail(&p, 160))
@@ -2948,15 +2952,18 @@ impl App {
         }
         let replace_changed = config.general.replace_taskbar != self.config.general.replace_taskbar;
         let theme_changed = config.theme != self.config.theme;
-        if config.bar.logo != self.config.bar.logo {
+        if config.bar.logo != self.config.bar.logo
+            || config.bar.effective_logo_kind() != self.config.bar.effective_logo_kind()
+        {
             let tx = self.work_tx.clone();
             let control = self.control.0 as isize;
             let path = config.bar.logo.clone();
+            let kind = config.bar.effective_logo_kind();
             let _ = thread::Builder::new().name("logo".into()).spawn(move || {
                 // SAFETY: COM for this worker thread only.
                 let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-                if let Some(logo) = load_logo(&path) {
-                    let _ = tx.send(Work::Logo(logo));
+                if let Some(logo) = load_logo(kind, &path) {
+                    let _ = tx.send(Work::Logo(kind, path, logo));
                     // SAFETY: Posting to a possibly destroyed window is harmless.
                     unsafe {
                         let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
@@ -7418,7 +7425,12 @@ impl App {
                     }
                 }
                 Work::Avatar(image) => self.state.avatar = Some(Arc::new(image)),
-                Work::Logo(image) => self.state.logo = Some(Arc::new(image)),
+                Work::Logo(kind, path, image) => {
+                    // A slower decoder must not undo a more recent selection.
+                    if self.config.bar.effective_logo_kind() == kind && self.config.bar.logo == path {
+                        self.state.logo = Some(Arc::new(image));
+                    }
+                }
                 Work::Corners(read) => {
                     for (monitor, colours) in read {
                         for screen in &mut self.screens {

@@ -20,6 +20,7 @@ import { FONTS_CHANGED, GoogleFonts } from "./GoogleFonts";
 import { Plugins } from "./Plugins";
 import { startLens, type Lens, type Look } from "./lens";
 import mewonLogo from "./assets/mewon-logo.png";
+import windowsLogo from "./assets/windows-start.png";
 
 export type Section = "wallpaper" | "style" | "look" | "desktop" | "bar" | "panels" | "sound" | "shortcuts" | "performance" | "plugins" | "general" | "about";
 /** Quick choices for the system's main colour (`theme.sourceColor`). */
@@ -255,8 +256,9 @@ export function App() {
     if (palette) getCurrentWindow().setTheme(lightScheme ? "light" : "dark").catch(() => {});
   }, [palette, lightScheme]);
 
-  // A preview of the logo the bar shows, when it is the user's own image.
-  const logoPath = config?.bar.logo ?? "";
+  // Older settings infer the selection from the custom path.
+  const logoKind = config?.bar.logoKind ?? (config?.bar.logo?.trim() ? "custom" : "mewon");
+  const logoPath = logoKind === "custom" ? config?.bar.logo ?? "" : "";
   useEffect(() => {
     let alive = true;
     if (!logoPath) { setCustomLogo(null); return; }
@@ -958,6 +960,23 @@ export function App() {
         </Row>
       </Card>
       <Card id="bar-logo" title={t.barLogo}>
+        <Row label={t.barLogo} stacked>
+          <Segmented<"mewon" | "windows" | "custom"> label={t.barLogo} value={logoKind}
+            options={[
+              { value: "mewon", label: "Mewon" },
+              { value: "windows", label: "Windows" },
+              { value: "custom", label: t.logoCustom },
+            ]}
+            onChange={(logoKind) => {
+              if (logoKind === "custom" && !config.bar.logo.trim()) {
+                pickLogo(t.logoImages).then((path) => {
+                  if (path) change({ bar: { logo: path, logoKind: "custom" } });
+                }).catch(() => {});
+              } else {
+                change({ bar: { logoKind } });
+              }
+            }} />
+        </Row>
         <Row label={t.barLogoSize}>
           <Segmented label={t.barLogoSize} value={config.bar.logoSize ?? "medium"}
             options={[
@@ -982,18 +1001,15 @@ export function App() {
             onChange={(logoColor) => change({ bar: { logoColor } })} />
         </SubRow>
         <div className="logo-picker">
-          <img className={config.bar.logo && customLogo ? "logo-preview" : "logo-preview brand-logo"}
-            src={config.bar.logo ? customLogo ?? mewonLogo : mewonLogo} alt="" />
+          <img className={logoKind === "custom" && customLogo ? "logo-preview" : "logo-preview brand-logo"}
+            src={logoKind === "windows" ? windowsLogo : logoKind === "custom" ? customLogo ?? mewonLogo : mewonLogo} alt="" />
           <div className="logo-text">
-            <span className="row-label">{config.bar.logo ? t.logoCustom : t.logoDefault}</span>
-            <span className={config.bar.logo ? "row-hint logo-path" : "row-hint"} title={config.bar.logo || undefined}>{config.bar.logo || t.barLogoHint}</span>
+            <span className="row-label">{logoKind === "windows" ? "Windows" : logoKind === "custom" ? t.logoCustom : t.logoDefault}</span>
+            <span className={logoPath ? "row-hint logo-path" : "row-hint"} title={logoPath || undefined}>{logoPath || t.barLogoHint}</span>
           </div>
           <div className="logo-actions">
-            {config.bar.logo ? (
-              <button type="button" className="text-link" onClick={() => change({ bar: { logo: "" } })}>{t.logoReset}</button>
-            ) : null}
             <button type="button" className="tonal-button"
-              onClick={() => { pickLogo(t.logoImages).then((path) => { if (path) change({ bar: { logo: path } }); }).catch(() => {}); }}>
+              onClick={() => { pickLogo(t.logoImages).then((path) => { if (path) change({ bar: { logo: path, logoKind: "custom" } }); }).catch(() => {}); }}>
               {t.logoChoose}
             </button>
           </div>

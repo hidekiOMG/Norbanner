@@ -292,6 +292,28 @@ section!(BarPopouts {
     status_icons: bool = true,
 });
 
+/// Built-in artwork or a user-provided image. Old configurations have no
+/// explicit selection and infer it from the saved custom image path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BarLogoKind {
+    Mewon,
+    Windows,
+    Custom,
+}
+
+impl Bar {
+    pub fn effective_logo_kind(&self) -> BarLogoKind {
+        self.logo_kind.unwrap_or_else(|| {
+            if self.logo.trim().is_empty() {
+                BarLogoKind::Mewon
+            } else {
+                BarLogoKind::Custom
+            }
+        })
+    }
+}
+
 /// Size of the start-button artwork; the clickable bar slot stays fixed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -325,9 +347,10 @@ section!(
         floating_desktop: bool = false,
         /// Always shown and reserved; otherwise it slides out on hover.
         persistent: bool = true,
-        /// An image file for the logo at the top (PNG with transparency
-        /// works best); empty uses Norbanner's.
+        /// Last selected custom image file, retained while a built-in logo is active.
         logo: String = String::new(),
+        /// None preserves the behavior of configurations from older builds.
+        logo_kind: Option<BarLogoKind> = None,
         logo_size: BarLogoSize = BarLogoSize::Medium,
         logo_color_mode: BarLogoColorMode = BarLogoColorMode::Adaptive,
         logo_color: String = "#ffffff".to_owned(),
@@ -1677,6 +1700,26 @@ mod tests {
         }
         let invalid: Config = serde_json::from_value(serde_json::json!({"bar": {"logoColor": "invalid"}})).unwrap();
         assert_eq!(invalid.sanitized().bar.logo_color, "#ffffff");
+    }
+
+    #[test]
+    fn bar_logo_kind_preserves_legacy_paths_and_switches() {
+        let default: Config = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(default.bar.effective_logo_kind(), BarLogoKind::Mewon);
+        let legacy: Config = serde_json::from_value(serde_json::json!({"bar": {"logo": "custom.png"}})).unwrap();
+        assert_eq!(legacy.bar.effective_logo_kind(), BarLogoKind::Custom);
+        for (name, kind) in [
+            ("mewon", BarLogoKind::Mewon),
+            ("windows", BarLogoKind::Windows),
+            ("custom", BarLogoKind::Custom),
+        ] {
+            let config: Config = serde_json::from_value(serde_json::json!({"bar": {"logoKind": name, "logo": "custom.png"}})).unwrap();
+            assert_eq!(config.bar.effective_logo_kind(), kind);
+            assert_eq!(config.bar.logo, "custom.png");
+            let saved = serde_json::to_value(config).unwrap();
+            assert_eq!(saved["bar"]["logoKind"], name);
+            assert_eq!(saved["bar"]["logo"], "custom.png");
+        }
     }
 
     #[test]

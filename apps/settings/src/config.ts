@@ -76,8 +76,10 @@ export interface Config {
     /** Compact rounded dock only while the desktop is in front. */
     floatingDesktop?: boolean;
     persistent: boolean;
-    /** Image file for the logo; empty uses Norbanner's. */
+    /** Last custom logo image; retained when selecting a built-in. */
     logo: string;
+    /** Absent/null means infer the selection from the older image path. */
+    logoKind?: "mewon" | "windows" | "custom" | null;
     /** Artwork scale only; the launcher's click target does not shrink. */
     logoSize?: "small" | "medium" | "large";
     logoColorMode?: "adaptive" | "white" | "custom" | "original";

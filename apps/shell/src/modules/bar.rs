@@ -790,8 +790,13 @@ fn music(ui: &mut Ui, rect: Rect, along: Along) {
 static EQ_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 /// Change only the artwork, not its reserved slot or hit region.
-fn logo_scale(size: norbanner_config::BarLogoSize, hovered: bool) -> f32 {
+fn logo_scale(size: norbanner_config::BarLogoSize, hovered: bool, mewon: bool) -> f32 {
     use norbanner_config::BarLogoSize::*;
+    // Mewon's more rounded silhouette reads smaller than the classic icon.
+    // Give only its Large option more room, without changing the click target.
+    if mewon && size == Large {
+        return if hovered { 0.98 } else { 0.90 };
+    }
     let base = match size {
         Small => 0.55,
         Medium => 0.70,
@@ -864,7 +869,8 @@ fn logo_colour(mode: BarLogoColorMode, custom: &str, playing: bool, cover: Optio
 fn logo(ui: &mut Ui, rect: Rect) {
     let hovered = ui.hovered(rect);
     ui.click(rect, Action::ToggleLauncher);
-    let side = rect.w.min(rect.h) * logo_scale(ui.config.bar.logo_size, hovered);
+    let mewon = ui.config.bar.effective_logo_kind() == norbanner_config::BarLogoKind::Mewon;
+    let side = rect.w.min(rect.h) * logo_scale(ui.config.bar.logo_size, hovered, mewon);
     let image = rect.centered(side, side);
     let colour = logo_colour(
         ui.config.bar.logo_color_mode,
@@ -1931,10 +1937,17 @@ mod tests {
     fn bar_logo_size_keeps_artwork_within_slot() {
         use norbanner_config::BarLogoSize::*;
         for hovered in [false, true] {
-            assert!(logo_scale(Small, hovered) < logo_scale(Medium, hovered));
-            assert!(logo_scale(Medium, hovered) < logo_scale(Large, hovered));
-            assert!(logo_scale(Large, hovered) <= 1.0);
+            for mewon in [false, true] {
+                assert!(logo_scale(Small, hovered, mewon) < logo_scale(Medium, hovered, mewon));
+                assert!(logo_scale(Medium, hovered, mewon) < logo_scale(Large, hovered, mewon));
+                assert!(logo_scale(Large, hovered, mewon) <= 1.0);
+            }
+            assert_eq!(logo_scale(Small, hovered, true), logo_scale(Small, hovered, false));
+            assert_eq!(logo_scale(Medium, hovered, true), logo_scale(Medium, hovered, false));
+            assert!(logo_scale(Large, hovered, true) > logo_scale(Large, hovered, false));
         }
+        assert_eq!(logo_scale(Large, false, false), 0.82);
+        assert_eq!(logo_scale(Large, false, true), 0.90);
     }
 
     #[test]
