@@ -1,8 +1,8 @@
-name: Norbanner 0.2.10 - Animated wallpaper memory retirement
+name: Menio 0.2.10 - Branding and icon correction
 
 on:
   push:
-    branches: [wallpaper-memory-release-0.2.10]
+    branches: [menio-brand-icons-0.2.10]
   workflow_dispatch:
 
 permissions:
@@ -34,6 +34,12 @@ jobs:
           pnpm test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm build
+      - name: Test start button colour modes
+        run: cargo test --locked --release -p norbanner bar_logo_color
+      - name: Verify start button colour configuration
+        run: cargo test --locked --release -p norbanner-config bar_logo_color
+      - name: Verify packaged app logo fallback
+        run: cargo test --locked --release -p norbanner-shell package_logo
       - name: Test floating bar geometry and transparent margins
         run: cargo test --locked --release -p norbanner floating_bar
       - name: Compile surface shaders and verify constant buffer
@@ -173,13 +179,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Norbanner-0.2.10-Security-Verification
+          name: Menio-0.2.10-Security-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Norbanner-0.2.10-Wallpaper-Memory-Release-Test
+          name: Menio-0.2.10-Brand-Icons-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

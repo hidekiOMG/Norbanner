@@ -298,6 +298,17 @@ pub enum BarLogoSize {
     Large,
 }
 
+/// Colour of the start button, independently of its image and hit target.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BarLogoColorMode {
+    #[default]
+    Adaptive,
+    White,
+    Custom,
+    Original,
+}
+
 section!(
     /// The bar along one screen edge.
     Bar {
@@ -314,6 +325,8 @@ section!(
         /// works best); empty uses Norbanner's.
         logo: String = String::new(),
         logo_size: BarLogoSize = BarLogoSize::Medium,
+        logo_color_mode: BarLogoColorMode = BarLogoColorMode::Adaptive,
+        logo_color: String = "#ffffff".to_owned(),
         show_on_hover: bool = true,
         drag_threshold: f32 = 20.0,
         entries: Vec<Entry> = entries(&[
@@ -950,6 +963,9 @@ impl Config {
     /// Clamps values the shell cannot draw sensibly.
     #[must_use]
     pub fn sanitized(mut self) -> Self {
+        if parse_hex(&self.bar.logo_color).is_none() {
+            self.bar.logo_color = "#ffffff".to_owned();
+        }
         let b = &mut self.border;
         b.thickness = b.thickness.clamp(0.0, 60.0);
         b.rounding = b.rounding.clamp(0.0, 80.0);
@@ -1589,6 +1605,20 @@ mod tests {
             assert_eq!(config.desktop.live_wallpaper, "original.mp4");
             assert_eq!(serde_json::to_value(config).unwrap()["desktop"]["liveWallpaperQuality"], name);
         }
+    }
+
+    #[test]
+    fn bar_logo_color_config_round_trip() {
+        let old: Config = serde_json::from_value(serde_json::json!({"bar": {"logo": "custom.png"}})).unwrap();
+        assert_eq!(old.bar.logo_color_mode, BarLogoColorMode::Adaptive);
+        assert_eq!(old.bar.logo_color, "#ffffff");
+        for (name, mode) in [("adaptive", BarLogoColorMode::Adaptive), ("white", BarLogoColorMode::White), ("custom", BarLogoColorMode::Custom), ("original", BarLogoColorMode::Original)] {
+            let config: Config = serde_json::from_value(serde_json::json!({"bar": {"logoColorMode": name, "logoColor": "#ffcf24"}})).unwrap();
+            assert_eq!(config.bar.logo_color_mode, mode);
+            assert_eq!(serde_json::to_value(config).unwrap()["bar"]["logoColorMode"], name);
+        }
+        let invalid: Config = serde_json::from_value(serde_json::json!({"bar": {"logoColor": "invalid"}})).unwrap();
+        assert_eq!(invalid.sanitized().bar.logo_color, "#ffffff");
     }
 
     #[test]

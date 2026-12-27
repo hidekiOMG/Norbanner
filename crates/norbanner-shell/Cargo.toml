@@ -17,6 +17,8 @@ windows-future = "0.3"
 windows-collections = "0.3"
 windows = { workspace = true, features = [
     "Foundation",
+    "ApplicationModel",
+    "Storage_Streams",
     "Devices_Enumeration",
     "Devices_Radios",
     "Win32_Devices_FunctionDiscovery",

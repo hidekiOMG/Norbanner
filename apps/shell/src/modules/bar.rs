@@ -7,14 +7,19 @@
 //! digits; and a battery drawn as a capsule of liquid. Everything takes its
 //! colours from the Material You scheme.
 
-use std::time::Instant;
+use std::{
+    cell::RefCell,
+    sync::{Arc, atomic::{AtomicU64, Ordering}},
+    time::Instant,
+};
 
 use norbanner_core::{
     anim::{Anim, Curve},
     geom::Rect,
     sdf::Blob,
 };
-use norbanner_shell::status::Network;
+use norbanner_config::BarLogoColorMode;
+use norbanner_shell::{icons::IconImage, status::Network};
 use norbanner_theme::Color;
 
 use crate::{
@@ -795,6 +800,65 @@ fn logo_scale(size: norbanner_config::BarLogoSize, hovered: bool) -> f32 {
     if hovered { base * (0.92 / 0.82) } else { base }
 }
 
+/// Preserve the silhouette and antialiasing of transparent custom artwork.
+fn tinted_logo(source: &IconImage, rgb: u32) -> IconImage {
+    // A photo or other completely opaque image must not turn into a square.
+    if !source.bgra.chunks_exact(4).any(|px| px[3] < 255) {
+        return source.clone();
+    }
+    let mut image = source.clone();
+    for px in image.bgra.chunks_exact_mut(4) {
+        let alpha = u32::from(px[3]);
+        for (channel, shift) in [0, 8, 16].into_iter().enumerate() {
+            px[channel] = ((((rgb >> shift) & 255) * alpha + 127) / 255) as u8;
+        }
+    }
+    image
+}
+
+struct CachedLogo {
+    source: Arc<IconImage>,
+    colour: Option<u32>,
+    image: Arc<IconImage>,
+    key: u64,
+}
+
+thread_local! {
+    static LOGO_CACHE: RefCell<Option<CachedLogo>> = const { RefCell::new(None) };
+}
+static LOGO_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn cached_logo(source: Arc<IconImage>, colour: Option<u32>) -> (Arc<IconImage>, u64) {
+    LOGO_CACHE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(cached) = slot.as_ref()
+            && Arc::ptr_eq(&source, &cached.source) && colour == cached.colour
+        {
+            return (Arc::clone(&cached.image), cached.key);
+        }
+        let image = match colour {
+            Some(rgb) => Arc::new(tinted_logo(&source, rgb)),
+            None => Arc::clone(&source),
+        };
+        let key = image_key(&format!("menio-bar-logo:{}", LOGO_GENERATION.fetch_add(1, Ordering::Relaxed)));
+        *slot = Some(CachedLogo { source, colour, image: Arc::clone(&image), key });
+        (image, key)
+    })
+}
+
+fn logo_colour(mode: BarLogoColorMode, custom: &str, playing: bool, cover: Option<Color>) -> Option<u32> {
+    let rgb = |c: Color| {
+        let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+        (channel(c.r) << 16) | (channel(c.g) << 8) | channel(c.b)
+    };
+    match mode {
+        BarLogoColorMode::Adaptive => Some(if playing { cover.map_or(0xffffff, rgb) } else { 0xffffff }),
+        BarLogoColorMode::White => Some(0xffffff),
+        BarLogoColorMode::Custom => Some(norbanner_config::parse_hex(custom).unwrap_or(0xffffff)),
+        BarLogoColorMode::Original => None,
+    }
+}
+
 /// The logo, on its own (no background): the image set in `bar.logo`, or
 /// Norbanner's. It grows a little under the pointer. Click: the launcher.
 fn logo(ui: &mut Ui, rect: Rect) {
@@ -802,11 +866,18 @@ fn logo(ui: &mut Ui, rect: Rect) {
     ui.click(rect, Action::ToggleLauncher);
     let side = rect.w.min(rect.h) * logo_scale(ui.config.bar.logo_size, hovered);
     let image = rect.centered(side, side);
+    let colour = logo_colour(
+        ui.config.bar.logo_color_mode,
+        &ui.config.bar.logo_color,
+        ui.state.media.as_ref().is_some_and(|track| track.playing),
+        ui.state.cover_color,
+    );
     if let Some(logo) = ui.state.logo.clone() {
-        ui.p.image_fit(image_key(&format!("logo:{}", logo.width)), &logo, image);
+        let (logo, key) = cached_logo(logo, colour);
+        ui.p.image_fit(key, &logo, image);
     } else {
         let (cx, cy) = rect.center();
-        let colour = ui.pal.primary;
+        let colour = colour.map_or(ui.pal.primary, Color::from_u32);
         ui.p.icon(icons::DEPLOYED_CODE, cx, cy, side * 0.8, 1.0, colour);
     }
 }
@@ -1827,6 +1898,17 @@ pub fn avatar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_logo_color_preserves_alpha_and_opaque_images() {
+        let original = IconImage { width: 2, height: 1, bgra: vec![0, 0, 0, 0, 128, 128, 128, 128] };
+        assert_eq!(tinted_logo(&original, 0xffcf24).bgra, vec![0, 0, 0, 0, 18, 104, 128, 128]);
+        let opaque = IconImage { width: 1, height: 1, bgra: vec![12, 34, 56, 255] };
+        assert_eq!(tinted_logo(&opaque, 0xffffff), opaque);
+        assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", true, Some(Color::from_u32(0x123456))), Some(0x123456));
+        assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", false, Some(Color::from_u32(0x123456))), Some(0xffffff));
+        assert_eq!(logo_colour(BarLogoColorMode::Original, "", true, None), None);
+    }
 
     #[test]
     fn bar_logo_size_keeps_artwork_within_slot() {

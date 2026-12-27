@@ -47,8 +47,8 @@ fn main() {
     let mut resources = winresource::WindowsResource::new();
     resources.set_icon("../../assets/brand/norbanner.ico");
     // Code signing checks that every signed file names the same product.
-    resources.set("ProductName", "Norbanner");
-    resources.set("FileDescription", "Norbanner shell");
+    resources.set("ProductName", "Menio");
+    resources.set("FileDescription", "Menio desktop shell");
     // Ensure Microsoft.Windows.Common-Controls 6.0.0.0 is declared so shell
     // extensions (like utshellext.dll) find modern exports like LoadIconWithScaleDown
     // (ordinal 381) instead of failing on comctl32 v5 (issue #23).

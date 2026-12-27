@@ -20,6 +20,7 @@ import { FONTS_CHANGED, GoogleFonts } from "./GoogleFonts";
 import { Plugins } from "./Plugins";
 import { startLens, type Lens, type Look } from "./lens";
 import norbannerLogo from "./assets/norbanner-logo.png";
+import menioLogo from "./assets/menio-logo.png";
 
 export type Section = "wallpaper" | "style" | "look" | "desktop" | "bar" | "panels" | "sound" | "shortcuts" | "performance" | "plugins" | "general" | "about";
 /** Quick choices for the system's main colour (`theme.sourceColor`). */
@@ -476,6 +477,7 @@ export function App() {
     { section: "bar", label: t.barCentered, target: "bar-position", keywords: "bar centered centrada" },
     { section: "bar", label: t.barFloatingDesktop, hint: t.barFloatingDesktopHint, target: "bar-position", keywords: "desktop floating rounded dock escritorio flotante redondeada circular" },
     { section: "bar", label: t.barLogo, target: "bar-logo", keywords: "logo icon imagen" },
+    { section: "bar", label: t.barLogoColor, target: "bar-logo", keywords: "start button color colour neon inicio color música" },
     { section: "bar", label: t.barLogoSize, target: "bar-logo", keywords: "start button size inicio tamaño" },
     { section: "bar", label: t.barEntries, target: "bar-elements", keywords: "bar items elementos iconos" },
     { section: "bar", label: t.workspaces, available: hasBarEntry("workspaces"), target: "bar-workspaces", keywords: "workspaces escritorios spaces" },
@@ -969,6 +971,20 @@ export function App() {
             ]}
             onChange={(logoSize) => change({ bar: { logoSize } })} />
         </Row>
+        <Row label={t.barLogoColor} hint={t.barLogoColorHint} stacked>
+          <Segmented label={t.barLogoColor} value={config.bar.logoColorMode ?? "adaptive"}
+            options={[
+              { value: "adaptive", label: t.barLogoColorAdaptive },
+              { value: "white", label: t.barLogoColorWhite },
+              { value: "custom", label: t.barLogoColorCustom },
+              { value: "original", label: t.barLogoColorOriginal },
+            ]}
+            onChange={(logoColorMode) => change({ bar: { logoColorMode } })} />
+        </Row>
+        <SubRow open={config.bar.logoColorMode === "custom"} label={t.barLogoColorCustom}>
+          <ColourInput label={t.barLogoColorCustom} value={config.bar.logoColor ?? "#ffffff"}
+            onChange={(logoColor) => change({ bar: { logoColor } })} />
+        </SubRow>
         <div className="logo-picker">
           <img className={config.bar.logo && customLogo ? "logo-preview" : "logo-preview brand-logo"}
             src={config.bar.logo ? customLogo ?? norbannerLogo : norbannerLogo} alt="" />
@@ -1233,9 +1249,9 @@ export function App() {
     about: <>
       <Card id="about">
         <div className="about">
-          <img className="about-logo brand-logo" src={norbannerLogo} alt="" />
+          <img className="about-logo" src={menioLogo} alt="" />
           <div>
-            <h2 className="about-title">Norbanner</h2>
+            <h2 className="about-title">Menio</h2>
             <p className="about-body">{t.aboutBody}</p>
             <p className="about-version">{t.version} {version}</p>
           </div>
@@ -1254,7 +1270,7 @@ export function App() {
       {liquid ? <canvas key={wallpaper} ref={canvas} className="lens" aria-hidden="true" /> : null}
       <nav className="nav" data-tauri-drag-region>
         <div className="nav-header" data-tauri-drag-region>
-          <img className="nav-logo brand-logo" src={norbannerLogo} alt="" />
+          <img className="nav-logo" src={menioLogo} alt="" />
           <span className="nav-titles" data-tauri-drag-region>
             <span className="nav-title">{t.title}</span>
             <span className="nav-subtitle">{t.subtitle}</span>
@@ -1270,7 +1286,7 @@ export function App() {
         ))}
         <div className="nav-foot" data-tauri-drag-region>
           <span className="nav-foot-dot" />
-          <span>Norbanner{version ? ` v${version}` : ""}</span>
+          <span>Menio{version ? ` v${version}` : ""}</span>
         </div>
       </nav>
       <main className="content">

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Menio — icono base</title>
+  <rect x="5" y="5" width="118" height="118" rx="24" fill="#FFCF24"/>
+  <g fill="none" stroke="#202020" stroke-width="3.4" stroke-linecap="round">
+    <path d="M19 30 L26 36 M32 19 L35 29"/>
+  </g>
+  <g transform="rotate(15 65 64)" stroke="#202020" stroke-width="4" stroke-linejoin="round" stroke-linecap="round">
+    <path fill="#FFFFFF" d="M38 83 C29 82 22 73 22 63 C22 51 32 43 43 43 C46 43 49 44 51 45 C52 33 62 25 74 25 C86 25 95 34 95 45 C106 44 114 53 113 64 C113 76 104 83 94 83 V95 Q94 101 88 101 H44 Q38 101 38 95 Z"/>
+    <path fill="none" d="M40 87 Q66 82 94 87"/>
+    <path fill="none" d="M65 84 Q66 73 73 65"/>
+  </g>
+</svg>

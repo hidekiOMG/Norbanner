@@ -2,6 +2,9 @@ use std::mem::size_of;
 
 use thiserror::Error;
 use windows::{
+    ApplicationModel::AppInfo,
+    Foundation::Size,
+    Storage::Streams::DataReader,
     Win32::{
         Foundation::{S_OK, SIZE},
         Graphics::Gdi::{
@@ -72,6 +75,12 @@ pub fn load_icon(parsing_name: &str, size: u32) -> Result<IconImage, IconError> 
         return Ok(icon);
     }
 
+    if let Some(aumid) = packaged_aumid(parsing_name)
+        && let Some(icon) = package_logo(aumid, size)
+    {
+        return Ok(icon);
+    }
+
     let shell_error = |source| IconError::Shell {
         name: parsing_name.to_owned(),
         source,
@@ -90,6 +99,76 @@ pub fn load_icon(parsing_name: &str, size: u32) -> Result<IconImage, IconError> 
     };
 
     read_pixels(&bitmap).ok_or_else(|| IconError::Pixels(parsing_name.to_owned()))
+}
+
+/// Only actual package AUMIDs, never an executable or arbitrary shell path.
+fn packaged_aumid(name: &str) -> Option<&str> {
+    let prefix = r"shell:AppsFolder\";
+    let (head, id) = name.split_at_checked(prefix.len())?;
+    if !head.eq_ignore_ascii_case(prefix) || id.contains(['/', '\\']) {
+        return None;
+    }
+    let (family, app) = id.split_once('!')?;
+    (family.contains('_') && !app.is_empty()).then_some(id)
+}
+
+/// Accept only artwork with visible ink and transparent edge pixels. Do not
+/// remove blue (or any other colour): it could be part of the real icon.
+fn transparent_logo(icon: &IconImage) -> bool {
+    let w = icon.width as usize;
+    let h = icon.height as usize;
+    if w == 0 || h == 0 || icon.bgra.len() != w * h * 4 {
+        return false;
+    }
+    let mut transparent_edge = false;
+    let mut visible = false;
+    for (i, px) in icon.bgra.chunks_exact(4).enumerate() {
+        let (x, y) = (i % w, i / w);
+        transparent_edge |= px[3] < 32 && (x == 0 || y == 0 || x == w - 1 || y == h - 1);
+        visible |= px[3] > 128;
+    }
+    transparent_edge && visible
+}
+
+/// Ask the installed package for its own logo rather than the Shell's
+/// coloured tile. Unsupported Windows versions or opaque assets fall back.
+fn package_logo(aumid: &str, size: u32) -> Option<IconImage> {
+    let info = AppInfo::GetFromAppUserModelId(&HSTRING::from(aumid)).ok()?;
+    let logo = info.DisplayInfo().ok()?.GetLogo(Size { Width: size as f32, Height: size as f32 }).ok()?;
+    let stream = logo.OpenReadAsync().ok()?.join().ok()?;
+    let bytes = stream.Size().ok()?;
+    if !(1..=8 * 1024 * 1024).contains(&bytes) {
+        return None;
+    }
+    let input = stream.GetInputStreamAt(0).ok()?;
+    let reader = DataReader::CreateDataReader(&input).ok()?;
+    if reader.LoadAsync(bytes as u32).ok()?.join().ok()? != bytes as u32 {
+        return None;
+    }
+    let mut bytes = vec![0; bytes as usize];
+    reader.ReadBytes(&mut bytes).ok()?;
+    let icon = crate::imagery::decode(&bytes, size, 4 * 1024 * 1024)?;
+    transparent_logo(&icon).then_some(icon)
+}
+
+#[cfg(test)]
+mod package_logo_tests {
+    use super::*;
+
+    #[test]
+    fn package_logo_identifies_only_packaged_apps() {
+        assert_eq!(packaged_aumid(r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"), Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
+        assert_eq!(packaged_aumid(r"shell:AppsFolder\Microsoft.Windows.Explorer"), None);
+        assert_eq!(packaged_aumid(r"C:\Program Files\App.exe"), None);
+    }
+
+    #[test]
+    fn package_logo_preserves_real_transparency() {
+        let opaque = IconImage { width: 2, height: 1, bgra: vec![255, 0, 0, 255, 255, 0, 0, 255] };
+        assert!(!transparent_logo(&opaque));
+        let transparent = IconImage { width: 2, height: 1, bgra: vec![0, 0, 0, 0, 255, 0, 0, 255] };
+        assert!(transparent_logo(&transparent));
+    }
 }
 
 /// The icon of a shell item (a file, a folder, a known folder) at `size`

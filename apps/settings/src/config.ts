@@ -80,6 +80,8 @@ export interface Config {
     logo: string;
     /** Artwork scale only; the launcher's click target does not shrink. */
     logoSize?: "small" | "medium" | "large";
+    logoColorMode?: "adaptive" | "white" | "custom" | "original";
+    logoColor?: string;
     showOnHover: boolean;
     dragThreshold: number;
     entries: Entry[];

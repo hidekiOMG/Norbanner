@@ -5,7 +5,7 @@
     "targets": [
       "nsis"
     ],
-    "publisher": "Norbanner",
+    "publisher": "Menio",
     "homepage": "https://github.com/NobodyNot543/Norbanner",
     "shortDescription": "Shell de escritorio para Windows",
     "category": "Utility",
