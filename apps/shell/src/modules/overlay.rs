@@ -170,25 +170,110 @@ fn mascot(p:&mut Painter, at:(f32,f32), pose:Pose, u:f32) {
     p.animation_contours(&contours,white(pose.alpha));
 }
 
-fn backdrop(p:&mut Painter,r:Rect,t:f32,collapse:f32) {
-    let (cx,cy)=r.center();
-    let a=ramp(t,0.0,0.72)*(1.0-ramp(collapse,0.78,1.0));
-    if a<=0.002 {return;}
-    let radius=(r.w.hypot(r.h))*mix(0.95,0.03,collapse);
-    p.rect(r,0.0,rgba(0.042,0.083,0.153,a*(1.0-ramp(collapse,0.0,0.22))));
-    p.radial(cx,cy,radius,&[(0.0,rgba(0.10,0.22,0.32,a)),(0.53,rgba(0.08,0.15,0.27,a)),(0.78,rgba(0.045,0.082,0.16,a*0.8)),(1.0,rgba(0.035,0.066,0.12,0.0))]);
-    let drift=t*0.50;
-    let extent=1.0-collapse;
-    p.radial(cx+0.32*r.w*drift.cos()*extent,cy-0.24*r.h*extent,radius*0.64,
-        &[(0.0,rgba(0.23,0.43,0.61,0.8*a)),(0.48,rgba(0.12,0.30,0.49,0.5*a)),(1.0,rgba(0.07,0.16,0.34,0.0))]);
-    p.radial(cx-0.32*r.w*extent,cy+0.33*r.h*drift.sin()*extent,radius*0.72,
-        &[(0.0,rgba(0.22,0.37,0.43,0.8*a)),(0.52,rgba(0.15,0.29,0.38,0.5*a)),(1.0,rgba(0.07,0.11,0.18,0.0))]);
+/// The same wallpaper source the desktop and its frosted panels use.
+/// A video or an external wallpaper engine stays visible through clear
+/// glass: a thumbnail of a moving wallpaper is never painted over it.
+struct LifecycleGlass<'a> {
+    sharp: Option<(u64, &'a norbanner_shell::icons::IconImage)>,
+    blurred: Option<(u64, &'a norbanner_shell::icons::IconImage)>,
+    tint: Color,
+}
+fn uses_still_glass(config: &norbanner_config::Config, state: &crate::state::SystemState) -> bool {
+    crate::ui::still_wallpaper(config, state)
+        && !state.live
+        && !state.engine
+        && !(config.desktop.sample_screen && !config.desktop.wallpaper)
+}
+impl<'a> LifecycleGlass<'a> {
+    fn from_ui(ui: &Ui<'a, '_>) -> Self {
+        let state: &'a crate::state::SystemState = ui.state;
+        let still = uses_still_glass(ui.config, state);
+        let sharp = if still {
+            state.wallpaper.as_ref().map(|(n, image)| (
+                crate::state::image_key(&format!("desk-wallpaper:{n}")), image.as_ref(),
+            ))
+        } else { None };
+        let blurred = if still {
+            state.backdrop.as_ref().map(|(n, image)| (
+                crate::state::image_key(&format!("desk-glass:{n}")), image.as_ref(),
+            ))
+        } else { None };
+        // A restrained neutral version of the active theme, rather than the
+        // blue mockup. The shade keeps the unchanged white/lime ink readable
+        // even when the desktop is bright. Nothing is made completely opaque.
+        let surface = ui.pal.surface;
+        let tint = rgba(
+            0.018 + 0.16 * surface.r,
+            0.018 + 0.16 * surface.g,
+            0.018 + 0.16 * surface.b,
+            0.32,
+        );
+        Self { sharp, blurred, tint }
+    }
+
+    /// Draw against the real desktop. The cached small blurred texture
+    /// is reused, never decoded, captured or blurred again per frame.
+    /// `projected` is its virtual position while the scene contracts;
+    /// the caller's silhouette clip determines the glass' visible outline.
+    fn paint(&self, p: &mut Painter, bounds: Rect, projected: Rect, alpha: f32, t: f32) {
+        p.faded(alpha, |p| {
+            if let Some((key, image)) = self.sharp {
+                p.faded(0.72, |p| p.image_window(key, image, projected, bounds, 0.0));
+            }
+            if let Some((key, image)) = self.blurred {
+                p.faded(0.66, |p| p.image_window(key, image, projected, bounds, 0.0));
+            }
+            // Moving wallpaper (and the brief period before wallpaper
+            // assets arrive) uses the same live translucent veil as panels.
+            p.rect(bounds, 0.0, self.tint);
+            p.rect_vgradient(bounds, 0.0, white(0.045), rgba(0.0, 0.0, 0.0, 0.09));
+            let (cx, cy) = projected.center();
+            let reach = projected.w.hypot(projected.h) * 0.65;
+            p.radial(
+                cx + projected.w * 0.25 * (t * 0.45).cos(),
+                cy - projected.h * 0.30,
+                reach,
+                &[(0.0, white(0.065)), (0.52, white(0.018)), (1.0, white(0.0))],
+            );
+        });
+    }
 }
 
+fn glass_rect(r: Rect, at: (f32, f32), scale: f32) -> Rect {
+    Rect::new(at.0 - r.w * scale * 0.5, at.1 - r.h * scale * 0.5,
+        r.w * scale, r.h * scale)
+}
+
+/// While the mascot waits, the glass fills the display. When it jumps
+/// toward the bar the real wallpaper contracts in a circular iris, not
+/// a rectangular layer, then becomes the unobstructed desktop.
+fn welcome_glass(glass: &LifecycleGlass, p: &mut Painter, r: Rect, t: f32, collapse: f32) {
+    let alpha = ramp(t, 0.0, 0.72) * (1.0 - ramp(collapse, 0.46, 1.0));
+    if alpha <= 0.003 { return; }
+    if collapse <= 0.001 {
+        glass.paint(p, r, r, alpha, t);
+        return;
+    }
+    let (cx, cy) = r.center();
+    let k = mix(1.0, 0.025, collapse);
+    let rx = r.w * 0.76 * k;
+    let ry = r.h * 0.76 * k;
+    let mask: Vec<_> = (0..96).map(|j| {
+        let a = j as f32 * TAU / 96.0;
+        (cx + rx * a.cos(), cy + ry * a.sin())
+    }).collect();
+    let projected = glass_rect(r, (cx, cy), (1.52 * k).clamp(0.04, 1.0));
+    p.animation_mask(&mask, r, |p| glass.paint(p, r, projected, alpha, t));
+}
+
+fn habitual_glass_alpha(t: f32) -> f32 {
+    ramp(t, 0.0, 0.25) * (1.0 - ramp(t, 1.51, 2.12))
+}
 pub fn draw(ui:&mut Ui,r:Rect,overlay:Overlay,now:Instant,logo:Option<Rect>) {
     let t=overlay.elapsed(now);
     let (cx,cy)=r.center();
     let u=unit(r);
+    let glass = LifecycleGlass::from_ui(ui);
     let (title,sub,prompt,touch)=match crate::strings::language() {
         1=>("Bienvenido","a Mewon's","Presiona en cualquier lugar para continuar","¡Tócame!"),
         2=>("Bienvenue","dans Mewon's","Cliquez n'importe où pour continuer","Touchez-moi !"),
@@ -197,7 +282,7 @@ pub fn draw(ui:&mut Ui,r:Rect,overlay:Overlay,now:Instant,logo:Option<Rect>) {
     };
     match overlay {
         Overlay::Greeting(_) => {
-            backdrop(ui.p,r,t,0.0);
+            welcome_glass(&glass,ui.p,r,t,0.0);
             let a=ramp(t,0.36,0.95);
             let y=cy-35.0*u+30.0*u*(1.0-a);
             let face=if crate::render::paint::faces().iter().any(|x|x=="Cooper Black") {"Cooper Black"} else {"Georgia"};
@@ -207,18 +292,19 @@ pub fn draw(ui:&mut Ui,r:Rect,overlay:Overlay,now:Instant,logo:Option<Rect>) {
             ui.p.text(prompt,Rect::new(r.x,y+108.0*u,r.w,38.0*u),TextStyle::new(18.0*u).center(),white(ramp(t,0.87,1.35)*0.76));
         }
         Overlay::Wake(_) => {
-            backdrop(ui.p,r,t+1.5,0.0);
+            welcome_glass(&glass,ui.p,r,t+1.5,0.0);
             let p=wake(t);
             mascot(ui.p,(cx,r.y+p.y/900.0*r.h),p,u);
             let a=ramp(t,2.44,2.74);
             ui.p.text(touch,Rect::new(r.x,r.y+0.80*r.h+13.0*u*(1.0-a),r.w,42.0*u),TextStyle::new(23.0*u).weight(600.0).center(),white(a));
         }
         Overlay::Landing(_,initial) => {
-            backdrop(ui.p,r,t+2.0,ramp(t,0.15,0.72));
+            welcome_glass(&glass,ui.p,r,t+2.0,ramp(t,0.15,0.72));
             let p=landing(t,initial);
             mascot(ui.p,(cx,r.y+p.y/900.0*r.h),p,u);
         }
         Overlay::Habitual(_) => {
+            glass.paint(ui.p,r,r,habitual_glass_alpha(t),t);
             let p=habitual(t);
             mascot(ui.p,(cx,cy+(p.y-450.0)*u),p,u);
         }
@@ -233,25 +319,16 @@ pub fn draw(ui:&mut Ui,r:Rect,overlay:Overlay,now:Instant,logo:Option<Rect>) {
             let absorb=ramp(t,0.17,1.04);
             let scale=mix(target.w.min(target.h)/(848.0*u).max(1.0),0.595,hop)*(1.0-end).max(0.003);
             let p=Pose {y:450.0,scale,stretch:1.0+0.22*squeeze,eye:ramp(t,0.30,0.58)*(1.0-ramp(t,0.70,1.02)),tilt:0.0,mouth:0.0,alpha:1.0-ramp(t,1.36,1.68)};
-            // Pull the actual static wallpaper inward in the shape of the
-            // mascot. Live wallpapers remain live underneath this soft field.
+            // The actual wallpaper's glass is pulled into the silhouette,
+            // rather than introducing a second coloured or rectangular scene.
             let k=mix(r.w.hypot(r.h)/550.0,0.595*u,absorb);
             let (mx,my)=(mix(cx,x,absorb),mix(cy,y,absorb));
             let mask:Vec<_>=BODY.iter().map(|&(px,py)|(mx+(px-518.1)*k,my+(py-517.35)*k)).collect();
             let a=(1.0-ramp(t,0.76,1.12))*ramp(t,0.0,0.18);
             if a>0.003 {
-                let pull=mix(1.0,0.10,absorb);
-                let area=Rect::new(mx-r.w*pull/2.0,my-r.h*pull/2.0,r.w*pull,r.h*pull);
-                let wallpaper=ui.state.wallpaper.clone();
-                ui.p.animation_mask(&mask,r,|p| {
-                    p.faded(a,|p| {
-                        if let Some((number,image))=wallpaper {
-                            p.image(0x4d45574f00000000u64 | u64::from(number),&image,area,0.0);
-                        }
-                        p.radial(x,y,r.w.hypot(r.h)*mix(0.65,0.10,absorb),&[
-                            (0.0,rgba(0.42,0.62,0.83,0.25)),(0.65,rgba(0.12,0.25,0.43,0.32)),(1.0,rgba(0.08,0.14,0.26,0.0))]);
-                    });
-                });
+                let cover=(848.0*k/r.w).max(765.0*k/r.h).clamp(0.10,1.0);
+                let projected=glass_rect(r,(mx,my),cover);
+                ui.p.animation_mask(&mask,r,|p| glass.paint(p,r,projected,a,t));
             }
             mascot(ui.p,(x,y),p,u);
         }
@@ -287,6 +364,30 @@ mod tests {
         assert!(Overlay::Bye(start).done(end));
         assert_eq!(Overlay::Habitual(start).shell_visibility(end),1.0);
         assert_eq!(Overlay::Bye(start).shell_visibility(end),0.0);
+    }
+    #[test]
+    fn external_and_live_wallpapers_stay_live_under_glass() {
+        let mut config = norbanner_config::Config::default();
+        config.desktop.live_wallpaper.clear();
+        config.desktop.sample_screen = false;
+        let mut state = crate::state::SystemState::default();
+        assert!(uses_still_glass(&config, &state));
+        state.engine = true;
+        assert!(!uses_still_glass(&config, &state));
+        state.engine = false;
+        state.live = true;
+        assert!(!uses_still_glass(&config, &state));
+        state.live = false;
+        config.desktop.live_wallpaper = String::from("moving.mp4");
+        assert!(!uses_still_glass(&config, &state));
+    }
+    #[test]
+    fn glass_fades_with_the_normal_startup() {
+        assert_eq!(habitual_glass_alpha(0.0),0.0);
+        assert_eq!(habitual_glass_alpha(0.5),1.0);
+        assert_eq!(habitual_glass_alpha(1.4),1.0);
+        assert!(habitual_glass_alpha(1.8)>0.0 && habitual_glass_alpha(1.8)<1.0);
+        assert_eq!(habitual_glass_alpha(2.3),0.0);
     }
     #[test]
     fn pop_rebounds_and_settles() {
