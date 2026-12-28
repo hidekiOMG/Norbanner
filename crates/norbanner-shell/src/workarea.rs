@@ -17,7 +17,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, POINT, RECT},
+        Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
         Graphics::{
             Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
             Gdi::{
@@ -27,7 +27,7 @@ use windows::{
         },
         UI::WindowsAndMessaging::{
             EnumWindows, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed, SPI_SETWORKAREA,
-            SPIF_SENDCHANGE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+            HWND_BROADCAST, SendNotifyMessageW, WM_SETTINGCHANGE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, SystemParametersInfoW,
         },
     },
@@ -96,19 +96,20 @@ fn saved() -> Vec<(RECT, RECT)> {
 /// whole screen, undoing it. A restored one is announced, so everything
 /// follows it back.
 fn apply(mut area: RECT, announce: bool) {
-    let flags = if announce {
-        SPIF_SENDCHANGE
-    } else {
-        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)
-    };
-    // SAFETY: `area` is a valid RECT for the duration of the call.
+    // Change the work area without a synchronous broadcast to every app.
+    // A hung receiver must not prevent Mewon's from closing or starting.
+    // SAFETY: area is valid for SPI; notification carries no pointer.
     unsafe {
-        let _ = SystemParametersInfoW(
+        let result = SystemParametersInfoW(
             SPI_SETWORKAREA,
             0,
             Some(std::ptr::from_mut(&mut area).cast()),
-            flags,
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         );
+        if announce && result.is_ok() {
+            let _ = SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE,
+                WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0));
+        }
     }
     refit_maximized(area);
 }

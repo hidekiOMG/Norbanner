@@ -55,6 +55,7 @@ mod weather;
 use std::{
     env,
     sync::atomic::{AtomicU32, Ordering},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -227,7 +228,10 @@ fn run(recovered: Option<u32>) -> Result<()> {
     // Present the lifecycle before a backlog of startup messages can age it.
     if app.has_lifecycle_overlay() { app.render(); }
     loop {
-        // Handle everything pending (input included) before each frame.
+        // During a lifecycle transition, render even if startup services
+        // are flooding the message queue. Normal input handling is unchanged.
+        let frame_deadline = Instant::now() + Duration::from_millis(8);
+        // Handle pending input before each frame.
         // SAFETY: Standard message pump on this thread.
         unsafe {
             while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
@@ -237,10 +241,12 @@ fn run(recovered: Option<u32>) -> Result<()> {
                 }
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
+                if app.has_lifecycle_overlay() && Instant::now() >= frame_deadline { break; }
             }
         }
         while let Some(event) = events::pop() {
             app.handle(event);
+            if app.quit || (app.has_lifecycle_overlay() && Instant::now() >= frame_deadline) { break; }
         }
         if app.quit {
             break;

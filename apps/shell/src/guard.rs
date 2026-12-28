@@ -40,6 +40,7 @@ const HEALTH_INTERVAL_MS: u32 = 5_000;
 const PING_TIMEOUT_MS: u32 = 250;
 const MISSES_BEFORE_RESTORE: u8 = 4;
 const CLOSE_TIMEOUT_MS: u32 = 8_000;
+const FAREWELL_TIMEOUT_MS: u32 = 3_500;
 /// A shell that fails sooner than this did not get going.
 const SHORT_LIFE: Duration = Duration::from_secs(60);
 /// How many of those in a row before Windows' own desktop is left alone.
@@ -299,7 +300,7 @@ fn watch(pid: u32, process: HANDLE, recovery: HANDLE, farewell: HANDLE) -> Resul
         // Reuse the existing health wait. A recovery request wakes immediately;
         // no new polling thread, timer or periodic allocation is needed.
         let wait =
-            unsafe { WaitForMultipleObjects(&[process, recovery], false, HEALTH_INTERVAL_MS) };
+            unsafe { WaitForMultipleObjects(&[process, recovery, farewell], false, HEALTH_INTERVAL_MS) };
         if wait == WAIT_OBJECT_0 {
             // The UI may exit immediately after signaling its device loss.
             let asked = unsafe { WaitForSingleObject(recovery, 0) } == WAIT_OBJECT_0;
@@ -308,6 +309,10 @@ fn watch(pid: u32, process: HANDLE, recovery: HANDLE, farewell: HANDLE) -> Resul
         if wait.0 == WAIT_OBJECT_0.0 + 1 {
             norbanner_shell::log::line("recuperación solicitada; se cierra la instancia anterior");
             return stop_dock(pid, process, CLOSE_TIMEOUT_MS);
+        }
+        if wait.0 == WAIT_OBJECT_0.0 + 2 {
+            finish_intentional_exit(process, FAREWELL_TIMEOUT_MS)?;
+            return Ok(false);
         }
         if wait != WAIT_TIMEOUT {
             anyhow::bail!("el guardián no pudo esperar al dock: {wait:?}");
@@ -319,6 +324,28 @@ fn watch(pid: u32, process: HANDLE, recovery: HANDLE, farewell: HANDLE) -> Resul
             // Keep monitoring this process. An unrelated hung app must not
             // hold the guard in window enumeration while it repairs the shell.
             taskbar::give_back_on_exit();
+        }
+    }
+}
+
+/// An intentional close is not a recovery. Allow the farewell to finish, then
+/// stop only the verified parent if its UI or cleanup remains blocked.
+fn finish_intentional_exit(process: HANDLE, timeout: u32) -> Result<()> {
+    unsafe {
+        match WaitForSingleObject(process, timeout) {
+            WAIT_OBJECT_0 => Ok(()),
+            WAIT_TIMEOUT => {
+                norbanner_shell::log::line("cierre voluntario agotó su plazo; se finaliza solo Mewon");
+                if let Err(error) = TerminateProcess(process, 0)
+                    && WaitForSingleObject(process, 0) != WAIT_OBJECT_0
+                {
+                    return Err(error.into());
+                }
+                anyhow::ensure!(WaitForSingleObject(process, 2_000) == WAIT_OBJECT_0,
+                    "no se pudo completar el cierre voluntario");
+                Ok(())
+            }
+            other => anyhow::bail!("no se pudo esperar el cierre voluntario: {other:?}"),
         }
     }
 }
@@ -462,6 +489,17 @@ mod tests {
         assert!(watch(child.0.id(), child.handle(), *request, *farewell)?);
         unsafe { SetEvent(*farewell)? };
         assert!(!watch(child.0.id(), child.handle(), *request, *farewell)?);
+        Ok(())
+    }
+
+    #[test]
+    fn intentional_exit_watchdog_finishes_blocked_shell_without_relaunch() -> Result<()> {
+        let child = TestChild::spawn("blocked")?;
+        let request = unsafe { Owned::new(CreateEventW(None, true, false, None)?) };
+        let farewell = unsafe { Owned::new(CreateEventW(None, true, false, None)?) };
+        unsafe { SetEvent(*farewell)? };
+        assert!(!watch(child.0.id(), child.handle(), *request, *farewell)?);
+        assert_eq!(unsafe { WaitForSingleObject(child.handle(), 0) }, WAIT_OBJECT_0);
         Ok(())
     }
 

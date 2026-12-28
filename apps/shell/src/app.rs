@@ -52,7 +52,7 @@ use windows::{
             },
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
                 EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW,
                 EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
                 EVENT_SYSTEM_MOVESIZEEND, GetCursorPos, GetForegroundWindow,
@@ -356,6 +356,9 @@ unsafe extern "system" fn control_proc(
             };
             let known = is_known_command(&command);
             if known {
+                if matches!(command.trim(), "quit" | "exit") {
+                    shell_link::signal_farewell(std::process::id());
+                }
                 events::push(Event::Command(command));
             }
             LRESULT(isize::from(known))
@@ -1903,7 +1906,13 @@ impl App {
             crate::desktop::hide_windows_icons(false);
         }
         app.sync_screens()?;
-        app.sync_desks();
+        if matches!(app.state.overlay, Some(Overlay::Habitual(_))) {
+            // Show the mascot before fetching desktop state/catalogue data.
+            app.present_habitual_first_frame();
+            app.activate_desktop();
+        } else {
+            app.sync_desks();
+        }
         app.refresh_all();
         app.start_workers();
         app.recompute_theme();
@@ -8563,6 +8572,10 @@ impl App {
         if self.gpu_lost || self.quit || !self.gpu.is_lost() {
             return;
         }
+        if matches!(self.state.overlay, Some(crate::modules::overlay::Overlay::Bye(_))) {
+            self.quit = true;
+            return;
+        }
         norbanner_shell::log::line("the graphics card was lost; starting again");
         match crate::guard::request_restart(std::process::id()) {
             Ok(()) => self.gpu_lost = true,
@@ -8576,6 +8589,7 @@ impl App {
         if matches!(self.state.overlay, Some(Overlay::Bye(_))) {
             return;
         }
+        shell_link::signal_farewell(std::process::id());
         if self.desktop_active && self.config.appearance.mascot_exit_animation
             && self.config.appearance.anim() > 0.0
             && self.screens.iter().any(|s| !s.is_fullscreen)
@@ -8590,7 +8604,36 @@ impl App {
         }
     }
 
-    // Apply the real desktop only when the intro begins uncovering it.
+    // Present a useful first frame before synchronously preparing the desktop.
+    // The fast clock continues on wall time rather than replaying startup delays.
+    fn present_habitual_first_frame(&mut self) {
+        use crate::modules::overlay::Overlay;
+        self.refresh_fullscreen_state(Instant::now());
+        if self.screens.iter().all(|s| s.is_fullscreen) {
+            self.state.overlay = None;
+            return;
+        }
+        let now = Instant::now();
+        let start = now.checked_sub(Duration::from_millis(40)).unwrap_or(now);
+        self.state.overlay = Some(Overlay::Habitual(start));
+        self.lifecycle_last_frame = Some(now);
+        for screen in &mut self.screens {
+            if screen.is_fullscreen { continue; }
+            screen.raise_lifecycle();
+            screen.covered = true;
+            screen.dirty = true;
+            let tokens = Tokens::for_viewport(&self.config, screen.scale, screen.logical_size());
+            if let Err(error) = screen.draw(
+                &self.gpu, &self.config, &tokens, &self.theme.palette,
+                &self.state, &self.launcher, &self.session, now,
+            ) {
+                norbanner_shell::log::line(&format!("could not draw startup frame: {error:#}"));
+            }
+        }
+        norbanner_shell::log::line("lifecycle: routine startup first frame");
+    }
+
+    // Apply the desktop during routine startup or when the welcome uncovers it.
     fn activate_desktop(&mut self) {
         if self.desktop_active { return; }
         self.desktop_active = true;
@@ -8644,8 +8687,8 @@ impl App {
                 return false;
             }
         }
-        // The animation clock begins on presentation, not during initialization
-        // or while an expensive event blocks the UI thread.
+        // Anchor the first rendered frame; automatic transitions then follow
+        // wall time, while first-run welcome retains its expressive timing.
         if let Some(overlay) = self.state.overlay {
             if self.lifecycle_last_frame.is_none() {
                 for screen in &self.screens { screen.raise_lifecycle(); }
@@ -8893,20 +8936,21 @@ impl Drop for App {
                 let _ = UnhookWinEvent(hook);
             }
         }
+        // Remove the command endpoint so Settings never sees a stale Running
+        // window during shutdown. The guard remains until restoration finishes.
+        unsafe { let _ = DestroyWindow(self.control); }
         self.screens.clear();
-        // Windows' volume and brightness indicator, visible again.
         crate::flyouts::restore();
-        // Windows' desktop icons, if Norbanner's desktop hid them.
-        crate::desktop::hide_windows_icons(false);
-        // Work area first: giving the taskbar back then lets Explorer
-        // reserve the taskbar's strip itself.
-        workarea::restore_all();
+        if self.desktop_active {
+            crate::desktop::hide_windows_icons(false);
+            workarea::restore_all();
+        }
         if self.return_to_windows {
             // Windows' own taskbar back whatever the settings, then File
             // Explorer restarted so it is the desktop again, fresh.
             taskbar::give_back();
             restart_explorer();
-        } else if self.config.general.replace_taskbar {
+        } else if self.desktop_active && self.config.general.replace_taskbar {
             taskbar::give_back_on_exit();
         }
         // SAFETY: Ends the message loop if it is still running.

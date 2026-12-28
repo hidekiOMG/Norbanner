@@ -39,10 +39,15 @@ pub fn mark_welcome_seen(config: &Path) {
     }
 }
 
+const HABITUAL_DURATION: f32 = 1.05;
+
 impl Overlay {
-    /// Anchor each phase at its first rendered frame. If the UI thread stalls,
-    /// preserve the visible sequence rather than skipping to its final state.
+    /// First-run welcome preserves its expressive beats; routine startup and
+    /// exit follow wall time so a dropped frame cannot delay the desktop.
     pub fn frame_clock(self, previous: Option<Instant>, now: Instant) -> Self {
+        if previous.is_some() && matches!(self, Self::Habitual(_) | Self::Bye(_)) {
+            return self;
+        }
         let shift = previous.map(|p| now.saturating_duration_since(p)
             .saturating_sub(std::time::Duration::from_millis(80)));
         let start = |s: Instant| match shift {
@@ -63,6 +68,10 @@ impl Overlay {
         };
         now.saturating_duration_since(start).as_secs_f32()
     }
+    fn timeline(self, now: Instant) -> f32 {
+        let t = self.elapsed(now);
+        if matches!(self, Self::Habitual(_)) { t * (2.30 / HABITUAL_DURATION) } else { t }
+    }
     pub fn waiting(self, now: Instant) -> bool {
         match self {
             Self::Greeting(_) => self.elapsed(now) >= 0.85,
@@ -79,7 +88,7 @@ impl Overlay {
         }
     }
     pub fn done(self, now: Instant) -> bool {
-        let t = self.elapsed(now);
+        let t = self.timeline(now);
         match self {
             Self::Landing(..) => t >= 1.43,
             Self::Habitual(_) => t >= 2.30,
@@ -91,7 +100,7 @@ impl Overlay {
         matches!(self, Self::Greeting(_) | Self::Wake(_) | Self::Landing(..))
     }
     pub fn shell_visibility(self, now: Instant) -> f32 {
-        let t = self.elapsed(now);
+        let t = self.timeline(now);
         match self {
             Self::Greeting(_) | Self::Wake(_) => 0.0,
             Self::Landing(..) => ramp(t, 0.98, 1.43),
@@ -287,7 +296,7 @@ fn habitual_glass_alpha(t: f32) -> f32 {
     ramp(t, 0.0, 0.25) * (1.0 - ramp(t, 1.51, 2.12))
 }
 pub fn draw(ui:&mut Ui,r:Rect,overlay:Overlay,now:Instant,logo:Option<Rect>) {
-    let t=overlay.elapsed(now);
+    let t=overlay.timeline(now);
     let (cx,cy)=r.center();
     let u=unit(r);
     let glass = LifecycleGlass::from_ui(ui);
@@ -321,7 +330,15 @@ pub fn draw(ui:&mut Ui,r:Rect,overlay:Overlay,now:Instant,logo:Option<Rect>) {
             mascot(ui.p,(cx,r.y+p.y/900.0*r.h),p,u);
         }
         Overlay::Habitual(_) => {
-            glass.paint(ui.p,r,r,habitual_glass_alpha(t),t);
+            // No wallpaper texture upload or sampled backdrop during the quick intro.
+            // The actual desktop remains visible under a lightweight live glass veil.
+            let alpha=habitual_glass_alpha(t);
+            if alpha>0.003 {
+                ui.p.faded(alpha, |p| {
+                    p.rect(r,0.0,glass.tint);
+                    p.rect_vgradient(r,0.0,white(0.045),rgba(0.0,0.0,0.0,0.09));
+                });
+            }
             let p=habitual(t);
             mascot(ui.p,(cx,cy+(p.y-450.0)*u),p,u);
         }
@@ -374,7 +391,7 @@ mod tests {
         assert!(landing.is_welcome() && landing.done(idle+Duration::from_secs(2)));
     }
     #[test]
-    fn lifecycle_clock_does_not_skip_before_first_frame_or_after_a_stall() {
+    fn lifecycle_clock_anchors_first_frame_but_automatic_phases_use_wall_time() {
         let start=Instant::now();
         let first=start+Duration::from_secs(5);
         let intro=Overlay::Habitual(start).frame_clock(None,first);
@@ -382,19 +399,24 @@ mod tests {
         assert!(!intro.done(first));
         let later=first+Duration::from_secs(4);
         let intro=intro.frame_clock(Some(first),later);
-        assert!(intro.elapsed(later) <= 0.081);
-        assert!(!intro.done(later));
+        assert!(intro.done(later));
+        let greeting=Overlay::Greeting(first).frame_clock(Some(first),later);
+        assert!(greeting.elapsed(later) <= 0.081);
         let bye=Overlay::Bye(first).frame_clock(None,later);
         assert_eq!(bye.shell_visibility(later),1.0);
+        let after=later+Duration::from_secs(2);
+        assert!(bye.frame_clock(Some(later),after).done(after));
     }
     #[test]
     fn habitual_and_manual_exit_are_finite() {
         let start=Instant::now();
-        let end=start+Duration::from_secs(3);
-        assert!(Overlay::Habitual(start).done(end));
-        assert!(Overlay::Bye(start).done(end));
-        assert_eq!(Overlay::Habitual(start).shell_visibility(end),1.0);
-        assert_eq!(Overlay::Bye(start).shell_visibility(end),0.0);
+        let fast=start+Duration::from_millis(1100);
+        let exit=start+Duration::from_millis(1700);
+        assert!(!Overlay::Habitual(start).done(start+Duration::from_millis(700)));
+        assert!(Overlay::Habitual(start).done(fast));
+        assert!(Overlay::Bye(start).done(exit));
+        assert_eq!(Overlay::Habitual(start).shell_visibility(fast),1.0);
+        assert_eq!(Overlay::Bye(start).shell_visibility(exit),0.0);
     }
     #[test]
     fn external_and_live_wallpapers_stay_live_under_glass() {

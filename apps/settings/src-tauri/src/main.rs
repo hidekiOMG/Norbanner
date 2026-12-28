@@ -93,7 +93,14 @@ async fn set_shell_running(running: bool) -> Result<ShellState, String> {
                 let hwnd = shell_link::window().ok_or("Shell already closed.")?;
                 let same = shell_link::window_executable(hwnd)
                     .is_some_and(|path| belongs_to(&shell, &path));
-                if !same || shell_link::send_to(hwnd, "exit") != Some(1) {
+                if !same {
+                    return Err("Could not request a graceful exit from this copy of Mewon.".into());
+                }
+                // The verified guard can finish an intentional exit even if
+                // the UI was too busy to acknowledge the close message.
+                if shell_link::send_to(hwnd, "exit") != Some(1)
+                    && !shell_link::signal_window_farewell(hwnd)
+                {
                     return Err("Could not request a graceful exit from this copy of Mewon.".into());
                 }
             }

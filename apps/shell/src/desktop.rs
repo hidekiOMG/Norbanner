@@ -28,7 +28,7 @@ use windows::{
             GetPropW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
             HWND_TOP, IsIconic, IsWindowVisible, LWA_ALPHA, RemovePropW, SW_HIDE,
             SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetLayeredWindowAttributes,
-            SetPropW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            SetPropW, SetWindowLongPtrW, SetWindowPos, ShowWindow, ShowWindowAsync, WS_EX_LAYERED, WS_EX_NOACTIVATE,
             WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
             WS_POPUP, WindowFromPoint,
         },
@@ -708,7 +708,7 @@ pub fn hide_windows_icons(hidden: bool) {
         } else if !hidden && marked {
             let _ = RemovePropW(list, HIDDEN_MARK);
             if !shown {
-                let _ = ShowWindow(list, SW_SHOWNOACTIVATE);
+                let _ = ShowWindowAsync(list, SW_SHOWNOACTIVATE);
             }
         }
     }

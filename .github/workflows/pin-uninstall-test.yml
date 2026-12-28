@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Lifecycle transition fixes
+name: Mewon's 0.2.10 - Fast lifecycle and reliable exit
 
 on:
   push:
@@ -78,6 +78,8 @@ jobs:
         run: cargo test --locked --release -p norbanner-config mascot_lifecycle_preferences
       - name: Verify manual exit command admission
         run: cargo test --locked --release -p norbanner knows_its_commands
+      - name: Test that a blocked intentional exit never relaunches
+        run: cargo test --locked --release -p norbanner intentional_exit_watchdog
       - name: Verify exact volume slider endpoints
         run: cargo test --locked --release -p norbanner slider_volume_endpoints
       - name: Test music widget open and minimize behavior
@@ -211,13 +213,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Lifecycle-Fix-Security-Verification
+          name: Mewons-0.2.10-Fast-Lifecycle-Security-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Lifecycle-Fix-Test
+          name: Mewons-0.2.10-Fast-Lifecycle-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

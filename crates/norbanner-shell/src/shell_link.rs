@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HWND, LPARAM, WPARAM},
+        Foundation::{CloseHandle, HWND, LPARAM, WAIT_TIMEOUT, WPARAM},
         System::{
             DataExchange::COPYDATASTRUCT,
             Diagnostics::ToolHelp::{
@@ -17,8 +17,8 @@ use windows::{
                 TH32CS_SNAPPROCESS,
             },
             Threading::{
-                OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
-                QueryFullProcessImageNameW,
+                EVENT_MODIFY_STATE, OpenEventW, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, SetEvent, WaitForSingleObject,
             },
         },
         UI::WindowsAndMessaging::{
@@ -26,7 +26,7 @@ use windows::{
             SendMessageTimeoutW, WM_COPYDATA,
         },
     },
-    core::{PCWSTR, PWSTR, w},
+    core::{HSTRING, PCWSTR, PWSTR, w},
 };
 
 /// Class of the shell's hidden control window.
@@ -47,6 +47,28 @@ pub fn window() -> Option<HWND> {
 #[must_use]
 pub fn is_running() -> bool {
     window().is_some()
+}
+
+/// Tell the per-process guard that this specific shell is closing on purpose.
+pub fn signal_farewell(pid: u32) -> bool {
+    if pid == 0 { return false; }
+    // SAFETY: The event contains only the process ID; close our owned handle.
+    unsafe {
+        let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false,
+            &HSTRING::from(format!("Local\\Norbanner.Farewell.{pid}"))) else {
+            return false;
+        };
+        let ok = SetEvent(event).is_ok();
+        let _ = CloseHandle(event);
+        ok
+    }
+}
+
+/// Callers must verify the control window belongs to their own executable.
+pub fn signal_window_farewell(hwnd: HWND) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)); }
+    signal_farewell(pid)
 }
 
 /// Whether a process with this exact executable path is running.
@@ -76,7 +98,7 @@ pub fn is_executable_running(executable: &Path) -> bool {
                 let process_name = String::from_utf16_lossy(&entry.szExeFile[..end]);
                 if process_name.eq_ignore_ascii_case(name)
                     && let Ok(process) = OpenProcess(
-                        PROCESS_QUERY_LIMITED_INFORMATION,
+                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
                         false,
                         entry.th32ProcessID,
                     )
@@ -92,7 +114,8 @@ pub fn is_executable_running(executable: &Path) -> bool {
                     .is_ok()
                     {
                         let process_path = String::from_utf16_lossy(&buffer[..len as usize]);
-                        found = process_path.eq_ignore_ascii_case(&wanted);
+                        found = process_path.eq_ignore_ascii_case(&wanted)
+                            && WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
                     }
                     let _ = CloseHandle(process);
                 }
