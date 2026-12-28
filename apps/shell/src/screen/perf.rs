@@ -458,15 +458,24 @@ fn memory_held() -> Result<()> {
     say("subject looked for");
     draw(&state, 300)?;
     say("300 frames with it");
-    // The welcome, from its first frame to its last.
+    // Sample all lifecycle phases, including the two independent clicks
+    // during the welcome. Keep the existing 400-frame stress coverage.
     use crate::modules::overlay::Overlay;
-    let mut welcome = Overlay::star_play();
     for step in 0..400_u64 {
-        if let Overlay::StarPlay { start, .. } = &mut welcome {
-            let back = Duration::from_millis(step * 30);
-            *start = Instant::now().checked_sub(back).unwrap_or(*start);
-        }
-        state.overlay = Some(welcome);
+        let now = Instant::now();
+        let ago = |ms: u64| now.checked_sub(Duration::from_millis(ms)).unwrap_or(now);
+        let phase = match step {
+            0..=59 => Overlay::Greeting(ago(step * 30)),
+            60..=179 => Overlay::Wake(ago((step - 60) * 40)),
+            180..=229 => {
+                let clicked = ago((step - 180) * 29);
+                Overlay::Wake(clicked.checked_sub(Duration::from_secs(4)).unwrap_or(clicked))
+                    .advance(clicked)
+            }
+            230..=309 => Overlay::Habitual(ago((step - 230) * 29)),
+            _ => Overlay::Bye(ago((step - 310) * 18)),
+        };
+        state.overlay = Some(phase);
         draw(&state, 1)?;
     }
     state.overlay = None;

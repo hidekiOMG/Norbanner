@@ -1023,9 +1023,9 @@ fn desktop() -> Result<()> {
     Ok(())
 }
 
-/// Star Play at a few moments: arriving, counting down (YES), with NO
-/// chosen, and going in as a television switched off: written as
-/// `star-*.bgra`, 1920×1080.
+/// Lifecycle screens at representative moments: the welcome, the wake,
+/// the second click, ordinary startup and explicit manual exit. Retain
+/// the historical test name for the existing developer preview command.
 #[test]
 #[ignore = "writes pictures; needs a GPU and NORBANNER_PREVIEW"]
 fn star_play() -> Result<()> {
@@ -1053,40 +1053,30 @@ fn star_play() -> Result<()> {
             .unwrap_or(now)
     };
     let mut shots = vec![
-        (
-            "star-arriving".to_string(),
-            Overlay::StarPlay {
-                start: ago(0.7),
-                pressed: None,
-                no: false,
-            },
-        ),
-        (
-            "star-yes".to_string(),
-            Overlay::StarPlay {
-                start: ago(2.3),
-                pressed: None,
-                no: false,
-            },
-        ),
-        (
-            "star-no".to_string(),
-            Overlay::StarPlay {
-                start: ago(2.3),
-                pressed: None,
-                no: true,
-            },
-        ),
+        ("welcome-arriving".to_string(), Overlay::Greeting(ago(0.4))),
+        ("welcome-ready".to_string(), Overlay::Greeting(ago(1.4))),
     ];
-    // Going in, as a television switched off.
-    for e in [0.1f32, 0.2, 0.27, 0.36, 0.45, 0.55, 0.65, 0.78] {
+    for e in [0.1f32, 0.4, 0.7, 1.15, 1.8, 2.44, 3.8, 5.0] {
         shots.push((
-            format!("star-off-{:03}", (e * 1000.0).round() as u32),
-            Overlay::StarPlay {
-                start: ago(3.0),
-                pressed: Some(ago(e)),
-                no: false,
-            },
+            format!("mascot-wake-{:04}", (e * 1000.0).round() as u32),
+            Overlay::Wake(ago(e)),
+        ));
+    }
+    for e in [0.1f32, 0.3, 0.55, 0.8, 1.0, 1.35] {
+        let clicked = ago(e);
+        let landing = Overlay::Wake(ago(e + 4.0)).advance(clicked);
+        shots.push((format!("welcome-enter-{:04}", (e * 1000.0).round() as u32), landing));
+    }
+    for e in [0.1f32, 0.36, 0.62, 0.9, 1.4, 1.67, 1.95, 2.22] {
+        shots.push((
+            format!("startup-{:04}", (e * 1000.0).round() as u32),
+            Overlay::Habitual(ago(e)),
+        ));
+    }
+    for e in [0.1f32, 0.36, 0.7, 1.0, 1.35, 1.6] {
+        shots.push((
+            format!("farewell-{:04}", (e * 1000.0).round() as u32),
+            Overlay::Bye(ago(e)),
         ));
     }
     for (name, welcome) in shots {
@@ -1117,6 +1107,7 @@ fn star_play() -> Result<()> {
                 Rect::new(0.0, 0.0, w as f32, h as f32),
                 welcome,
                 now,
+                None,
             );
         })?;
         // The frame drawn is the other buffer now.
