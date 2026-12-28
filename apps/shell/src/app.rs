@@ -1468,6 +1468,32 @@ fn copy_to_clipboard(owner: HWND, text: &str) {
     }
 }
 
+/// Routine startup must publish a fully drawn desktop before slow services
+/// and desktop enumeration are allowed to run. Each remaining stage is
+/// separated by a turn of the native message loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartupPhase {
+    WaitingForDesktop,
+    Refresh,
+    Workers,
+    Finish,
+}
+
+impl StartupPhase {
+    fn desktop_presented(self, overlay: bool) -> Self {
+        if self == Self::WaitingForDesktop && !overlay { Self::Refresh } else { self }
+    }
+
+    fn next(self) -> Option<Self> {
+        match self {
+            Self::WaitingForDesktop => Some(Self::WaitingForDesktop),
+            Self::Refresh => Some(Self::Workers),
+            Self::Workers => Some(Self::Finish),
+            Self::Finish => None,
+        }
+    }
+}
+
 pub struct App {
     gpu: Gpu,
     control: HWND,
@@ -1660,6 +1686,8 @@ pub struct App {
     /// overlay is independent: Explorer stays visible until the reveal.
     desktop_active: bool,
     lifecycle_last_frame: Option<Instant>,
+    startup_phase: Option<StartupPhase>,
+    startup_began: Instant,
     /// The app folder the launcher's `>folder` renames, when asked from
     /// its menu; a new folder otherwise.
     renaming_folder: Option<usize>,
@@ -1686,6 +1714,7 @@ impl App {
     /// `recovered`: the guard brings it back after a failure, so it returns
     /// quietly, without the intro over what the user was doing.
     pub fn new(recovered: bool) -> Result<Self> {
+        let startup_began = Instant::now();
         let config_path = norbanner_config::default_path();
         let (config, error) = norbanner_config::load_or_default(&config_path);
         if let Some(error) = error {
@@ -1697,6 +1726,8 @@ impl App {
             cache.mono = config.appearance.font.family.mono.clone();
         });
         let gpu = Gpu::new()?;
+        norbanner_shell::log::line(&format!("startup timing: graphics ready {} ms",
+            startup_began.elapsed().as_millis()));
         screen::register_class()?;
         // SAFETY: Registers the control class and creates its hidden
         // window; registered message ids are process-wide constants.
@@ -1867,6 +1898,9 @@ impl App {
             return_to_windows: false,
             desktop_active: startup_overlay.is_none(),
             lifecycle_last_frame: None,
+            startup_phase: matches!(startup_overlay, Some(Overlay::Habitual(_)))
+                .then_some(StartupPhase::WaitingForDesktop),
+            startup_began,
             renaming_folder: None,
             live: None,
             live_proxy: wallpaper_proxy::ProxyState::default(),
@@ -1906,37 +1940,95 @@ impl App {
             crate::desktop::hide_windows_icons(false);
         }
         app.sync_screens()?;
-        if matches!(app.state.overlay, Some(Overlay::Habitual(_))) {
-            // Show the mascot before fetching desktop state/catalogue data.
-            app.present_habitual_first_frame();
+        if app.startup_phase.is_some() {
+            // Set up native surfaces and the taskbar exactly once BEFORE
+            // starting the mascot clock. The previous code painted one frame
+            // and then blocked inside activate_desktop/refresh_all.
             app.activate_desktop();
-        } else {
-            app.sync_desks();
-        }
-        app.refresh_all();
-        app.start_workers();
-        app.recompute_theme();
-        // SAFETY: Timers on our own window. The quick ones (the poll, the
-        // avatar's beat) run only while needed: see `keep_polling`.
-        unsafe {
-            SetTimer(Some(control), TIMER_SECOND, 1000, None);
-        }
-        listen_to_mouse(control);
-        app.reserve_space();
-        // Notes live apart from their widgets; widgets' text joins them.
-        app.state.notes = crate::notes::Notes::load();
-        app.adopt_notes();
-        app.request_shelf_thumbs();
-        app.resume_update();
-        // Wallpaper Engine, if it already runs, has the desktop's wallpaper.
-        let engine = norbanner_shell::wallpaper::engine_showing();
-        if engine.is_some() {
-            app.engine_changed(engine);
-        }
-        if app.state.overlay.is_some() {
+            app.state.clock = Clock::now();
+            app.state.battery = system::battery();
+            app.recompute_theme();
+            app.state.notes = crate::notes::Notes::load();
+            app.adopt_notes();
+            listen_to_mouse(control);
+            norbanner_shell::log::line(&format!("startup timing: core desktop prepared {} ms",
+                startup_began.elapsed().as_millis()));
+            // No synchronous service work after this presentation. The next
+            // frame is rendered by the message loop; secondary startup waits
+            // until the final desktop has actually been presented.
+            app.present_habitual_first_frame();
             app.mark_all_dirty();
+        } else {
+            // First-run welcome and reduced-motion/recovery keep their
+            // existing initialization and appearance.
+            app.sync_desks();
+            app.refresh_all();
+            app.start_workers(true);
+            app.recompute_theme();
+            app.start_second_timer();
+            listen_to_mouse(control);
+            app.reserve_space();
+            app.state.notes = crate::notes::Notes::load();
+            app.adopt_notes();
+            app.request_shelf_thumbs();
+            app.resume_update();
+            app.detect_startup_engine();
+            if app.state.overlay.is_some() {
+                app.mark_all_dirty();
+            }
         }
         Ok(app)
+    }
+
+    fn start_second_timer(&self) {
+        // SAFETY: Timer on our own window. The quick timers only run when needed.
+        unsafe { SetTimer(Some(self.control), TIMER_SECOND, 1000, None); }
+    }
+
+    fn detect_startup_engine(&mut self) {
+        let engine = norbanner_shell::wallpaper::engine_showing();
+        if engine.is_some() { self.engine_changed(engine); }
+    }
+
+    pub fn startup_pending(&self) -> bool {
+        self.startup_phase.is_some()
+    }
+
+    pub fn has_habitual_intro(&self) -> bool {
+        self.startup_phase.is_some()
+            && matches!(self.state.overlay, Some(crate::modules::overlay::Overlay::Habitual(_)))
+    }
+
+    /// One stage per message-loop turn, and only after a complete desktop frame.
+    pub fn advance_startup(&mut self) {
+        if self.quit || self.state.overlay.is_some() { return; }
+        let Some(phase) = self.startup_phase else { return; };
+        let started = Instant::now();
+        match phase {
+            StartupPhase::WaitingForDesktop => return,
+            StartupPhase::Refresh => {
+                self.refresh_all();
+                self.update_language_key();
+                // The initially-created desktop workers may have completed
+                // while their notifications were deliberately queued.
+                self.receive_work();
+            }
+            StartupPhase::Workers => {
+                // sync_desks already requested the static desktop backdrop.
+                // Avoid launching a second decoder for the same generation.
+                self.start_workers(!self.config.desktop.enabled);
+                self.request_shelf_thumbs();
+                self.resume_update();
+            }
+            StartupPhase::Finish => {
+                self.start_second_timer();
+                self.detect_startup_engine();
+            }
+        }
+        self.startup_phase = phase.next();
+        self.mark_all_dirty();
+        norbanner_shell::log::line(&format!("startup timing: {phase:?} {} ms (total {} ms)",
+            started.elapsed().as_millis(), self.startup_began.elapsed().as_millis()));
     }
 
     fn install_win_events(&mut self) {
@@ -1970,7 +2062,7 @@ impl App {
         }
     }
 
-    fn start_workers(&mut self) {
+    fn start_workers(&mut self, load_backdrop: bool) {
         crate::pace::watch();
         let control = self.control.0 as isize;
         let notify = move || {
@@ -1984,7 +2076,7 @@ impl App {
                 );
             }
         };
-        self.load_backdrop(self.wallpaper_generation);
+        if load_backdrop { self.load_backdrop(self.wallpaper_generation); }
         // Watch both Windows Start-menu roots, including program groups.
         // The check on launcher open also covers virtual/packaged apps and
         // missing or inaccessible directories.
@@ -2285,7 +2377,7 @@ impl App {
         // only for Norbanner's own desktop.
         if self.config.theme.liquid_glass != self.liquid {
             self.liquid = self.config.theme.liquid_glass;
-            if self.liquid && self.state.wallpaper.is_none() {
+            if self.liquid && self.state.wallpaper.is_none() && !self.startup_pending() {
                 self.load_backdrop(self.wallpaper_generation);
             }
         }
@@ -8630,7 +8722,8 @@ impl App {
                 norbanner_shell::log::line(&format!("could not draw startup frame: {error:#}"));
             }
         }
-        norbanner_shell::log::line("lifecycle: routine startup first frame");
+        norbanner_shell::log::line(&format!("lifecycle: routine startup first frame ({} ms)",
+            self.startup_began.elapsed().as_millis()));
     }
 
     // Apply the desktop during routine startup or when the welcome uncovers it.
@@ -8731,6 +8824,27 @@ impl App {
             }
             crate::hotkeys::set_star_play(self.state.overlay.is_some_and(|o| o.waiting(now)));
         }
+        // Until the reveal starts, only the mascot surface can be visible.
+        // Drawing widgets, refreshing panels or uploading their textures here
+        // would compete for the same GPU/UI thread during the pop.
+        if self.has_habitual_intro()
+            && self.state.overlay.is_some_and(|o| o.shell_visibility(now) <= 0.001)
+        {
+            let mut lost = false;
+            for screen in &mut self.screens {
+                if screen.is_fullscreen { continue; }
+                let tokens = Tokens::for_viewport(&self.config, screen.scale, screen.logical_size());
+                if let Err(error) = screen.draw(
+                    &self.gpu, &self.config, &tokens, &self.theme.palette,
+                    &self.state, &self.launcher, &self.session, now,
+                ) {
+                    norbanner_shell::log::line(&format!("could not draw startup frame: {error:#}"));
+                    lost |= self.gpu.is_lost();
+                }
+            }
+            if lost { self.check_gpu(); }
+            return true;
+        }
         let media_dashboard_visible = self.screens.iter().any(|s| {
             s.dashboard.wanted
                 && matches!(
@@ -8806,6 +8920,16 @@ impl App {
         if lost {
             self.check_gpu();
         }
+        if !lost && !self.quit
+            && let Some(phase) = self.startup_phase
+        {
+            let next = phase.desktop_presented(self.state.overlay.is_some());
+            if next != phase {
+                self.startup_phase = Some(next);
+                norbanner_shell::log::line(&format!("startup timing: interactive desktop presented {} ms",
+                    self.startup_began.elapsed().as_millis()));
+            }
+        }
         // A line slides in for a moment; then nothing until the next one.
         let island = self.screens.iter().any(|s| s.lyrics.wanted);
         animating |= line_moving && island;
@@ -8870,6 +8994,7 @@ impl App {
     /// while the mouse has just moved or something on the screens moves on
     /// its own.
     pub fn keep_polling(&mut self) {
+        if self.has_habitual_intro() { return; }
         let now = Instant::now();
         let launcher = self.screens.iter().any(|s| s.launcher.wanted);
         let poll = NO_RAW_MOUSE.load(Ordering::Relaxed)
@@ -8917,10 +9042,28 @@ impl App {
     pub fn wants_frame(&self) -> bool {
         let now = Instant::now();
         self.state.overlay.is_some()
+            || self.startup_pending()
             || self.screens
             .iter()
             .any(|s| s.dirty || s.tick || s.animating(now))
             || self.desk_wants_frame()
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::StartupPhase;
+
+    #[test]
+    fn routine_startup_waits_for_desktop_before_running_services() {
+        let waiting = StartupPhase::WaitingForDesktop;
+        assert_eq!(waiting.desktop_presented(true), waiting);
+        assert_eq!(waiting.next(), Some(waiting));
+        let refresh = waiting.desktop_presented(false);
+        assert_eq!(refresh, StartupPhase::Refresh);
+        assert_eq!(refresh.next(), Some(StartupPhase::Workers));
+        assert_eq!(StartupPhase::Workers.next(), Some(StartupPhase::Finish));
+        assert_eq!(StartupPhase::Finish.next(), None);
     }
 }
 

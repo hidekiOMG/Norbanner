@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Fast lifecycle and reliable exit
+name: Mewon's 0.2.10 - Instant startup and smooth return
 
 on:
   push:
@@ -74,6 +74,8 @@ jobs:
         run: cargo test --locked --release -p norbanner browser_player_tab
       - name: Mewon's lifecycle animation tests
         run: cargo test --locked --release -p norbanner modules::overlay::tests
+      - name: Verify staged startup cannot block mascot or initial desktop
+        run: cargo test --locked --release -p norbanner routine_startup_waits_for_desktop
       - name: Verify independent new mascot animation preferences
         run: cargo test --locked --release -p norbanner-config mascot_lifecycle_preferences
       - name: Verify manual exit command admission
@@ -213,13 +215,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Fast-Lifecycle-Security-Verification
+          name: Mewons-0.2.10-Instant-Startup-Security-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Fast-Lifecycle-Test
+          name: Mewons-0.2.10-Instant-Startup-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

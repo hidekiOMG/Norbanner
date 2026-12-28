@@ -1,4 +1,4 @@
-//! The surface shader: compiles `blob.hlsl` once and draws a full-screen
+//! The surface shader: embeds compiled `blob.hlsl` and draws a full-screen
 //! triangle with the scene in a constant buffer.
 
 use std::{cell::RefCell, sync::Arc};
@@ -10,7 +10,7 @@ use norbanner_theme::Color;
 use windows::{
     Win32::Foundation::RECT,
     Win32::Graphics::{
-        Direct3D::{D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, Fxc::D3DCompile, ID3DBlob},
+        Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
         Direct3D11::{
             D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
             D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD,
@@ -27,10 +27,16 @@ use windows::{
         },
         Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
     },
-    core::{PCSTR, s},
 };
+#[cfg(any(test, not(precompiled_shaders)))]
+use windows::{Win32::Graphics::Direct3D::{Fxc::D3DCompile, ID3DBlob}, core::{PCSTR, s}};
 
+#[cfg(any(test, not(precompiled_shaders)))]
 const SOURCE: &str = include_str!("blob.hlsl");
+#[cfg(precompiled_shaders)]
+const VS_CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/blob.vs.cso"));
+#[cfg(precompiled_shaders)]
+const PS_CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/blob.ps.cso"));
 pub const MAX_BLOBS: usize = 24;
 
 /// What the shader draws, in physical pixels.
@@ -250,6 +256,7 @@ pub fn cover(iw: u32, ih: u32, w: u32, h: u32) -> [f32; 4] {
     ]
 }
 
+#[cfg(any(test, not(precompiled_shaders)))]
 pub fn compile(source: &str, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
@@ -292,8 +299,14 @@ pub fn compile(source: &str, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
 
 impl Pipeline {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
-        let vs_code = compile(SOURCE, s!("vs"), s!("vs_4_0"))?;
-        let ps_code = compile(SOURCE, s!("ps"), s!("ps_4_0"))?;
+        #[cfg(precompiled_shaders)]
+        let (vs_code, ps_code) = (VS_CODE, PS_CODE);
+        #[cfg(not(precompiled_shaders))]
+        let vs_bytes = compile(SOURCE, s!("vs"), s!("vs_4_0"))?;
+        #[cfg(not(precompiled_shaders))]
+        let ps_bytes = compile(SOURCE, s!("ps"), s!("ps_4_0"))?;
+        #[cfg(not(precompiled_shaders))]
+        let (vs_code, ps_code) = (vs_bytes.as_slice(), ps_bytes.as_slice());
         let mut vs = None;
         let mut ps = None;
         let mut constants = None;
@@ -302,8 +315,8 @@ impl Pipeline {
         let mut scissor = None;
         // SAFETY: Bytecode and descriptors are valid for each call.
         unsafe {
-            device.CreateVertexShader(&vs_code, None, Some(&mut vs))?;
-            device.CreatePixelShader(&ps_code, None, Some(&mut ps))?;
+            device.CreateVertexShader(vs_code, None, Some(&mut vs))?;
+            device.CreatePixelShader(ps_code, None, Some(&mut ps))?;
             device.CreateBuffer(
                 &D3D11_BUFFER_DESC {
                     ByteWidth: size_of::<Constants>() as u32,
@@ -585,6 +598,11 @@ mod tests {
     fn the_shader_compiles() -> Result<()> {
         compile(SOURCE, s!("vs"), s!("vs_4_0"))?;
         compile(SOURCE, s!("ps"), s!("ps_4_0"))?;
+        #[cfg(precompiled_shaders)]
+        {
+            assert!(VS_CODE.starts_with(b"DXBC"));
+            assert!(PS_CODE.starts_with(b"DXBC"));
+        }
         Ok(())
     }
 

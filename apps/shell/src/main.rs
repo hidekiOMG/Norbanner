@@ -241,12 +241,20 @@ fn run(recovered: Option<u32>) -> Result<()> {
                 }
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
-                if app.has_lifecycle_overlay() && Instant::now() >= frame_deadline { break; }
+                if (app.has_lifecycle_overlay() || app.startup_pending())
+                    && Instant::now() >= frame_deadline { break; }
             }
         }
-        while let Some(event) = events::pop() {
-            app.handle(event);
-            if app.quit || (app.has_lifecycle_overlay() && Instant::now() >= frame_deadline) { break; }
+        // Keep pumping native messages (including exit and health IPC), but
+        // do not run window enumeration, COM service refreshes or decoding
+        // callbacks on this thread during the one-second routine mascot.
+        // The event queue is retained and processed after the reveal.
+        if !app.has_habitual_intro() {
+            while let Some(event) = events::pop() {
+                app.handle(event);
+                if app.quit || ((app.has_lifecycle_overlay() || app.startup_pending())
+                    && Instant::now() >= frame_deadline) { break; }
+            }
         }
         if app.quit {
             break;
@@ -261,6 +269,7 @@ fn run(recovered: Option<u32>) -> Result<()> {
         app.keep_polling();
         if app.wants_frame() {
             app.render();
+            app.advance_startup();
         } else {
             // SAFETY: Blocks until a message arrives.
             unsafe {

@@ -1,14 +1,10 @@
 //! Liquid that melts and drips (`gel.hlsl`): a card of thick dark glass with
 //! a cover inside, its drips and the drops they let go, drawn among
-//! Direct2D's. Compiled the first time something drips.
+//! Direct2D's. Native Windows builds embed the shader bytecode.
 
-use std::{
-    cell::RefCell,
-    sync::{
-        OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::cell::RefCell;
+#[cfg(not(precompiled_shaders))]
+use std::sync::{OnceLock, atomic::{AtomicBool, Ordering}};
 
 use anyhow::{Context, Result};
 use norbanner_core::geom::Rect;
@@ -24,12 +20,18 @@ use windows::{
             ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11VertexShader,
         },
     },
-    core::s,
 };
+#[cfg(any(test, not(precompiled_shaders)))]
+use windows::core::s;
 
 use super::blob;
 
+#[cfg(any(test, not(precompiled_shaders)))]
 const SOURCE: &str = include_str!("gel.hlsl");
+#[cfg(precompiled_shaders)]
+const VS_CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/gel.vs.cso"));
+#[cfg(precompiled_shaders)]
+const PS_CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/gel.ps.cso"));
 /// The most drips, and the most drops, drawn at once.
 pub const MOST: usize = 8;
 
@@ -70,10 +72,13 @@ pub struct Gel {
 
 /// The shaders, compiled on a thread of their own the first time they are
 /// wanted: it takes a couple of seconds, too long to hold the desktop.
+#[cfg(not(precompiled_shaders))]
 static CODE: OnceLock<Option<(Vec<u8>, Vec<u8>)>> = OnceLock::new();
 /// Something was drawn without the liquid and waits for it.
+#[cfg(not(precompiled_shaders))]
 static AWAITED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(not(precompiled_shaders))]
 fn compiled() -> Option<(Vec<u8>, Vec<u8>)> {
     let code = blob::compile(SOURCE, s!("vs"), s!("vs_4_0"))
         .and_then(|vs| Ok((vs, blob::compile(SOURCE, s!("ps"), s!("ps_4_0"))?)));
@@ -84,6 +89,9 @@ fn compiled() -> Option<(Vec<u8>, Vec<u8>)> {
 }
 
 /// Whether the shaders are ready (or failed for good); starts them if not.
+#[cfg(precompiled_shaders)]
+pub fn ready() -> bool { true }
+#[cfg(not(precompiled_shaders))]
 pub fn ready() -> bool {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
@@ -101,6 +109,9 @@ pub fn ready() -> bool {
 }
 
 /// Whether what was drawn has to be drawn again once the liquid is ready.
+#[cfg(precompiled_shaders)]
+pub fn awaited() -> bool { false }
+#[cfg(not(precompiled_shaders))]
 pub fn awaited() -> bool {
     AWAITED.load(Ordering::Relaxed)
 }
@@ -134,6 +145,9 @@ pub struct Place {
 
 impl Pipeline {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
+        #[cfg(precompiled_shaders)]
+        let (vs_code, ps_code) = (VS_CODE, PS_CODE);
+        #[cfg(not(precompiled_shaders))]
         let (vs_code, ps_code) = CODE.get().and_then(Option::as_ref).context("no shaders")?;
         let (mut vs, mut ps, mut constants) = (None, None, None);
         // SAFETY: Bytecode and descriptor are valid for each call.
@@ -286,6 +300,12 @@ mod tests {
     fn the_shader_compiles() -> Result<()> {
         blob::compile(SOURCE, s!("vs"), s!("vs_4_0"))?;
         blob::compile(SOURCE, s!("ps"), s!("ps_4_0"))?;
+        #[cfg(precompiled_shaders)]
+        {
+            assert!(VS_CODE.starts_with(b"DXBC"));
+            assert!(PS_CODE.starts_with(b"DXBC"));
+            assert!(ready() && !awaited());
+        }
         Ok(())
     }
 

@@ -41,7 +41,58 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 </assembly>
 "#;
 
+// Compile the same shader sources and profiles used by the renderer, on the
+// build machine instead of on every user's login or first desktop frame.
+#[cfg(windows)]
+fn build_shaders() -> Result<(), Box<dyn std::error::Error>> {
+    use std::{fs, path::PathBuf};
+    use windows::{
+        Win32::Graphics::Direct3D::{Fxc::D3DCompile, ID3DBlob},
+        core::s,
+    };
+    let output = PathBuf::from(std::env::var_os("OUT_DIR").ok_or("missing OUT_DIR")?);
+    for shader in ["blob", "gel"] {
+        let source = fs::read(format!("src/render/{shader}.hlsl"))?;
+        for (suffix, entry, target) in [
+            ("vs", s!("vs"), s!("vs_4_0")),
+            ("ps", s!("ps"), s!("ps_4_0")),
+        ] {
+            let mut code: Option<ID3DBlob> = None;
+            let mut diagnostics: Option<ID3DBlob> = None;
+            // SAFETY: The input and output pointers are valid until D3DCompile returns.
+            let result = unsafe {
+                D3DCompile(source.as_ptr().cast(), source.len(), s!("shader.hlsl"),
+                    None, None, entry, target, 0, 0, &mut code, Some(&mut diagnostics))
+            };
+            if let Err(error) = result {
+                let detail = diagnostics.map_or_else(String::new, |blob| unsafe {
+                    String::from_utf8_lossy(std::slice::from_raw_parts(
+                        blob.GetBufferPointer() as *const u8, blob.GetBufferSize()
+                    )).into_owned()
+                });
+                return Err(format!("{shader}/{suffix}: {error} {detail}").into());
+            }
+            let code = code.ok_or("shader compiler returned no bytecode")?;
+            let bytes = unsafe { std::slice::from_raw_parts(
+                code.GetBufferPointer() as *const u8, code.GetBufferSize()
+            ) };
+            fs::write(output.join(format!("{shader}.{suffix}.cso")), bytes)?;
+        }
+    }
+    println!("cargo:rustc-cfg=precompiled_shaders");
+    Ok(())
+}
+
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(precompiled_shaders)");
+    println!("cargo:rerun-if-changed=src/render/blob.hlsl");
+    println!("cargo:rerun-if-changed=src/render/gel.hlsl");
+    // Native Windows builds embed the bytecode. Cross-builds on other hosts
+    // retain the original runtime compiler fallback.
+    #[cfg(windows)]
+    if let Err(error) = build_shaders() {
+        panic!("could not compile renderer shaders at build time: {error}");
+    }
     println!("cargo:rerun-if-changed=../../assets/brand/mewon.ico");
     println!("cargo:rerun-if-changed=build.rs");
     let mut resources = winresource::WindowsResource::new();
