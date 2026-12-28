@@ -493,7 +493,7 @@ fn tiles(ui: &mut Ui, r: Rect, u: f32) {
         icons::SETTINGS,
         word("cc_settings"),
         false,
-        Action::OpenSettings,
+        Action::OpenWindowsSettings,
     );
 }
 

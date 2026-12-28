@@ -488,7 +488,7 @@ pub fn is_known_command(command: &str) -> bool {
                 "launcher" | "session" | "dashboard",
                 "toggle" | "open" | "close"
             ]
-            | ["quit"]
+            | ["quit" | "exit"]
             | ["reload"]
             | ["apps", "reload"]
             | ["wallpaper", "set", ..]
@@ -1653,6 +1653,10 @@ pub struct App {
     /// Quitting to go back to Windows: the taskbar is given back and File
     /// Explorer restarted on the way out.
     return_to_windows: bool,
+    /// Whether the shell owns the desktop and work area yet. The lifecycle
+    /// overlay is independent: Explorer stays visible until the reveal.
+    desktop_active: bool,
+    lifecycle_last_frame: Option<Instant>,
     /// The app folder the launcher's `>folder` renames, when asked from
     /// its menu; a new folder otherwise.
     renaming_folder: Option<usize>,
@@ -1727,6 +1731,18 @@ impl App {
         };
         let (work_tx, work_rx) = mpsc::channel();
         let tokens = Tokens::new(&config);
+        // The new mascot preferences are independent from the previous arcade
+        // screens. Guard recovery and reduced-motion mode stay instant.
+        use crate::modules::overlay::{self, Overlay};
+        let startup_overlay = if recovered || config.appearance.anim() <= 0.0 {
+            None
+        } else if !overlay::welcome_seen(&config_path) {
+            Some(Overlay::Greeting(Instant::now()))
+        } else if config.appearance.mascot_startup_animation {
+            Some(Overlay::Habitual(Instant::now()))
+        } else {
+            None
+        };
         let mut app = Self {
             gpu,
             control,
@@ -1764,6 +1780,7 @@ impl App {
             drag_out: None,
             state: SystemState {
                 shelf: crate::shelf::Shelf::load(),
+                overlay: startup_overlay,
                 ..Default::default()
             },
             launcher: LauncherState::default(),
@@ -1845,6 +1862,8 @@ impl App {
             quit: false,
             gpu_lost: false,
             return_to_windows: false,
+            desktop_active: startup_overlay.is_none(),
+            lifecycle_last_frame: None,
             renaming_folder: None,
             live: None,
             live_proxy: wallpaper_proxy::ProxyState::default(),
@@ -1869,9 +1888,19 @@ impl App {
         crate::flyouts::set_enabled(app.config.osd.enabled);
         hotkeys::set_volume_keys(app.config.osd.enabled && app.audio.is_some());
         app.update_language_key();
-        if app.config.general.replace_taskbar {
-            taskbar::take_over();
-            app.tray_host = crate::tray_host::TrayHost::start();
+        if app.desktop_active {
+            if app.config.general.replace_taskbar {
+                taskbar::take_over();
+                app.tray_host = crate::tray_host::TrayHost::start();
+            }
+        } else {
+            // The previous sign-out may have left Explorer's taskbar ghosted.
+            // Restore the real classic desktop before placing the mascot on it.
+            workarea::restore_all();
+            if app.config.general.replace_taskbar {
+                taskbar::give_back();
+            }
+            crate::desktop::hide_windows_icons(false);
         }
         app.sync_screens()?;
         app.sync_desks();
@@ -1895,21 +1924,8 @@ impl App {
         if engine.is_some() {
             app.engine_changed(engine);
         }
-        // Welcome is per installation/profile; the routine startup is
-        // independent. Guard recovery and reduced-motion mode stay instant.
-        if !recovered && app.config.appearance.anim() > 0.0 {
-            use crate::modules::overlay::{self, Overlay};
-            let now = Instant::now();
-            app.state.overlay = if !overlay::welcome_seen(&app.config_path) {
-                Some(Overlay::Greeting(now))
-            } else if app.config.appearance.startup_animation {
-                Some(Overlay::Habitual(now))
-            } else {
-                None
-            };
-            if app.state.overlay.is_some() {
-                app.mark_all_dirty();
-            }
+        if app.state.overlay.is_some() {
+            app.mark_all_dirty();
         }
         Ok(app)
     }
@@ -2325,6 +2341,7 @@ impl App {
     /// Reserves the bar and frame along every monitor's edges (its work area), or
     /// releases them when `general.reserveSpace` is off.
     fn reserve_space_with(&mut self, force: bool) {
+        if !self.desktop_active { return; }
         let enabled = self.config.general.reserve_space;
         let border = self.config.border.thickness;
         for screen in &mut self.screens {
@@ -2365,7 +2382,7 @@ impl App {
         // but a program that keeps resetting it gets its way for a minute
         // rather than a fight.
         let now = Instant::now();
-        if !self.config.general.reserve_space
+        if !self.desktop_active || !self.config.general.reserve_space
             || self
                 .reservation_repaired
                 .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
@@ -2941,7 +2958,7 @@ impl App {
     /// any visual bar setting. Never hide the native bar when the user has
     /// explicitly chosen to keep it.
     fn repair_taskbar_visibility(&self) {
-        if self.config.general.replace_taskbar && taskbar::needs_visibility_repair() {
+        if self.desktop_active && self.config.general.replace_taskbar && taskbar::needs_visibility_repair() {
             taskbar::take_over();
         }
     }
@@ -3057,14 +3074,14 @@ impl App {
         crate::flyouts::set_enabled(self.config.osd.enabled);
         hotkeys::set_volume_keys(self.config.osd.enabled && self.audio.is_some());
         self.update_language_key();
-        if self.config.general.replace_taskbar {
+        if self.desktop_active && self.config.general.replace_taskbar {
             if replace_changed {
                 taskbar::take_over();
             }
             if self.tray_host.is_none() {
                 self.tray_host = crate::tray_host::TrayHost::start();
             }
-        } else if replace_changed {
+        } else if self.desktop_active && replace_changed {
             self.tray_host = None;
             taskbar::give_back();
         }
@@ -5660,6 +5677,7 @@ impl App {
                 }
                 self.refresh_drawer_click_watch();
             }
+            Action::OpenWindowsSettings => open_uri("ms-settings:"),
             Action::OpenNetworkSettings => open_uri("ms-settings:network"),
             Action::OpenBluetoothSettings => open_uri("ms-settings:bluetooth"),
             Action::OpenSoundSettings => {
@@ -5992,6 +6010,7 @@ impl App {
                 let now = Instant::now();
                 if let Some(overlay) = self.state.overlay && overlay.waiting(now) {
                     self.state.overlay = Some(overlay.advance(now));
+                    self.lifecycle_last_frame = None;
                     crate::hotkeys::set_star_play(false);
                     self.mark_all_dirty();
                 }
@@ -7110,7 +7129,7 @@ impl App {
                 self.repair_taskbar_visibility();
             }
             Event::TaskbarCreated => {
-                if self.config.general.replace_taskbar {
+                if self.desktop_active && self.config.general.replace_taskbar {
                     taskbar::take_over();
                 }
                 // Explorer restarted and forgot every AppBar.
@@ -8557,12 +8576,13 @@ impl App {
         if matches!(self.state.overlay, Some(Overlay::Bye(_))) {
             return;
         }
-        if self.config.appearance.shutdown_animation
+        if self.desktop_active && self.config.appearance.mascot_exit_animation
             && self.config.appearance.anim() > 0.0
             && self.screens.iter().any(|s| !s.is_fullscreen)
         {
             self.perform(Action::CloseDrawers);
             self.state.overlay = Some(Overlay::Bye(Instant::now()));
+            self.lifecycle_last_frame = None;
             crate::hotkeys::set_star_play(false);
             self.mark_all_dirty();
         } else {
@@ -8570,8 +8590,79 @@ impl App {
         }
     }
 
+    // Apply the real desktop only when the intro begins uncovering it.
+    fn activate_desktop(&mut self) {
+        if self.desktop_active { return; }
+        self.desktop_active = true;
+        if self.config.general.replace_taskbar {
+            taskbar::take_over();
+            self.tray_host = crate::tray_host::TrayHost::start();
+        }
+        self.sync_desks();
+        self.reserve_space();
+        self.refresh_desktop_dock();
+        self.mark_all_dirty();
+    }
+
+    // Undo our desktop replacement while the farewell's glass still hides
+    // the handover; leave the independent topmost mascot window alive.
+    fn release_desktop(&mut self) {
+        if !self.desktop_active { return; }
+        self.desktop_active = false;
+        self.desks.clear();
+        self.tray_host = None;
+        for screen in &mut self.screens {
+            screen.exclusive.set(screen.rect, None, false);
+        }
+        workarea::restore_all();
+        crate::desktop::hide_windows_icons(false);
+        if self.config.general.replace_taskbar {
+            taskbar::give_back();
+        }
+        self.mark_all_dirty();
+    }
+
+    pub fn has_lifecycle_overlay(&self) -> bool {
+        self.state.overlay.is_some()
+    }
+
     pub fn render(&mut self) -> bool {
+        use crate::modules::overlay::Overlay;
         let now = Instant::now();
+        // Never spend time on an invisible animation over a fullscreen app.
+        if self.state.overlay.is_some()
+            && !self.screens.is_empty()
+            && self.screens.iter().all(|s| s.is_fullscreen)
+        {
+            let farewell = matches!(self.state.overlay, Some(Overlay::Bye(_)));
+            self.state.overlay = None;
+            self.lifecycle_last_frame = None;
+            crate::hotkeys::set_star_play(false);
+            for screen in &mut self.screens { screen.covered = false; }
+            if farewell {
+                self.quit = true;
+                return false;
+            }
+        }
+        // The animation clock begins on presentation, not during initialization
+        // or while an expensive event blocks the UI thread.
+        if let Some(overlay) = self.state.overlay {
+            if self.lifecycle_last_frame.is_none() {
+                for screen in &self.screens { screen.raise_lifecycle(); }
+            }
+            let overlay = overlay.frame_clock(self.lifecycle_last_frame, now);
+            self.lifecycle_last_frame = Some(now);
+            self.state.overlay = Some(overlay);
+            let visibility = overlay.shell_visibility(now);
+            if matches!(overlay, Overlay::Bye(_)) {
+                if visibility <= 0.001 { self.release_desktop(); }
+            } else if visibility > 0.001 || overlay.done(now) {
+                self.activate_desktop();
+            }
+        } else if !self.desktop_active && !self.quit {
+            // Escape can dismiss the first-run greeting at any time.
+            self.activate_desktop();
+        }
         // Resolve completion before drawing so the final scene is never
         // left hidden. Only an explicit manual exit can set quit here.
         if let Some(overlay) = self.state.overlay {
@@ -8581,6 +8672,7 @@ impl App {
                     crate::modules::overlay::mark_welcome_seen(&self.config_path);
                 }
                 self.state.overlay = None;
+                self.lifecycle_last_frame = None;
                 if matches!(overlay, Overlay::Bye(_)) {
                     self.quit = true;
                     return false;
@@ -9239,6 +9331,9 @@ mod tests {
     fn knows_its_commands() {
         assert!(is_known_command("drawers toggle launcher"));
         assert!(is_known_command("launcher toggle"));
+        assert!(is_known_command("exit"));
+        assert!(is_known_command("quit"));
+        assert!(!is_known_command("exit now"));
         assert!(is_known_command("scheme variant vibrant"));
         assert!(is_known_command("wallpaper set C:\\walls\\a b.jpg"));
         assert!(!is_known_command("rm -rf"));

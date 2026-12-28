@@ -38,8 +38,8 @@ export interface Config {
     padding: Scale;
     font: { family: { sans: string; mono: string; material: string }; size: Scale };
     animScale: number;
-    startupAnimation: boolean;
-    shutdownAnimation: boolean;
+    mascotStartupAnimation: boolean;
+    mascotExitAnimation: boolean;
     neonFrame?: boolean;
     /** Neon wave speed, tube width, glow reach, beat expansion and brightness. */
     neonSpeed?: number;

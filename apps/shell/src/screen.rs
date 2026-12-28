@@ -739,6 +739,18 @@ impl Screen {
         self.dirty = true;
     }
 
+    /// Show the independent lifecycle layer above normal windows without
+    /// activating it. Real fullscreen applications keep their existing priority.
+    pub fn raise_lifecycle(&self) {
+        if self.is_fullscreen { return; }
+        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOMOVE, SWP_NOSIZE};
+        // SAFETY: Reorders only our own topmost window, never foreground focus.
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+
     pub fn animating(&self, now: Instant) -> bool {
         if self.is_fullscreen { return false; }
         self.dashboard.animating(now)

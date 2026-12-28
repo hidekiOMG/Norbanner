@@ -224,6 +224,8 @@ fn run(recovered: Option<u32>) -> Result<()> {
     let console_handler: PHANDLER_ROUTINE = Some(console_control);
     let handler_registered = unsafe { SetConsoleCtrlHandler(console_handler, true) }.is_ok();
     let mut app = app::App::new(recovered.is_some())?;
+    // Present the lifecycle before a backlog of startup messages can age it.
+    if app.has_lifecycle_overlay() { app.render(); }
     loop {
         // Handle everything pending (input included) before each frame.
         // SAFETY: Standard message pump on this thread.

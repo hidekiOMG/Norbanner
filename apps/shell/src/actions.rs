@@ -137,6 +137,7 @@ pub enum Action {
     OpenTrayApp(String),
     /// Closes a background app from the tray bubble.
     CloseTrayApp(String),
+    OpenWindowsSettings,
     OpenNetworkSettings,
     OpenBluetoothSettings,
     OpenSoundSettings,

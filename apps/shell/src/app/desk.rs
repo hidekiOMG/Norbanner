@@ -92,6 +92,7 @@ impl App {
     /// Creates, moves or removes desktop layers to match the screens (none
     /// while the desktop is turned off).
     pub(super) fn sync_desks(&mut self) {
+        if !self.desktop_active { return; }
         if !self.config.desktop.enabled {
             crate::desktop::hide_windows_icons(false);
             self.desks.clear();

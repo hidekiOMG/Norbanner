@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Desktop glass animations
+name: Mewon's 0.2.10 - Lifecycle transition fixes
 
 on:
   push:
@@ -74,6 +74,10 @@ jobs:
         run: cargo test --locked --release -p norbanner browser_player_tab
       - name: Mewon's lifecycle animation tests
         run: cargo test --locked --release -p norbanner modules::overlay::tests
+      - name: Verify independent new mascot animation preferences
+        run: cargo test --locked --release -p norbanner-config mascot_lifecycle_preferences
+      - name: Verify manual exit command admission
+        run: cargo test --locked --release -p norbanner knows_its_commands
       - name: Verify exact volume slider endpoints
         run: cargo test --locked --release -p norbanner slider_volume_endpoints
       - name: Test music widget open and minimize behavior
@@ -207,13 +211,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Desktop-Glass-Security-Verification
+          name: Mewons-0.2.10-Lifecycle-Fix-Security-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Desktop-Glass-Test
+          name: Mewons-0.2.10-Lifecycle-Fix-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

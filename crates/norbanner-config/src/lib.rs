@@ -214,9 +214,9 @@ section!(
         /// Multiplies every animation duration; 0 turns animations off.
         anim_scale: f32 = 1.0,
         /// The routine mascot animation while the shell starts.
-        startup_animation: bool = true,
+        mascot_startup_animation: bool = true,
         /// The mascot farewell on manual shell exit (not Windows power actions).
-        shutdown_animation: bool = true,
+        mascot_exit_animation: bool = true,
         /// A soft neon light around the windows' area, in the playing
         /// song's cover colour, beating with the music.
         neon_frame: bool = true,
@@ -1336,6 +1336,15 @@ pub fn parse_hex(text: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mascot_lifecycle_preferences_are_independent_of_legacy_arcade_flags() {
+        let legacy: Config = serde_json::from_str(r#"{"appearance":{"startupAnimation":false,"shutdownAnimation":false}}"#).unwrap();
+        assert!(legacy.appearance.mascot_startup_animation);
+        assert!(legacy.appearance.mascot_exit_animation);
+        let disabled: Config = serde_json::from_str(r#"{"appearance":{"mascotStartupAnimation":false,"mascotExitAnimation":false}}"#).unwrap();
+        assert!(!disabled.appearance.mascot_startup_animation);
+        assert!(!disabled.appearance.mascot_exit_animation);
+    }
     #[test]
     fn shortcuts_are_tidied_and_empty_ones_dropped() {
         let mut config = Config::default();

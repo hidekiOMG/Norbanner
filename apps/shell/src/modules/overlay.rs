@@ -40,6 +40,23 @@ pub fn mark_welcome_seen(config: &Path) {
 }
 
 impl Overlay {
+    /// Anchor each phase at its first rendered frame. If the UI thread stalls,
+    /// preserve the visible sequence rather than skipping to its final state.
+    pub fn frame_clock(self, previous: Option<Instant>, now: Instant) -> Self {
+        let shift = previous.map(|p| now.saturating_duration_since(p)
+            .saturating_sub(std::time::Duration::from_millis(80)));
+        let start = |s: Instant| match shift {
+            None => now,
+            Some(d) => s.checked_add(d).unwrap_or(now).min(now),
+        };
+        match self {
+            Self::Greeting(s) => Self::Greeting(start(s)),
+            Self::Wake(s) => Self::Wake(start(s)),
+            Self::Landing(s, p) => Self::Landing(start(s), p),
+            Self::Habitual(s) => Self::Habitual(start(s)),
+            Self::Bye(s) => Self::Bye(start(s)),
+        }
+    }
     pub fn elapsed(self, now: Instant) -> f32 {
         let start = match self {
             Self::Greeting(s) | Self::Wake(s) | Self::Landing(s, _) | Self::Habitual(s) | Self::Bye(s) => s,
@@ -355,6 +372,20 @@ mod tests {
         assert!(waking.waiting(idle));
         let landing=waking.advance(idle);
         assert!(landing.is_welcome() && landing.done(idle+Duration::from_secs(2)));
+    }
+    #[test]
+    fn lifecycle_clock_does_not_skip_before_first_frame_or_after_a_stall() {
+        let start=Instant::now();
+        let first=start+Duration::from_secs(5);
+        let intro=Overlay::Habitual(start).frame_clock(None,first);
+        assert_eq!(intro.elapsed(first),0.0);
+        assert!(!intro.done(first));
+        let later=first+Duration::from_secs(4);
+        let intro=intro.frame_clock(Some(first),later);
+        assert!(intro.elapsed(later) <= 0.081);
+        assert!(!intro.done(later));
+        let bye=Overlay::Bye(first).frame_clock(None,later);
+        assert_eq!(bye.shell_visibility(later),1.0);
     }
     #[test]
     fn habitual_and_manual_exit_are_finite() {

@@ -807,12 +807,12 @@ export function App() {
             onChange={(v) => change({ appearance: { animScale: v / 100 } })} />
         </Row>
         <Row label={t.startupAnimation} hint={t.startupAnimationHint}>
-          <Toggle label={t.startupAnimation} checked={config.appearance.startupAnimation ?? true}
-            onChange={(startupAnimation) => change({ appearance: { startupAnimation } })} />
+          <Toggle label={t.startupAnimation} checked={config.appearance.mascotStartupAnimation ?? true}
+            onChange={(mascotStartupAnimation) => change({ appearance: { mascotStartupAnimation } })} />
         </Row>
         <Row label={t.shutdownAnimation} hint={t.shutdownAnimationHint}>
-          <Toggle label={t.shutdownAnimation} checked={config.appearance.shutdownAnimation ?? true}
-            onChange={(shutdownAnimation) => change({ appearance: { shutdownAnimation } })} />
+          <Toggle label={t.shutdownAnimation} checked={config.appearance.mascotExitAnimation ?? true}
+            onChange={(mascotExitAnimation) => change({ appearance: { mascotExitAnimation } })} />
         </Row>
       </Card>
     </>,
