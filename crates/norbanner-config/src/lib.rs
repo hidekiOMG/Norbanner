@@ -213,10 +213,9 @@ section!(
         font: FontConfig = FontConfig::default(),
         /// Multiplies every animation duration; 0 turns animations off.
         anim_scale: f32 = 1.0,
-        /// Star Play, the arcade start screen, while the shell starts.
+        /// The routine mascot animation while the shell starts.
         startup_animation: bool = true,
-        /// The "Game Over" screens before shutting down, restarting,
-        /// signing out or sleeping.
+        /// The mascot farewell on manual shell exit (not Windows power actions).
         shutdown_animation: bool = true,
         /// A soft neon light around the windows' area, in the playing
         /// song's cover colour, beating with the music.

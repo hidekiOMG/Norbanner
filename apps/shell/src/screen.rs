@@ -363,6 +363,8 @@ pub struct Screen {
     pub corners: [[f32; 4]; 4],
     /// The intro or the Game Over covers the screen last frame.
     pub covered: bool,
+    /// Last real launcher rect; the farewell starts here, not at a guessed corner.
+    animation_logo: Option<Rect>,
     pub bar_state: BarState,
     pub dash_state: DashState,
     pub osd_state: OsdState,
@@ -600,6 +602,7 @@ impl Screen {
             desktop_bar_blocker: Some("not checked".into()),
             corners: [[0.0; 4]; 4],
             covered: false,
+            animation_logo: None,
             bar_state: BarState::default(),
             dash_state: DashState::default(),
             osd_state: OsdState::default(),
@@ -1404,6 +1407,28 @@ impl Screen {
             self.tick = false;
             return Ok(());
         }
+        // When nothing but the mascot is visible, bypass the frame shader,
+        // glass/backdrop capture, bar layout, and panel rendering altogether.
+        if let Some(overlay) = state.overlay && overlay.shell_visibility(now) <= 0.001 {
+            let (w, h) = self.logical_size();
+            let mut hits = Vec::new();
+            let pointer = self.pointer;
+            let pressed = self.pressed.is_some();
+            let logo = self.animation_logo;
+            gpu.frame_clear(&mut self.surface, 96.0 * self.scale, |p| {
+                let mut ui = Ui { p, pal: palette, t: tokens, config, state, hits: &mut hits,
+                    pointer, pressed, now, layer: palette.surface_container };
+                crate::modules::overlay::draw(&mut ui, Rect::new(0.0, 0.0, w, h), overlay, now, logo);
+            })?;
+            self.hits = hits;
+            self.dirty = false;
+            self.tick = false;
+            if self.hidden {
+                unsafe { let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); }
+                self.hidden = false;
+            }
+            return Ok(());
+        }
         let ctx = Ctx {
             t: tokens,
             config,
@@ -1429,6 +1454,8 @@ impl Screen {
         );
 
         let fs = self.fullscreen.value(now);
+        let lifecycle = state.overlay;
+        let visibility = lifecycle.map_or(1.0, |o| o.shell_visibility(now));
         let transparency = &config.appearance.transparency;
         let surface_alpha = if transparency.enabled {
             transparency.base
@@ -1552,10 +1579,18 @@ impl Screen {
         // bar; only drawer geometry and the morphing dock can add an outline.
         // Both disappear with fullscreen apps and paused music.
         let mut blob_scene = blob_scene;
+        if visibility < 0.999 {
+            blob_scene.color = blob_scene.color.fade(visibility);
+            blob_scene.shadow_alpha *= visibility;
+            blob_scene.outline = blob_scene.outline.fade(visibility);
+            blob_scene.glass = None;
+            blob_scene.liquid = None;
+            blob_scene.filled = false;
+        }
         if let Some(light) = crate::modules::neon::light(config, state, now, palette.primary)
             && self.scene.inner.w > 0.0
         {
-            blob_scene.neon = light.colour.fade(1.0 - fs);
+            blob_scene.neon = light.colour.fade((1.0 - fs) * visibility);
             blob_scene.neon_width = (light.width * s).max(1.0);
             blob_scene.neon_reach = light.reach * s;
         }
@@ -1584,7 +1619,8 @@ impl Screen {
             .map(|d| (d.app_id.clone(), d.at))
             .or_else(|| self.desk_ghost.clone());
         let only = in_parts.then_some(parts.as_slice());
-        gpu.frame(&mut self.surface, &blob_scene, 96.0 * s, only, |p| {
+        let animation_logo = self.animation_logo;
+        let content = |p: &mut Painter| {
             p.glass = glass;
             let mut ui = Ui {
                 p,
@@ -1598,6 +1634,8 @@ impl Screen {
                 now,
                 layer,
             };
+            let original_opacity = ui.p.opacity;
+            ui.p.opacity *= visibility;
             bar_state.floating_rect = None;
             bar_state.floating_radius = 0.0;
             if let Some(plan) = bar_plan.take() {
@@ -1605,7 +1643,14 @@ impl Screen {
                 let before = ui.p.opacity;
                 ui.p.opacity = before * reveal;
                 let first_hit = ui.hits.len();
-                bar::draw(&mut ui, full_rect, bar_state, monitor, placements.dock_progress, plan);
+                let travel = (1.0 - visibility) * full;
+                let shifted = match config.bar.side {
+                    Side::Left => Rect::new(full_rect.x - travel, full_rect.y, full_rect.w, full_rect.h),
+                    Side::Right => Rect::new(full_rect.x + travel, full_rect.y, full_rect.w, full_rect.h),
+                    Side::Top => Rect::new(full_rect.x, full_rect.y - travel, full_rect.w, full_rect.h),
+                    Side::Bottom => Rect::new(full_rect.x, full_rect.y + travel, full_rect.w, full_rect.h),
+                };
+                bar::draw(&mut ui, shifted, bar_state, monitor, placements.dock_progress, plan);
                 clip_hits(&mut ui.hits[first_hit..], bar_rect);
                 ui.p.opacity = before;
                 ui.p.unclip();
@@ -1712,12 +1757,18 @@ impl Screen {
                     p.image_fit(crate::state::image_key(app_id), &image, rect);
                 });
             }
-            // The intro or the Game Over, over everything.
-            if let Some(overlay) = state.overlay {
-                let (w, h) = placements.size;
-                crate::modules::overlay::draw(&mut ui, Rect::new(0.0, 0.0, w, h), overlay, now);
+            ui.p.opacity = original_opacity;
+            if let Some(overlay) = lifecycle {
+                crate::modules::overlay::draw(&mut ui, Rect::new(0.0, 0.0, w, h), overlay, now, animation_logo);
             }
-        })?;
+        };
+        gpu.frame(&mut self.surface, &blob_scene, 96.0 * s, only, content)?;
+        if lifecycle.is_none() {
+            self.animation_logo = hits.iter()
+                .find(|h| matches!(&h.kind, HitKind::Click(crate::actions::Action::ToggleLauncher)))
+                .map(|h| h.rect)
+                .or(self.animation_logo);
+        }
         self.hits = hits;
         if self.hidden {
             // SAFETY: Present the freshly drawn frame without taking focus.

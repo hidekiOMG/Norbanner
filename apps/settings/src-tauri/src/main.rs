@@ -93,7 +93,7 @@ async fn set_shell_running(running: bool) -> Result<ShellState, String> {
                 let hwnd = shell_link::window().ok_or("Shell already closed.")?;
                 let same = shell_link::window_executable(hwnd)
                     .is_some_and(|path| belongs_to(&shell, &path));
-                if !same || shell_link::send_to(hwnd, "quit") != Some(1) {
+                if !same || shell_link::send_to(hwnd, "exit") != Some(1) {
                     return Err("Could not request a graceful exit from this copy of Mewon.".into());
                 }
             }

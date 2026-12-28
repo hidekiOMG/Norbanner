@@ -770,7 +770,8 @@ impl App {
         }
         // Where only widgets that follow the music move, only they are
         // drawn again.
-        let alone = !self.desk_editing
+        let alone = self.state.overlay.is_none()
+            && !self.desk_editing
             && self.live.is_none()
             && self.desk_note.is_none()
             && self.desk_band.is_none()
@@ -820,6 +821,7 @@ impl App {
             .map(|(id, since)| (id.clone(), 1.0 - fade(since)));
         let dragged_icon = self.desk_icon_drag.clone().filter(|d| d.moved);
         let live = self.live.as_ref();
+        let visibility = self.state.overlay.map_or(1.0, |o| o.shell_visibility(now));
         let allow_recycle_drop = !self.desk_editing && self.config.desktop.icons
             && self.config.desktop.arrange != "categories";
         for (i, desk) in self.desks.iter_mut().enumerate() {
@@ -885,6 +887,14 @@ impl App {
                     now,
                     layer: palette.surface_container,
                 };
+                // Keep the wallpaper in place while the widgets fade in or
+                // out. A live wallpaper is painted above, at full opacity.
+                if visibility < 0.999 && live.is_none() && config.desktop.wallpaper && !state.engine {
+                    widgets::wallpaper(&mut ui, bounds);
+                }
+                if visibility <= 0.001 { return; }
+                let before = ui.p.opacity;
+                ui.p.opacity *= visibility;
                 placed = widgets::draw(
                     &mut ui,
                     bounds,
@@ -904,6 +914,8 @@ impl App {
                         palettes: (palette, other, dark),
                     },
                 );
+                ui.p.opacity = before;
+                if state.overlay.is_some() { ui.hits.clear(); }
                 // Under a panel's clear glass, the wallpaper alone.
                 for &part in &under_glass {
                     ui.p.wipe(part);

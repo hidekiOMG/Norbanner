@@ -1425,6 +1425,48 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Filled contours use alternate fill (the geometry sink's default):
+    /// facial features are real transparent holes, even over live wallpaper.
+    pub fn animation_contours(&mut self, contours: &[Vec<(f32, f32)>], c: Color) {
+        let Some(brush) = self.brush(c) else { return };
+        unsafe {
+            let Ok(path) = self.gpu.d2d_factory.CreatePathGeometry() else { return };
+            let Ok(sink) = path.Open() else { return };
+            for points in contours {
+                let Some((&first, rest)) = points.split_first() else { continue };
+                sink.BeginFigure(Vector2 { X: first.0, Y: first.1 }, D2D1_FIGURE_BEGIN_FILLED);
+                let rest: Vec<_> = rest.iter().map(|&(x,y)| Vector2 { X:x, Y:y }).collect();
+                sink.AddLines(&rest);
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            }
+            if sink.Close().is_ok() {
+                self.gpu.dc.FillGeometry(&path, &brush, None);
+            }
+        }
+    }
+
+    /// Draw only inside an animated silhouette. Unlike a rectangular clip,
+    /// the backdrop can actually travel into the mascot.
+    pub fn animation_mask(&mut self, points: &[(f32,f32)], bounds: Rect, draw: impl FnOnce(&mut Self)) {
+        let Some(path) = self.path_through(points, true) else { return };
+        let Ok(shape) = path.cast::<ID2D1Geometry>() else { return };
+        let mut layer = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: D2D_RECT_F { left: bounds.x, top: bounds.y, right: bounds.right(), bottom: bounds.bottom() },
+            geometricMask: std::mem::ManuallyDrop::new(Some(shape)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        unsafe { self.gpu.dc.PushLayer(&layer, None); }
+        draw(self);
+        unsafe {
+            self.gpu.dc.PopLayer();
+            std::mem::ManuallyDrop::drop(&mut layer.geometricMask);
+        }
+    }
+
     /// The shape through `points`, filled from `top` at its highest point
     /// to `bottom` at its lowest, with a rim of `outline` (width, colour).
     pub fn shape(

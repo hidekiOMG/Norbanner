@@ -1,8 +1,8 @@
-name: Mewon's 0.2.10 - Volume and browser player
+name: Mewon's 0.2.10 - Lifecycle animations
 
 on:
   push:
-    branches: [mewons-volume-player-0.2.10]
+    branches: [mewons-lifecycle-animations-0.2.10]
   workflow_dispatch:
 
 permissions:
@@ -72,6 +72,8 @@ jobs:
         run: cargo test --locked --release -p norbanner fence_header_click
       - name: Verify browser tab matching and ambiguity
         run: cargo test --locked --release -p norbanner browser_player_tab
+      - name: Mewon's lifecycle animation tests
+        run: cargo test --locked --release -p norbanner modules::overlay::tests
       - name: Verify exact volume slider endpoints
         run: cargo test --locked --release -p norbanner slider_volume_endpoints
       - name: Test music widget open and minimize behavior
@@ -205,13 +207,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Volume-Player-Security-Verification
+          name: Mewons-0.2.10-Lifecycle-Animations-Security-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Volume-Player-Test
+          name: Mewons-0.2.10-Lifecycle-Animations-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

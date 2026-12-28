@@ -44,7 +44,7 @@ use windows::Win32::{
             GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
             KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
             MOD_SHIFT, MOD_WIN, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY,
-            VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_LEFT, VK_LWIN, VK_MENU, VK_NUMLOCK, VK_RETURN,
+            VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MENU, VK_NUMLOCK, VK_RETURN,
             VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE,
             VK_VOLUME_UP,
         },
@@ -400,10 +400,10 @@ unsafe fn keyboard_inner(code: i32, wparam: WPARAM, lparam: LPARAM) -> (LRESULT,
             }
             return (LRESULT(1), true);
         }
-        // Star Play's arrows move between YES and NO.
+        // Escape dismisses the welcome.
         if !injected
             && STAR_PLAY.load(Ordering::Relaxed)
-            && matches!(vk, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN)
+            && vk == VK_ESCAPE
         {
             if down {
                 events::push(Event::Service(crate::app::WM_STAR_TOGGLE));

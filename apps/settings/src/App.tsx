@@ -543,7 +543,7 @@ export function App() {
     { section: "performance", label: t.performanceVisual, target: "performance-profile", keywords: "visual visual" },
     { section: "look", label: t.animations, target: "animations", keywords: "animations animaciones animacion" },
     { section: "look", label: t.startupAnimation, target: "animations", keywords: "startup inicio animacion" },
-    { section: "look", label: t.shutdownAnimation, target: "animations", keywords: "shutdown apagado animacion" },
+    { section: "look", label: t.shutdownAnimation, target: "animations", keywords: "exit salida despedida animacion" },
     { section: "plugins", label: t.pluginsAdd, hint: t.pluginsHint, target: "plugins-add", keywords: "plugins github repository repositorio aplicacion extension" },
     { section: "plugins", label: t.pluginsMine, target: "plugins-list", keywords: "plugins installed instalados" },
     { section: "general", label: t.shellControl, hint: t.shellControlHint, target: "shell-lifecycle", keywords: "start stop exit iniciar salir volver windows norbanner" },

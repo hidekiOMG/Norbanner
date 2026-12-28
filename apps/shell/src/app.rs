@@ -104,9 +104,9 @@ pub const WM_MEDIA: u32 = WM_APP + 13;
 pub const WM_DESKTOPS: u32 = WM_APP + 14;
 pub const WM_WORKER: u32 = WM_APP + 15;
 pub const WM_LOCK_KEYS: u32 = WM_APP + 17;
-/// Enter or Space while Star Play waits: PLAY.
+/// Enter or Space advances the welcome.
 pub const WM_STAR_PLAY: u32 = WM_APP + 41;
-/// An arrow key on Star Play: YES ↔ NO.
+/// Escape dismisses the welcome.
 pub const WM_STAR_TOGGLE: u32 = WM_APP + 42;
 pub const WM_CONFIG: u32 = WM_APP + 18;
 /// The wallpaper's registry key changed.
@@ -1640,8 +1640,6 @@ pub struct App {
     mixer_tx: Option<Sender<MixerJob>>,
     /// The mixer's microphone test, while it runs.
     mic_test: Option<norbanner_shell::audio_devices::MicTest>,
-    /// The session action waiting for the Game Over to end.
-    after_overlay: Option<shell_session::Action>,
     /// When the Wi-Fi panel last asked for a scan.
     wifi_scanned: Option<Instant>,
     /// The weather error most recently written to the shell log.
@@ -1841,7 +1839,6 @@ impl App {
             mixer_pending: false,
             mixer_tx: None,
             mic_test: None,
-            after_overlay: None,
             wifi_scanned: None,
             weather_error_logged: None,
             bluetooth_looked: None,
@@ -1898,10 +1895,21 @@ impl App {
         if engine.is_some() {
             app.engine_changed(engine);
         }
-        // The intro covers the screens while everything else settles.
-        if app.config.appearance.startup_animation && !recovered {
-            app.state.overlay = Some(crate::modules::overlay::Overlay::star_play());
-            crate::hotkeys::set_star_play(true);
+        // Welcome is per installation/profile; the routine startup is
+        // independent. Guard recovery and reduced-motion mode stay instant.
+        if !recovered && app.config.appearance.anim() > 0.0 {
+            use crate::modules::overlay::{self, Overlay};
+            let now = Instant::now();
+            app.state.overlay = if !overlay::welcome_seen(&app.config_path) {
+                Some(Overlay::Greeting(now))
+            } else if app.config.appearance.startup_animation {
+                Some(Overlay::Habitual(now))
+            } else {
+                None
+            };
+            if app.state.overlay.is_some() {
+                app.mark_all_dirty();
+            }
         }
         Ok(app)
     }
@@ -5485,27 +5493,13 @@ impl App {
             }
             Action::Session(action) => {
                 self.perform(Action::CloseDrawers);
-                // Ending the session: its Game Over screen first, then the
-                // action.
-                use crate::modules::overlay::{Farewell, Overlay};
-                let farewell = match action {
-                    shell_session::Action::Shutdown => Some(Farewell::Shutdown),
-                    shell_session::Action::Reboot => Some(Farewell::Restart),
-                    shell_session::Action::Logout => Some(Farewell::Logout),
-                    shell_session::Action::Sleep | shell_session::Action::Hibernate => {
-                        Some(Farewell::Sleep)
-                    }
-                    shell_session::Action::Lock => None,
-                };
-                if let Some(farewell) = farewell
-                    && self.config.appearance.shutdown_animation
-                    && self.after_overlay.is_none()
-                {
-                    self.after_overlay = Some(action);
-                    self.state.overlay = Some(Overlay::Bye(Instant::now(), farewell));
-                    self.mark_all_dirty();
-                    return;
+                // Power/session operations must never wait for a visual.
+                self.state.overlay = None;
+                crate::hotkeys::set_star_play(false);
+                for screen in &mut self.screens {
+                    screen.covered = false;
                 }
+                self.mark_all_dirty();
                 if let Err(error) = shell_session::run_with_window(action, self.control) {
                     norbanner_shell::log::line(&format!("session action failed: {error}"));
                 }
@@ -5994,45 +5988,10 @@ impl App {
                     }
                 }
             }
-            Action::StarChoose(yes) => {
-                if let Some(overlay) = self.state.overlay
-                    && overlay.waiting(Instant::now())
-                    && overlay.says_no() == yes
-                {
-                    self.state.overlay = Some(overlay.toggled(Instant::now()));
-                }
-                self.perform(Action::StarPlay);
-            }
-            // NO at the start: plain Windows, its taskbar back, and the
-            // shell leaves.
-            Action::StarPlay
-                if self
-                    .state
-                    .overlay
-                    .is_some_and(|o| o.says_no() && o.waiting(Instant::now())) =>
-            {
-                crate::hotkeys::set_star_play(false);
-                self.state.overlay = None;
-                self.return_to_windows = true;
-                self.quit = true;
-            }
-            Action::StarPlay => {
-                // YES: going in starts now (once).
-                if let Some(crate::modules::overlay::Overlay::StarPlay {
-                    start,
-                    pressed: None,
-                    ..
-                }) = self.state.overlay
-                    && self
-                        .state
-                        .overlay
-                        .is_some_and(|o| o.waiting(Instant::now()))
-                {
-                    self.state.overlay = Some(crate::modules::overlay::Overlay::StarPlay {
-                        start,
-                        pressed: Some(Instant::now()),
-                        no: false,
-                    });
+            Action::StarPlay | Action::StarChoose(_) => {
+                let now = Instant::now();
+                if let Some(overlay) = self.state.overlay && overlay.waiting(now) {
+                    self.state.overlay = Some(overlay.advance(now));
                     crate::hotkeys::set_star_play(false);
                     self.mark_all_dirty();
                 }
@@ -6148,7 +6107,7 @@ impl App {
                 copy_to_clipboard(self.control, &text);
                 self.close_keyboard_drawers();
             }
-            Action::Quit => self.quit = true,
+            Action::Quit => self.manual_exit(),
             Action::ReturnToWindows => {
                 self.close_keyboard_drawers();
                 if confirm(
@@ -6156,7 +6115,7 @@ impl App {
                     strings::word("return_windows_body"),
                 ) {
                     self.return_to_windows = true;
-                    self.quit = true;
+                    self.manual_exit();
                 }
             }
             Action::ToggleLiquidGlass => {
@@ -6462,6 +6421,7 @@ impl App {
                 }
             }
             ["quit"] => self.quit = true,
+            ["exit"] => self.manual_exit(),
             ["reload"] => self.reload_config(),
             ["apps", "reload"] => self.reload_apps(),
             ["osd", "show"] => self.show_osd(),
@@ -7324,12 +7284,13 @@ impl App {
                 self.show_keyboard_languages(KEYBOARD_SHOWN);
             }
             WM_STAR_PLAY => self.perform(Action::StarPlay),
-            // An arrow on Star Play: the other answer.
+            // Escape dismisses the optional one-time welcome.
             WM_STAR_TOGGLE => {
-                if let Some(overlay) = self.state.overlay
-                    && overlay.waiting(Instant::now())
-                {
-                    self.state.overlay = Some(overlay.toggled(Instant::now()));
+                if self.state.overlay.is_some_and(|o| o.is_welcome()) {
+                    crate::modules::overlay::mark_welcome_seen(&self.config_path);
+                    self.state.overlay = None;
+                    crate::hotkeys::set_star_play(false);
+                    for screen in &mut self.screens { screen.covered = false; }
                     self.mark_all_dirty();
                 }
             }
@@ -8591,8 +8552,50 @@ impl App {
         self.quit = true;
     }
 
+    fn manual_exit(&mut self) {
+        use crate::modules::overlay::Overlay;
+        if matches!(self.state.overlay, Some(Overlay::Bye(_))) {
+            return;
+        }
+        if self.config.appearance.shutdown_animation
+            && self.config.appearance.anim() > 0.0
+            && self.screens.iter().any(|s| !s.is_fullscreen)
+        {
+            self.perform(Action::CloseDrawers);
+            self.state.overlay = Some(Overlay::Bye(Instant::now()));
+            crate::hotkeys::set_star_play(false);
+            self.mark_all_dirty();
+        } else {
+            self.quit = true;
+        }
+    }
+
     pub fn render(&mut self) -> bool {
         let now = Instant::now();
+        // Resolve completion before drawing so the final scene is never
+        // left hidden. Only an explicit manual exit can set quit here.
+        if let Some(overlay) = self.state.overlay {
+            if overlay.done(now) {
+                use crate::modules::overlay::Overlay;
+                if matches!(overlay, Overlay::Landing(..)) {
+                    crate::modules::overlay::mark_welcome_seen(&self.config_path);
+                }
+                self.state.overlay = None;
+                if matches!(overlay, Overlay::Bye(_)) {
+                    self.quit = true;
+                    return false;
+                }
+            }
+            for screen in &mut self.screens {
+                screen.covered = self.state.overlay.is_some();
+                screen.dirty = true;
+            }
+            let visibility = overlay.shell_visibility(now);
+            if overlay.done(now) || (visibility > 0.0 && visibility < 1.0) {
+                self.mark_desks_dirty();
+            }
+            crate::hotkeys::set_star_play(self.state.overlay.is_some_and(|o| o.waiting(now)));
+        }
         let media_dashboard_visible = self.screens.iter().any(|s| {
             s.dashboard.wanted
                 && matches!(
@@ -8699,40 +8702,8 @@ impl App {
                 }
             }
         }
-        // The intro or the Game Over: every screen, every frame, until it
-        // ends; then the session action it was waiting for.
-        if let Some(overlay) = self.state.overlay {
-            if overlay.done(now) {
-                match self.after_overlay.take() {
-                    Some(action) => {
-                        if let Err(error) = shell_session::run_with_window(action, self.control) {
-                            norbanner_shell::log::line(&format!("session action failed: {error}"));
-                            self.state.overlay = None;
-                        }
-                    }
-                    // A shutdown stays black briefly while Windows acts, or
-                    // restores the screens if Windows refuses it.
-                    None if matches!(
-                        overlay,
-                        crate::modules::overlay::Overlay::Bye(_, farewell)
-                            if farewell != crate::modules::overlay::Farewell::Sleep
-                    ) && overlay.elapsed(now) < overlay.length() + 20.0 => {}
-                    None => self.state.overlay = None,
-                }
-            }
-            for screen in &mut self.screens {
-                screen.covered = self.state.overlay.is_some();
-                screen.dirty = true;
-            }
-            // Enter and Space press PLAY only while Star Play waits.
-            crate::hotkeys::set_star_play(self.state.overlay.is_some_and(|o| o.waiting(now)));
-            animating |= self.state.overlay.is_some();
-            if self.state.overlay.is_none() {
-                for screen in &mut self.screens {
-                    screen.covered = false;
-                }
-            }
-        }
+        // Keep scheduling frames even while the welcome is waiting.
+        animating |= self.state.overlay.is_some();
         // The window panel's player: its bars move with the song.
         if self.state.media.as_ref().is_some_and(|t| t.playing) {
             for screen in &mut self.screens {
@@ -8810,7 +8781,8 @@ impl App {
 
     pub fn wants_frame(&self) -> bool {
         let now = Instant::now();
-        self.screens
+        self.state.overlay.is_some()
+            || self.screens
             .iter()
             .any(|s| s.dirty || s.tick || s.animating(now))
             || self.desk_wants_frame()

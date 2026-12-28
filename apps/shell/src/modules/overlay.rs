@@ -1,1113 +1,463 @@
-//! Full-screen moments, one retro arcade look: **Star Play** while the
-//! shell starts, and the "Game Over" family while the session ends. Each
-//! can be turned off in Settings → Appearance → Animations.
-//!
-//! Star Play: an arcade title screen (stars racing at you over pure black,
-//! "STAR PLAY" in pixel letters and a PLAY button). A five-second countdown starts on its own; PLAY (a click, or
-//! Enter or Space) goes in at once. Going in, the stars warp and the screen
-//! breaks into pixels that clear away to the desktop. The countdown counts
-//! from the moment the shell started, so nothing can restart it, and the
-//! desktop never shows before it ends or PLAY is pressed.
-//!
-//! Game Over and its kin: the screen goes black and the words appear
-//! through interference (colour split, slices that jump sideways, scan
-//! lines and noise), then it switches off like an old tube: a bright line,
-//! a dot, black. Shutting down says GAME OVER, restarting NEW GAME, signing
-//! out PLAYER OUT and sleeping PAUSE.
-
-use std::{f32::consts::TAU, time::Instant};
-
+//! Native lifecycle animation. The mascot uses the actual adaptive brand
+//! outline and transparent face cutouts, not a video or a second renderer.
+use std::{f32::consts::{PI, TAU}, path::Path, time::Instant};
 use norbanner_core::geom::Rect;
 use norbanner_theme::Color;
+use crate::{actions::Action, render::paint::{Painter, TextStyle}, ui::Ui};
 
-use crate::{
-    actions::Action,
-    render::paint::{Painter, TextStyle},
-    strings::word,
-    ui::Ui,
-};
 
-/// Star Play: the screen powering on and the title arriving, in seconds.
-pub const ENTRANCE: f32 = 0.9;
-/// Then the countdown, in seconds.
-pub const COUNTDOWN: f32 = 5.0;
-/// Going in: the warp and the pixels clearing, in seconds.
-pub const ENTER: f32 = 1.0;
-/// How long a Game Over lasts before the session action.
-pub const OUTRO: f32 = 3.4;
-
-/// How a session ends, for its farewell screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Farewell {
-    Shutdown,
-    Restart,
-    Logout,
-    Sleep,
-}
-
-impl Farewell {
-    fn headline(self) -> &'static str {
-        match self {
-            Self::Shutdown => "GAME OVER",
-            Self::Restart => "NEW GAME",
-            Self::Logout => "PLAYER OUT",
-            Self::Sleep => "PAUSE",
-        }
-    }
-
-    fn status(self) -> &'static str {
-        match self {
-            Self::Shutdown => "shutting_down",
-            Self::Restart => "restarting",
-            Self::Logout => "signing_out",
-            Self::Sleep => "going_to_sleep",
-        }
-    }
-}
-
-/// What fills the screen, and since when.
 #[derive(Clone, Copy, Debug)]
 pub enum Overlay {
-    /// The start screen: CONTINUE? YES (Norbanner) or NO (plain Windows).
-    /// `pressed` once YES was chosen; `no` while NO is selected, which
-    /// holds the countdown.
-    StarPlay {
-        start: Instant,
-        pressed: Option<Instant>,
-        no: bool,
-    },
-    /// The session ending.
-    Bye(Instant, Farewell),
+    Greeting(Instant),
+    Wake(Instant),
+    Landing(Instant, Pose),
+    Habitual(Instant),
+    Bye(Instant),
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Pose {
+    y: f32,
+    scale: f32,
+    stretch: f32,
+    eye: f32,
+    tilt: f32,
+    mouth: f32,
+    alpha: f32,
+}
+
+pub fn welcome_seen(config: &Path) -> bool {
+    config.with_file_name("mewons-welcome-v1.seen").is_file()
+}
+
+pub fn mark_welcome_seen(config: &Path) {
+    let marker = config.with_file_name("mewons-welcome-v1.seen");
+    if let Some(dir) = marker.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(error) = std::fs::write(marker, b"1\n") {
+        norbanner_shell::log::line(&format!("Could not remember Mewon's welcome: {error}"));
+    }
 }
 
 impl Overlay {
-    /// Star Play from now.
-    pub fn star_play() -> Self {
-        Self::StarPlay {
-            start: Instant::now(),
-            pressed: None,
-            no: false,
-        }
-    }
-
-    /// Star Play with the other answer selected. The countdown starts over,
-    /// and stays still while NO is selected.
-    #[must_use]
-    pub fn toggled(self, now: Instant) -> Self {
-        match self {
-            Self::StarPlay {
-                pressed: None, no, ..
-            } => Self::StarPlay {
-                start: now
-                    .checked_sub(std::time::Duration::from_secs_f32(ENTRANCE))
-                    .unwrap_or(now),
-                pressed: None,
-                no: !no,
-            },
-            other => other,
-        }
-    }
-
-    /// Star Play with NO selected.
-    pub fn says_no(self) -> bool {
-        matches!(self, Self::StarPlay { no: true, .. })
-    }
-
-    /// Seconds since it started.
     pub fn elapsed(self, now: Instant) -> f32 {
-        let (Self::StarPlay { start, .. } | Self::Bye(start, _)) = self;
+        let start = match self {
+            Self::Greeting(s) | Self::Wake(s) | Self::Landing(s, _) | Self::Habitual(s) | Self::Bye(s) => s,
+        };
         now.saturating_duration_since(start).as_secs_f32()
     }
-
-    /// The longest it can last.
-    pub fn length(self) -> f32 {
-        match self {
-            Self::StarPlay { .. } => ENTRANCE + COUNTDOWN + ENTER,
-            Self::Bye(..) => OUTRO,
-        }
-    }
-
-    /// Star Play only: seconds since going in began (PLAY, or the end of
-    /// the countdown), or `None` while it still waits.
-    pub fn entering(self, now: Instant) -> Option<f32> {
-        match self {
-            Self::StarPlay { pressed, no, .. } => {
-                let t = self.elapsed(now);
-                match pressed {
-                    Some(at) => Some(now.saturating_duration_since(at).as_secs_f32()),
-                    // NO selected: no countdown runs out.
-                    None if no => None,
-                    None => (t >= ENTRANCE + COUNTDOWN).then_some(t - ENTRANCE - COUNTDOWN),
-                }
-            }
-            Self::Bye(..) => None,
-        }
-    }
-
-    /// Star Play still waiting for PLAY.
     pub fn waiting(self, now: Instant) -> bool {
-        matches!(self, Self::StarPlay { .. }) && self.entering(now).is_none()
-    }
-
-    pub fn done(self, now: Instant) -> bool {
         match self {
-            Self::StarPlay { .. } => self.entering(now).is_some_and(|e| e >= ENTER),
-            Self::Bye(..) => self.elapsed(now) >= OUTRO,
+            Self::Greeting(_) => self.elapsed(now) >= 0.85,
+            Self::Wake(_) => self.elapsed(now) >= 2.44,
+            _ => false,
+        }
+    }
+    pub fn advance(self, now: Instant) -> Self {
+        if !self.waiting(now) { return self; }
+        match self {
+            Self::Greeting(_) => Self::Wake(now),
+            Self::Wake(_) => Self::Landing(now, wake(self.elapsed(now))),
+            _ => self,
+        }
+    }
+    pub fn done(self, now: Instant) -> bool {
+        let t = self.elapsed(now);
+        match self {
+            Self::Landing(..) => t >= 1.43,
+            Self::Habitual(_) => t >= 2.30,
+            Self::Bye(_) => t >= 1.68,
+            _ => false,
+        }
+    }
+    pub fn is_welcome(self) -> bool {
+        matches!(self, Self::Greeting(_) | Self::Wake(_) | Self::Landing(..))
+    }
+    pub fn shell_visibility(self, now: Instant) -> f32 {
+        let t = self.elapsed(now);
+        match self {
+            Self::Greeting(_) | Self::Wake(_) => 0.0,
+            Self::Landing(..) => ramp(t, 0.98, 1.43),
+            Self::Habitual(_) => ramp(t, 1.68, 2.12),
+            Self::Bye(_) => 1.0 - ramp(t, 0.0, 0.50),
         }
     }
 }
 
-/// A stable pseudo-random number in 0–1 for `(i, salt)`.
-fn rnd(i: u32, salt: u32) -> f32 {
-    let mut h = i
-        .wrapping_mul(0x9e37_79b9)
-        .wrapping_add(salt.wrapping_mul(0x85eb_ca6b));
-    h ^= h >> 16;
-    h = h.wrapping_mul(0x7feb_352d);
-    h ^= h >> 15;
-    h = h.wrapping_mul(0x846c_a68b);
-    h ^= h >> 16;
-    (h & 0xff_ffff) as f32 / 16_777_215.0
+fn ramp(t: f32, a: f32, b: f32) -> f32 {
+    let x = ((t-a)/(b-a)).clamp(0.0,1.0);
+    x*x*(3.0-2.0*x)
+}
+fn out(x: f32) -> f32 { 1.0-(1.0-x.clamp(0.0,1.0)).powi(3) }
+fn mix(a: f32,b: f32,t: f32) -> f32 { a+(b-a)*t }
+fn beat(t: f32,a: f32,b: f32) -> f32 {
+    if t<=a || t>=b { 0.0 } else { (PI*(t-a)/(b-a)).sin().powi(2) }
+}
+fn pop(t: f32,start: f32,length: f32) -> f32 {
+    let u=((t-start)/length).clamp(0.0,1.0);
+    -(TAU*u).sin()*(PI*u).sin()*(-0.48*u).exp()
+}
+fn wake(t: f32) -> Pose {
+    let a=out(t/0.48);
+    let p=pop(t,0.23,0.62);
+    let dip=beat(t,0.85,1.27);
+    let rise=beat(t,1.12,1.84);
+    let back=beat(t,1.65,1.95);
+    let bow=beat(t,1.82,2.42);
+    let straighten=beat(t,2.35,2.81);
+    let idle=(t-3.41).max(0.0);
+    let floating=ramp(t,2.81,3.41);
+    let periodic=if t>=3.41 { pop(idle%3.5,1.3,0.62) } else { 0.0 };
+    Pose {
+        y:mix(450.0,407.0,a)-34.0*p+17.0*dip-23.0*rise+7.0*back+29.0*bow-8.0*straighten
+            -5.0*(idle*TAU/3.5).sin()*floating-34.0*periodic,
+        scale:mix(3.9,0.595,a),
+        stretch:1.0+0.23*p-0.055*dip+0.072*rise-0.018*back-0.088*bow+0.034*straighten+0.23*periodic,
+        eye:ramp(t,1.91,2.24)+ramp(t,2.84,3.41),
+        tilt:-0.40*ramp(t,0.9,1.50)-0.27*ramp(t,1.50,1.91)+0.67*ramp(t,1.91,2.24),
+        mouth:beat(t,1.07,1.92),
+        alpha:1.0,
+    }
+}
+fn landing(t:f32,initial:Pose)->Pose {
+    let s=pop(t,0.36,0.60);
+    let drop=ramp(t,0.64,0.99);
+    Pose {y:mix(initial.y,1060.0,drop)-38.0*s,
+        scale:initial.scale*(1.0-0.25*drop),
+        stretch:mix(initial.stretch,1.0,ramp(t,0.0,0.29))+0.30*s+0.14*drop,
+        eye:initial.eye*(1.0-ramp(t,0.0,0.43)),
+        tilt:initial.tilt*(1.0-ramp(t,0.0,0.43)),
+        mouth:0.0,alpha:1.0-ramp(t,0.90,1.04)}
+}
+fn habitual(t:f32)->Pose {
+    let s=pop(t,0.23,0.62);
+    let z=ramp(t,1.51,2.09);
+    Pose { y:450.0-44.0*s,
+        scale:mix(mix(0.005,0.595,out(t/0.48)),4.7,z),
+        stretch:1.0+0.32*s,
+        eye:0.0,tilt:0.0,mouth:0.0,alpha:1.0-ramp(t,1.52,1.81) }
 }
 
-/// 0 before `from`, 1 after `to`, smooth between.
-fn ramp(t: f32, from: f32, to: f32) -> f32 {
-    let x = ((t - from) / (to - from)).clamp(0.0, 1.0);
-    x * x * (3.0 - 2.0 * x)
+fn rgba(r:f32,g:f32,b:f32,a:f32)->Color { Color::rgba(r,g,b,a) }
+fn white(a:f32)->Color {rgba(0.956,0.963,1.0,a)}
+fn unit(r:Rect)->f32 { (r.w/1600.0).min(r.h/900.0) }
+fn eye_points(a:&[(f32,f32)],b:&[(f32,f32)],c:&[(f32,f32)],expr:f32,angle:f32)->Vec<(f32,f32)> {
+    let (a,b,t)=if expr<=1.0 {(a,b,expr)} else {(b,c,expr-1.0)};
+    let mut v:Vec<_>=a.iter().zip(b).map(|(a,b)|(mix(a.0,b.0,t),mix(a.1,b.1,t))).collect();
+    let (cx,cy)=v.iter().fold((0.0,0.0),|(x,y),p|(x+p.0,y+p.1));
+    let (cx,cy)=(cx/v.len() as f32,cy/v.len() as f32);
+    let (sin,cos)=angle.sin_cos();
+    for p in &mut v {
+        let x=p.0-cx;let y=p.1-cy;
+        *p=(cx+x*cos-y*sin,cy+x*sin+y*cos);
+    }
+    v
+}
+fn mascot(p:&mut Painter, at:(f32,f32), pose:Pose, u:f32) {
+    if pose.alpha<=0.003 || pose.scale<=0.0 { return; }
+    let sx=pose.scale*u/pose.stretch.sqrt();
+    let sy=pose.scale*u*pose.stretch;
+    let transform=|(x,y):(f32,f32)|(at.0+(x-518.1)*sx,at.1+(y-517.35)*sy);
+    let mut contours=vec![BODY.iter().copied().map(transform).collect::<Vec<_>>()];
+    contours.push(eye_points(CLOSED_L,OPEN_L,SMILE_L,pose.eye,pose.tilt).into_iter().map(transform).collect());
+    contours.push(eye_points(CLOSED_R,OPEN_R,SMILE_R,pose.eye,-pose.tilt).into_iter().map(transform).collect());
+    if pose.mouth>0.015 {
+        contours.push((0..48).map(|j| {
+            let a=j as f32*TAU/48.0;
+            transform((518.0+56.0*pose.mouth.sqrt()*a.cos(),829.0+44.0*pose.mouth*a.sin()))
+        }).collect());
+    }
+    p.animation_contours(&contours,white(pose.alpha));
 }
 
-/// 1 − (1 − x)³: fast, then settling.
-fn out_cubic(x: f32) -> f32 {
-    1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(3)
+fn backdrop(p:&mut Painter,r:Rect,t:f32,collapse:f32) {
+    let (cx,cy)=r.center();
+    let a=ramp(t,0.0,0.72)*(1.0-ramp(collapse,0.78,1.0));
+    if a<=0.002 {return;}
+    let radius=(r.w.hypot(r.h))*mix(0.95,0.03,collapse);
+    p.rect(r,0.0,rgba(0.042,0.083,0.153,a*(1.0-ramp(collapse,0.0,0.22))));
+    p.radial(cx,cy,radius,&[(0.0,rgba(0.10,0.22,0.32,a)),(0.53,rgba(0.08,0.15,0.27,a)),(0.78,rgba(0.045,0.082,0.16,a*0.8)),(1.0,rgba(0.035,0.066,0.12,0.0))]);
+    let drift=t*0.50;
+    let extent=1.0-collapse;
+    p.radial(cx+0.32*r.w*drift.cos()*extent,cy-0.24*r.h*extent,radius*0.64,
+        &[(0.0,rgba(0.23,0.43,0.61,0.8*a)),(0.48,rgba(0.12,0.30,0.49,0.5*a)),(1.0,rgba(0.07,0.16,0.34,0.0))]);
+    p.radial(cx-0.32*r.w*extent,cy+0.33*r.h*drift.sin()*extent,radius*0.72,
+        &[(0.0,rgba(0.22,0.37,0.43,0.8*a)),(0.52,rgba(0.15,0.29,0.38,0.5*a)),(1.0,rgba(0.07,0.11,0.18,0.0))]);
 }
 
-pub fn draw(ui: &mut Ui, r: Rect, overlay: Overlay, now: Instant) {
-    let t = overlay.elapsed(now);
+pub fn draw(ui:&mut Ui,r:Rect,overlay:Overlay,now:Instant,logo:Option<Rect>) {
+    let t=overlay.elapsed(now);
+    let (cx,cy)=r.center();
+    let u=unit(r);
+    let (title,sub,prompt,touch)=match crate::strings::language() {
+        1=>("Bienvenido","a Mewon's","Presiona en cualquier lugar para continuar","¡Tócame!"),
+        2=>("Bienvenue","dans Mewon's","Cliquez n'importe où pour continuer","Touchez-moi !"),
+        3=>("Bem-vindo","ao Mewon's","Clique em qualquer lugar para continuar","Toque em mim!"),
+        _=>("Welcome","to Mewon's","Click anywhere to continue","Touch me!"),
+    };
     match overlay {
-        Overlay::StarPlay { no, .. } => star_play(ui, r, t, overlay.entering(now), no),
-        Overlay::Bye(_, farewell) => outro(ui, r, t, farewell),
-    }
-}
-
-// ---- pixel letters ---------------------------------------------------------
-
-/// A 5×7 pixel font: each glyph seven rows of five bits, top first.
-fn glyph(c: char) -> Option<[&'static str; 7]> {
-    let c = match c.to_ascii_uppercase() {
-        'Á' | 'À' | 'Â' | 'Ã' | 'á' | 'à' | 'â' | 'ã' => 'A',
-        'É' | 'È' | 'Ê' | 'é' | 'è' | 'ê' => 'E',
-        'Í' | 'í' => 'I',
-        'Ó' | 'Ô' | 'Õ' | 'ó' | 'ô' | 'õ' => 'O',
-        'Ú' | 'Ü' | 'ú' | 'ü' => 'U',
-        'Ñ' | 'ñ' => 'N',
-        'Ç' | 'ç' => 'C',
-        c => c,
-    };
-    Some(match c {
-        'A' => [
-            "01110", "10001", "10001", "11111", "10001", "10001", "10001",
-        ],
-        'B' => [
-            "11110", "10001", "10001", "11110", "10001", "10001", "11110",
-        ],
-        'C' => [
-            "01110", "10001", "10000", "10000", "10000", "10001", "01110",
-        ],
-        'D' => [
-            "11110", "10001", "10001", "10001", "10001", "10001", "11110",
-        ],
-        'E' => [
-            "11111", "10000", "10000", "11110", "10000", "10000", "11111",
-        ],
-        'F' => [
-            "11111", "10000", "10000", "11110", "10000", "10000", "10000",
-        ],
-        'G' => [
-            "01110", "10001", "10000", "10111", "10001", "10001", "01111",
-        ],
-        'H' => [
-            "10001", "10001", "10001", "11111", "10001", "10001", "10001",
-        ],
-        'I' => [
-            "01110", "00100", "00100", "00100", "00100", "00100", "01110",
-        ],
-        'J' => [
-            "00111", "00010", "00010", "00010", "00010", "10010", "01100",
-        ],
-        'K' => [
-            "10001", "10010", "10100", "11000", "10100", "10010", "10001",
-        ],
-        'L' => [
-            "10000", "10000", "10000", "10000", "10000", "10000", "11111",
-        ],
-        'M' => [
-            "10001", "11011", "10101", "10101", "10001", "10001", "10001",
-        ],
-        'N' => [
-            "10001", "10001", "11001", "10101", "10011", "10001", "10001",
-        ],
-        'O' => [
-            "01110", "10001", "10001", "10001", "10001", "10001", "01110",
-        ],
-        'P' => [
-            "11110", "10001", "10001", "11110", "10000", "10000", "10000",
-        ],
-        'Q' => [
-            "01110", "10001", "10001", "10001", "10101", "10010", "01101",
-        ],
-        'R' => [
-            "11110", "10001", "10001", "11110", "10100", "10010", "10001",
-        ],
-        'S' => [
-            "01111", "10000", "10000", "01110", "00001", "00001", "11110",
-        ],
-        'T' => [
-            "11111", "00100", "00100", "00100", "00100", "00100", "00100",
-        ],
-        'U' => [
-            "10001", "10001", "10001", "10001", "10001", "10001", "01110",
-        ],
-        'V' => [
-            "10001", "10001", "10001", "10001", "10001", "01010", "00100",
-        ],
-        'W' => [
-            "10001", "10001", "10001", "10101", "10101", "10101", "01010",
-        ],
-        'X' => [
-            "10001", "10001", "01010", "00100", "01010", "10001", "10001",
-        ],
-        'Y' => [
-            "10001", "10001", "01010", "00100", "00100", "00100", "00100",
-        ],
-        'Z' => [
-            "11111", "00001", "00010", "00100", "01000", "10000", "11111",
-        ],
-        '0' => [
-            "01110", "10001", "10011", "10101", "11001", "10001", "01110",
-        ],
-        '1' => [
-            "00100", "01100", "00100", "00100", "00100", "00100", "01110",
-        ],
-        '2' => [
-            "01110", "10001", "00001", "00010", "00100", "01000", "11111",
-        ],
-        '3' => [
-            "11111", "00010", "00100", "00010", "00001", "10001", "01110",
-        ],
-        '4' => [
-            "00010", "00110", "01010", "10010", "11111", "00010", "00010",
-        ],
-        '5' => [
-            "11111", "10000", "11110", "00001", "00001", "10001", "01110",
-        ],
-        '6' => [
-            "00110", "01000", "10000", "11110", "10001", "10001", "01110",
-        ],
-        '7' => [
-            "11111", "00001", "00010", "00100", "01000", "01000", "01000",
-        ],
-        '8' => [
-            "01110", "10001", "10001", "01110", "10001", "10001", "01110",
-        ],
-        '9' => [
-            "01110", "10001", "10001", "01111", "00001", "00010", "01100",
-        ],
-        '!' => [
-            "00100", "00100", "00100", "00100", "00100", "00000", "00100",
-        ],
-        '?' => [
-            "01110", "10001", "00001", "00010", "00100", "00000", "00100",
-        ],
-        '.' => [
-            "00000", "00000", "00000", "00000", "00000", "01100", "01100",
-        ],
-        ':' => [
-            "00000", "01100", "01100", "00000", "01100", "01100", "00000",
-        ],
-        '-' => [
-            "00000", "00000", "00000", "11111", "00000", "00000", "00000",
-        ],
-        '>' => [
-            "01000", "00100", "00010", "00001", "00010", "00100", "01000",
-        ],
-        _ => return None,
-    })
-}
-
-/// How wide `text` is in pixel letters of `cell`-sized pixels.
-fn pixel_width(text: &str, cell: f32) -> f32 {
-    let n = text.chars().count() as f32;
-    (n * 6.0 - 1.0).max(0.0) * cell
-}
-
-/// `text` in pixel letters with no gaps between the pixels, centred on
-/// `cx`, its top at `top`.
-fn solid_text(p: &mut Painter, text: &str, cx: f32, top: f32, cell: f32, c: Color) {
-    let block = cell + 0.5;
-    let mut x = cx - pixel_width(text, cell) / 2.0;
-    for ch in text.chars() {
-        if let Some(rows) = glyph(ch) {
-            for (row, bits) in rows.iter().enumerate() {
-                for (col, bit) in bits.bytes().enumerate() {
-                    if bit == b'1' {
-                        p.rect(
-                            Rect::new(x + col as f32 * cell, top + row as f32 * cell, block, block),
-                            0.0,
-                            c,
-                        );
-                    }
-                }
-            }
+        Overlay::Greeting(_) => {
+            backdrop(ui.p,r,t,0.0);
+            let a=ramp(t,0.36,0.95);
+            let y=cy-35.0*u+30.0*u*(1.0-a);
+            let face=if crate::render::paint::faces().iter().any(|x|x=="Cooper Black") {"Cooper Black"} else {"Georgia"};
+            ui.p.text(title,Rect::new(r.x,y-120.0*u,r.w,160.0*u),TextStyle::new(132.0*u).face(face).weight(800.0).center(),rgba(0.85,0.98,0.16,a));
+            let b=ramp(t,0.62,1.12);
+            ui.p.text(sub,Rect::new(r.x,y+22.0*u+16.0*u*(1.0-b),r.w,48.0*u),TextStyle::new(35.0*u).weight(600.0).center(),white(b));
+            ui.p.text(prompt,Rect::new(r.x,y+108.0*u,r.w,38.0*u),TextStyle::new(18.0*u).center(),white(ramp(t,0.87,1.35)*0.76));
         }
-        x += cell * 6.0;
+        Overlay::Wake(_) => {
+            backdrop(ui.p,r,t+1.5,0.0);
+            let p=wake(t);
+            mascot(ui.p,(cx,r.y+p.y/900.0*r.h),p,u);
+            let a=ramp(t,2.44,2.74);
+            ui.p.text(touch,Rect::new(r.x,r.y+0.80*r.h+13.0*u*(1.0-a),r.w,42.0*u),TextStyle::new(23.0*u).weight(600.0).center(),white(a));
+        }
+        Overlay::Landing(_,initial) => {
+            backdrop(ui.p,r,t+2.0,ramp(t,0.15,0.72));
+            let p=landing(t,initial);
+            mascot(ui.p,(cx,r.y+p.y/900.0*r.h),p,u);
+        }
+        Overlay::Habitual(_) => {
+            let p=habitual(t);
+            mascot(ui.p,(cx,cy+(p.y-450.0)*u),p,u);
+        }
+        Overlay::Bye(_) => {
+            let target=logo.unwrap_or(Rect::new(r.x+r.w*0.14,r.bottom()-42.0*u,42.0*u,42.0*u));
+            let (ox,oy)=target.center();
+            let hop=ramp(t,0.0,0.52);
+            let x=mix(ox,cx,hop);
+            let y=mix(oy,cy,hop)-26.0*u*beat(t,0.0,0.52);
+            let squeeze=pop(t,0.40,0.58);
+            let end=ramp(t,1.03,1.68);
+            let absorb=ramp(t,0.17,1.04);
+            let scale=mix(target.w.min(target.h)/(848.0*u).max(1.0),0.595,hop)*(1.0-end).max(0.003);
+            let p=Pose {y:450.0,scale,stretch:1.0+0.22*squeeze,eye:ramp(t,0.30,0.58)*(1.0-ramp(t,0.70,1.02)),tilt:0.0,mouth:0.0,alpha:1.0-ramp(t,1.36,1.68)};
+            // Pull the actual static wallpaper inward in the shape of the
+            // mascot. Live wallpapers remain live underneath this soft field.
+            let k=mix(r.w.hypot(r.h)/550.0,0.595*u,absorb);
+            let (mx,my)=(mix(cx,x,absorb),mix(cy,y,absorb));
+            let mask:Vec<_>=BODY.iter().map(|&(px,py)|(mx+(px-518.1)*k,my+(py-517.35)*k)).collect();
+            let a=(1.0-ramp(t,0.76,1.12))*ramp(t,0.0,0.18);
+            if a>0.003 {
+                let pull=mix(1.0,0.10,absorb);
+                let area=Rect::new(mx-r.w*pull/2.0,my-r.h*pull/2.0,r.w*pull,r.h*pull);
+                let wallpaper=ui.state.wallpaper.clone();
+                ui.p.animation_mask(&mask,r,|p| {
+                    p.faded(a,|p| {
+                        if let Some((number,image))=wallpaper {
+                            p.image(0x4d45574f00000000u64 | u64::from(number),&image,area,0.0);
+                        }
+                        p.radial(x,y,r.w.hypot(r.h)*mix(0.65,0.10,absorb),&[
+                            (0.0,rgba(0.42,0.62,0.83,0.25)),(0.65,rgba(0.12,0.25,0.43,0.32)),(1.0,rgba(0.08,0.14,0.26,0.0))]);
+                    });
+                });
+            }
+            mascot(ui.p,(x,y),p,u);
+        }
+    }
+    // While an overlay is active none of the desktop controls can be hit.
+    ui.hits.clear();
+    if overlay.waiting(now) {ui.click(r,Action::StarPlay);}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    #[test]
+    fn welcome_waits_for_two_clicks() {
+        let start=Instant::now();
+        let later=start+Duration::from_secs(60);
+        let greeting=Overlay::Greeting(start);
+        assert!(!greeting.done(later));
+        let waking=greeting.advance(later);
+        assert!(matches!(waking,Overlay::Wake(_)));
+        assert!(!waking.waiting(later));
+        let idle=later+Duration::from_secs(15);
+        assert!(waking.waiting(idle));
+        let landing=waking.advance(idle);
+        assert!(landing.is_welcome() && landing.done(idle+Duration::from_secs(2)));
+    }
+    #[test]
+    fn habitual_and_manual_exit_are_finite() {
+        let start=Instant::now();
+        let end=start+Duration::from_secs(3);
+        assert!(Overlay::Habitual(start).done(end));
+        assert!(Overlay::Bye(start).done(end));
+        assert_eq!(Overlay::Habitual(start).shell_visibility(end),1.0);
+        assert_eq!(Overlay::Bye(start).shell_visibility(end),0.0);
+    }
+    #[test]
+    fn pop_rebounds_and_settles() {
+        assert!(pop(0.37,0.23,0.62)<0.0);
+        assert!(pop(0.70,0.23,0.62)>0.0);
+        assert!(pop(1.0,0.23,0.62).abs()<0.001);
     }
 }
 
-// ---- Star Play -------------------------------------------------------------
-//
-// A HUD on pure black: a frame of cut corners, glitch streaks, a grid floor
-// running at you, the countdown in a bevelled box and YES / NO as bevelled
-// buttons. White, with touches of red.
-
-/// The red of the touches.
-const RED: Color = Color::rgba(1.0, 0.16, 0.22, 1.0);
-const WHITE: Color = Color::rgba(1.0, 1.0, 1.0, 1.0);
-const BLACK: Color = Color::rgba(0.0, 0.0, 0.0, 1.0);
-
-/// A star in pixels, nine wide.
-const STAR: [&str; 9] = [
-    "000010000",
-    "000111000",
-    "000111000",
-    "111111111",
-    "011111110",
-    "001111100",
-    "001111100",
-    "011101110",
-    "110000011",
+const BODY: &[(f32, f32)] = &[
+    (299.50, 337.60),     (301.77, 324.30),     (304.28, 311.05),     (307.83, 298.03),
+    (311.88, 285.17),     (316.67, 272.55),     (322.25, 260.28),     (328.25, 248.19),
+    (335.33, 236.71),     (342.74, 225.44),     (351.00, 214.77),     (359.82, 204.58),
+    (369.12, 194.80),     (379.25, 185.90),     (389.68, 177.35),     (400.79, 169.70),
+    (412.32, 162.71),     (424.18, 156.28),     (436.60, 151.01),     (449.19, 146.20),
+    (462.17, 142.49),     (475.32, 139.54),     (488.62, 137.29),     (502.06, 136.23),
+    (515.54, 135.52),     (529.01, 136.27),     (542.46, 137.27),     (555.77, 139.50),
+    (568.96, 142.24),     (581.95, 145.90),     (594.67, 150.36),     (607.19, 155.39),
+    (619.21, 161.51),     (631.06, 167.96),     (642.23, 175.53),     (653.08, 183.52),
+    (663.39, 192.23),     (673.05, 201.63),     (682.37, 211.39),     (690.63, 222.05),
+    (698.53, 232.98),     (705.51, 244.53),     (711.74, 256.47),     (717.39, 268.73),
+    (721.78, 281.48),     (725.72, 294.38),     (728.39, 307.60),     (730.33, 320.94),
+    (731.40, 334.39),     (741.33, 337.32),     (754.81, 336.78),     (768.29, 337.31),
+    (781.69, 338.91),     (794.92, 341.54),     (807.90, 345.18),     (820.55, 349.88),
+    (832.78, 355.57),     (844.60, 362.08),     (855.97, 369.33),     (866.83, 377.35),
+    (877.21, 385.97),     (887.05, 395.19),     (896.29, 405.02),     (904.88, 415.42),
+    (912.74, 426.39),     (919.76, 437.91),     (925.96, 449.89),     (931.26, 462.29),
+    (935.63, 475.06),     (938.89, 488.15),     (940.97, 501.47),     (941.89, 514.93),
+    (941.61, 528.41),     (940.38, 541.84),     (938.10, 555.14),     (934.72, 568.19),
+    (930.19, 580.89),     (924.52, 593.13),     (917.74, 604.79),     (909.90, 615.76),
+    (901.02, 625.93),     (891.31, 635.29),     (880.86, 643.82),     (869.79, 651.52),
+    (858.19, 658.42),     (846.28, 664.75),     (834.81, 671.85),     (824.67, 680.71),
+    (816.77, 691.61),     (811.47, 704.00),     (808.29, 717.10),     (806.42, 730.46),
+    (805.23, 743.90),     (804.03, 757.34),     (802.29, 770.73),     (799.72, 783.97),
+    (796.14, 796.98),     (791.63, 809.69),     (786.30, 822.08),     (779.83, 833.91),
+    (772.24, 845.05),     (763.59, 855.40),     (753.96, 864.84),     (743.41, 873.25),
+    (732.01, 880.46),     (719.96, 886.50),     (707.37, 891.35),     (694.39, 895.00),
+    (681.13, 897.47),     (667.72, 898.80),     (654.23, 899.20),     (640.73, 899.20),
+    (627.24, 899.20),     (613.74, 899.20),     (600.25, 899.20),     (586.75, 899.20),
+    (573.26, 899.20),     (559.76, 899.20),     (546.27, 899.20),     (532.77, 899.20),
+    (519.28, 899.20),     (505.78, 899.20),     (492.28, 899.20),     (478.79, 899.20),
+    (465.29, 899.20),     (451.80, 899.20),     (438.30, 899.20),     (424.81, 899.20),
+    (411.31, 899.20),     (397.82, 899.20),     (384.32, 899.20),     (370.83, 899.20),
+    (357.33, 899.07),     (343.86, 898.38),     (330.51, 896.42),     (317.38, 893.39),
+    (304.55, 889.27),     (292.13, 884.02),     (280.25, 877.64),     (269.05, 870.11),
+    (258.74, 861.41),     (249.34, 851.74),     (240.96, 841.19),     (233.68, 829.85),
+    (227.57, 817.85),     (222.65, 805.30),     (218.93, 792.33),     (216.66, 779.02),
+    (215.64, 765.58),     (215.28, 752.10),     (215.01, 738.60),     (213.95, 725.16),
+    (211.29, 711.95),     (206.18, 699.49),     (198.45, 688.47),     (188.73, 679.14),
+    (177.93, 671.06),     (166.97, 663.19),     (156.46, 654.72),     (146.49, 645.63),
+    (137.14, 635.91),     (128.48, 625.56),     (120.63, 614.59),     (113.66, 603.04),
+    (107.67, 590.96),     (102.72, 578.42),     (98.88, 565.49),     (96.17, 552.27),
+    (94.64, 538.87),     (94.26, 525.38),     (94.87, 511.91),     (96.48, 498.51),
+    (99.08, 485.28),     (102.68, 472.28),     (107.25, 459.59),     (112.77, 447.28),
+    (119.18, 435.42),     (126.44, 424.05),     (134.49, 413.22),     (143.27, 402.98),
+    (152.73, 393.35),     (162.82, 384.39),     (173.43, 376.06),     (184.53, 368.39),
+    (196.03, 361.32),     (207.97, 355.05),     (220.28, 349.54),     (232.94, 344.86),
+    (245.93, 341.22),     (259.15, 338.54),     (272.55, 337.04),     (286.04, 336.74),
+ 
 ];
-
-/// `rows` of pixels centred on `cx`, their top at `top`.
-fn pixel_bitmap(p: &mut Painter, rows: &[&str], cx: f32, top: f32, cell: f32, c: Color) {
-    let w = rows.first().map_or(0, |row| row.len()) as f32 * cell;
-    let block = cell + 0.5;
-    for (row, bits) in rows.iter().enumerate() {
-        for (col, bit) in bits.bytes().enumerate() {
-            if bit == b'1' {
-                p.rect(
-                    Rect::new(
-                        cx - w / 2.0 + col as f32 * cell,
-                        top + row as f32 * cell,
-                        block,
-                        block,
-                    ),
-                    0.0,
-                    c,
-                );
-            }
-        }
-    }
-}
-
-/// `r` with its corners cut by `cut`: an octagon, clockwise from the top left.
-fn bevelled(r: Rect, cut: f32) -> [(f32, f32); 8] {
-    let (x0, y0, x1, y1) = (r.x, r.y, r.right(), r.bottom());
-    [
-        (x0 + cut, y0),
-        (x1 - cut, y0),
-        (x1, y0 + cut),
-        (x1, y1 - cut),
-        (x1 - cut, y1),
-        (x0 + cut, y1),
-        (x0, y1 - cut),
-        (x0, y0 + cut),
-    ]
-}
-
-/// A bevelled box: filled with `fill`, rimmed with `rim` (width, colour).
-fn bevelled_box(p: &mut Painter, r: Rect, cut: f32, fill: Color, rim: (f32, Color)) {
-    let points = bevelled(r, cut);
-    p.shape(&points, fill, fill, None);
-    let mut closed = points.to_vec();
-    closed.push(points[0]);
-    p.polyline(&closed, rim.0, rim.1);
-}
-
-/// `n` slanted stripes, `h` tall, the first starting at `x`.
-fn stripes(p: &mut Painter, x: f32, y: f32, h: f32, n: u32, c: Color) {
-    let w = h * 0.5;
-    for k in 0..n {
-        let x = x + k as f32 * h * 1.05;
-        p.shape(
-            &[
-                (x + h * 0.55, y),
-                (x + h * 0.55 + w, y),
-                (x + w, y + h),
-                (x, y + h),
-            ],
-            c,
-            c,
-            None,
-        );
-    }
-}
-
-/// How wide [`stripes`] are.
-fn stripes_width(h: f32, n: u32) -> f32 {
-    (n as f32 - 1.0) * h * 1.05 + h * 1.05
-}
-
-/// A circle's rim.
-fn ring(p: &mut Painter, cx: f32, cy: f32, radius: f32, width: f32, c: Color) {
-    let points: Vec<(f32, f32)> = (0..=36)
-        .map(|k| {
-            let a = k as f32 / 36.0 * TAU;
-            (cx + radius * a.cos(), cy + radius * a.sin())
-        })
-        .collect();
-    p.polyline(&points, width, c);
-}
-
-/// The frame of the screen: corners cut and bracketed, edges faint, red
-/// stripes by the top corners.
-fn hud_frame(p: &mut Painter, r: Rect, s: f32) {
-    let m = s * 0.03;
-    let cut = s * 0.035;
-    let lw = (s * 0.0022).max(1.5);
-    let (x0, y0, x1, y1) = (r.x + m, r.y + m, r.right() - m, r.bottom() - m);
-    let (ax, ay) = (r.w * 0.17, r.h * 0.17);
-    let bright = WHITE.with_alpha(0.8);
-    for (sx, sy) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
-        let (cx, cy) = (
-            if sx > 0.0 { x0 } else { x1 },
-            if sy > 0.0 { y0 } else { y1 },
-        );
-        p.polyline(
-            &[
-                (cx, cy + sy * ay),
-                (cx, cy + sy * cut),
-                (cx + sx * cut, cy),
-                (cx + sx * ax, cy),
-            ],
-            lw,
-            bright,
-        );
-    }
-    // The faint rest of the edges, with a gap after each bracket.
-    let faint = WHITE.with_alpha(0.22);
-    let gap = s * 0.02;
-    p.line((x0 + ax + gap, y0), (x1 - ax - gap, y0), lw * 0.7, faint);
-    p.line((x0 + ax + gap, y1), (x1 - ax - gap, y1), lw * 0.7, faint);
-    p.line((x0, y0 + ay + gap), (x0, y1 - ay - gap), lw * 0.7, faint);
-    p.line((x1, y0 + ay + gap), (x1, y1 - ay - gap), lw * 0.7, faint);
-    // Stripes: red at the top, white at the bottom.
-    let h = s * 0.016;
-    let n = 6;
-    let inset = cut + s * 0.025;
-    stripes(p, x0 + inset, y0 + s * 0.018, h, n, RED.with_alpha(0.9));
-    stripes(
-        p,
-        x1 - inset - stripes_width(h, n),
-        y0 + s * 0.018,
-        h,
-        n,
-        RED.with_alpha(0.9),
-    );
-    stripes(
-        p,
-        x0 + inset,
-        y1 - s * 0.018 - h,
-        h,
-        4,
-        WHITE.with_alpha(0.5),
-    );
-    stripes(
-        p,
-        x1 - inset - stripes_width(h, 4),
-        y1 - s * 0.018 - h,
-        h,
-        4,
-        WHITE.with_alpha(0.5),
-    );
-}
-
-/// A grid floor from `horizon` down, its lines coming at you.
-fn grid_floor(p: &mut Painter, r: Rect, horizon: f32, t: f32, speed: f32) {
-    let (cx, _) = r.center();
-    let depth = r.bottom() - horizon;
-    if depth <= 0.0 {
-        return;
-    }
-    let lw = (r.h * 0.0012).max(1.0);
-    let rows = 12;
-    let run = (t * speed).fract();
-    for k in 0..rows {
-        let z = (k as f32 + run) / rows as f32;
-        let y = horizon + depth * z * z;
-        p.line(
-            (r.x, y),
-            (r.right(), y),
-            lw,
-            WHITE.with_alpha(0.03 + 0.17 * z),
-        );
-    }
-    for k in -14..=14 {
-        let k = k as f32;
-        p.line(
-            (cx + k * r.w * 0.035, horizon),
-            (cx + k * r.w * 0.11, r.bottom()),
-            lw,
-            WHITE.with_alpha(0.12),
-        );
-    }
-    // The far end fades into black.
-    p.rect_vgradient(
-        Rect::new(r.x, horizon - 1.0, r.w, depth * 0.4),
-        0.0,
-        BLACK,
-        BLACK.with_alpha(0.0),
-    );
-}
-
-/// Short broken streaks across the screen, white and some red, jumping a
-/// few times a second.
-fn glitch_streaks(p: &mut Painter, r: Rect, s: f32, t: f32) {
-    for k in 0..22u32 {
-        let tick = (t * 6.0) as u32 * 31 + k * 7;
-        if rnd(tick, 58) < 0.3 {
-            continue;
-        }
-        let y = r.y + r.h * rnd(k, 51);
-        let len = r.w * (0.02 + 0.16 * rnd(tick, 52));
-        let edge = r.w * 0.38 * rnd(tick, 54);
-        let x = if rnd(k, 53) > 0.5 {
-            r.x + edge
-        } else {
-            r.right() - len - edge
-        };
-        let thick = s * (0.0015 + 0.005 * rnd(tick, 55));
-        let colour = if rnd(k, 56) > 0.75 { RED } else { WHITE };
-        p.rect(
-            Rect::new(x, y, len, thick),
-            0.0,
-            colour.with_alpha(0.06 + 0.3 * rnd(tick, 57)),
-        );
-    }
-}
-
-/// Lines running out from both sides of a centred thing of half-width
-/// `half` at `y`, as speed lines.
-fn side_lines(p: &mut Painter, cx: f32, y: f32, half: f32, s: f32, t: f32) {
-    let lw = (s * 0.0018).max(1.2);
-    for (k, dy) in [-0.012, 0.0, 0.012].into_iter().enumerate() {
-        let k = k as u32;
-        let len = s * (0.12 + 0.08 * rnd(k + (t * 4.0) as u32 * 5, 61));
-        let alpha = [0.45, 0.85, 0.35][k as usize];
-        for side in [-1.0f32, 1.0] {
-            let from = cx + side * (half + s * 0.02);
-            p.line(
-                (from, y + dy * s),
-                (from + side * len, y + dy * s),
-                lw,
-                WHITE.with_alpha(alpha),
-            );
-        }
-    }
-}
-
-fn star_play(ui: &mut Ui, r: Rect, t: f32, entering: Option<f32>, no: bool) {
-    match entering {
-        Some(e) => tv_off(ui, r, e, |ui| star_play_scene(ui, r, t, Some(e), no)),
-        None => {
-            star_play_scene(ui, r, t, None, no);
-            // Powering on like a tube: a line that opens to the whole screen.
-            power_on(ui, r, out_cubic(t / 0.45));
-        }
-    }
-}
-
-/// Going in, as an old television switched off: the picture squeezed into
-/// a bright line, the line into a dot, the dot gone; then the desktop.
-fn tv_off(ui: &mut Ui, r: Rect, e: f32, picture: impl FnOnce(&mut Ui)) {
-    let (cx, cy) = r.center();
-    let s = r.w.min(r.h);
-    let down = ramp(e, 0.04, 0.3);
-    let across = ramp(e, 0.3, 0.5);
-    let dot = ramp(e, 0.48, 0.68);
-    let back = ramp(e, 0.7, 0.86);
-    // Black behind it, until the desktop comes back at once.
-    ui.p.rect(r, 0.0, BLACK.with_alpha(1.0 - back));
-    // Faster and faster, as the tube lets go; brighter as it narrows.
-    let sy = (1.0 - down * down).max(0.005);
-    let sx = (1.0 - across * across).max(0.004);
-    let light = down.powf(0.7);
-    if across < 1.0 {
-        let band = Rect::new(cx - r.w * sx / 2.0, cy - r.h * sy / 2.0, r.w * sx, r.h * sy);
-        // Nothing reaches out of the narrowing picture.
-        ui.p.clip(band);
-        ui.p.push_scale_xy(sx, sy, cx, cy);
-        picture(ui);
-        ui.p.rect(r, 0.0, WHITE.with_alpha(0.92 * light));
-        ui.p.pop_transform();
-        ui.p.unclip();
-        ui.p.glow(band, 0.0, WHITE.with_alpha(light), s * 0.035);
-    }
-    // The dot, glowing, then going out.
-    if across > 0.6 && dot < 1.0 {
-        let left = 1.0 - dot;
-        ui.p.radial(
-            cx,
-            cy,
-            s * 0.06 * left.max(0.25),
-            &[
-                (0.0, WHITE.with_alpha(0.75 * left)),
-                (0.35, Color::rgba(0.85, 0.9, 1.0, 0.25 * left)),
-                (1.0, WHITE.with_alpha(0.0)),
-            ],
-        );
-        ui.p.circle(
-            cx,
-            cy,
-            s * 0.005 * (0.3 + 0.7 * left),
-            WHITE.with_alpha(left),
-        );
-    }
-}
-
-fn star_play_scene(ui: &mut Ui, r: Rect, t: f32, entering: Option<f32>, no: bool) {
-    let (cx, cy) = r.center();
-    let s = r.w.min(r.h);
-    let lw = (s * 0.0022).max(1.5);
-    let e = entering.unwrap_or(0.0);
-    let going = entering.is_some();
-    let scene = 1.0;
-    // Going in: the stars streak as the picture goes.
-    let warp = if going { out_cubic(e / 0.3) * 0.6 } else { 0.0 };
-    let horizon = cy + s * 0.25;
-
-    ui.p.faded(scene, |p| {
-        p.rect(r, 0.0, BLACK);
-        // Stars racing at you behind it all, faint; streaking, going in.
-        let speed = 0.12 + warp * 1.6;
-        let reach = (r.w * r.w + r.h * r.h).sqrt() * 0.55;
-        for i in 0..120u32 {
-            let angle = rnd(i, 1) * TAU;
-            let z = (rnd(i, 2) + t * speed * (0.6 + rnd(i, 3))).fract();
-            let depth = z * z;
-            let (dx, dy) = (angle.cos(), angle.sin());
-            let far = reach * depth;
-            let (x, y) = (cx + dx * far, cy + dy * far);
-            let size = (1.0 + 2.0 * depth) * (s / 1000.0).max(0.7);
-            let alpha = ramp(z, 0.0, 0.25) * (0.2 + 0.35 * rnd(i, 4)) * (1.0 + warp);
-            let colour = if rnd(i, 5) > 0.85 { RED } else { WHITE };
-            if warp > 0.05 {
-                let tail = reach * 0.25 * warp * depth;
-                p.line(
-                    (x - dx * tail, y - dy * tail),
-                    (x, y),
-                    size,
-                    colour.with_alpha(alpha),
-                );
-            } else {
-                p.rect(Rect::new(x, y, size, size), 0.0, colour.with_alpha(alpha));
-            }
-        }
-        grid_floor(p, r, horizon, t, 0.5 + warp * 3.0);
-        glitch_streaks(p, r, s, t);
-        hud_frame(p, r, s);
-
-        // The star and STAR PLAY dropping in, glitching: a red copy split
-        // off to one side, a faint white one to the other.
-        let arrive = out_cubic(ramp(t, 0.35, ENTRANCE));
-        let lift = (1.0 - arrive) * -s * 0.25 - warp * s * 0.05;
-        let tick = (t * 9.0) as u32;
-        let jump = if rnd(tick, 41) > 0.7 {
-            1.0 + 2.5 * rnd(tick, 42)
-        } else {
-            1.0
-        };
-        let shake = if rnd(tick, 43) > 0.85 {
-            s * 0.012 * (rnd(tick, 44) - 0.5)
-        } else {
-            0.0
-        };
-        let title = "STAR PLAY";
-        let cell = (r.w * 0.7 / (6.0 * title.len() as f32)).min(s * 0.017);
-        let title_top = cy - s * 0.29 + lift;
-        let split = cell * 0.35 * jump;
-        let star_cell = s * 0.009;
-        let star_top = title_top - star_cell * 9.0 - s * 0.035;
-        p.faded(arrive, |p| {
-            pixel_bitmap(
-                p,
-                &STAR,
-                cx - split + shake,
-                star_top,
-                star_cell,
-                RED.with_alpha(0.85),
-            );
-            pixel_bitmap(p, &STAR, cx + shake, star_top, star_cell, WHITE);
-            side_lines(
-                p,
-                cx,
-                star_top + star_cell * 4.5,
-                star_cell * 4.5 + s * 0.03,
-                s,
-                t,
-            );
-            solid_text(
-                p,
-                title,
-                cx - split + shake,
-                title_top,
-                cell,
-                RED.with_alpha(0.8),
-            );
-            solid_text(
-                p,
-                title,
-                cx + split + shake,
-                title_top,
-                cell,
-                WHITE.with_alpha(0.22),
-            );
-            solid_text(p, title, cx + shake, title_top, cell, WHITE);
-        });
-    });
-
-    // CONTINUE?, the countdown in its box, then YES (Norbanner) or NO
-    // (plain Windows): these answer the pointer and the arrows.
-    let shown = ramp(t, 0.6, ENTRANCE) * scene;
-    if shown <= 0.0 {
-        return;
-    }
-    let small = s * 0.0034;
-    let ask_cell = s * 0.0068;
-    let ask_top = cy - s * 0.135;
-    let ask = word("star_continue");
-    let left = (COUNTDOWN - (t - ENTRANCE).max(0.0)).max(0.0);
-    let seconds = left.ceil() as u32;
-    let box_r = Rect::new(cx - s * 0.13, cy - s * 0.03, s * 0.26, s * 0.095);
-    let box_cut = s * 0.022;
-    ui.p.faded(shown, |p| {
-        solid_text(p, ask, cx, ask_top, ask_cell, WHITE.with_alpha(0.92));
-        // A line to each side of the question.
-        let half = pixel_width(ask, ask_cell) / 2.0 + s * 0.025;
-        let y = ask_top + ask_cell * 3.5;
-        for side in [-1.0f32, 1.0] {
-            p.line(
-                (cx + side * half, y),
-                (cx + side * (half + s * 0.07), y),
-                lw * 0.8,
-                WHITE.with_alpha(0.6),
-            );
-        }
-
-        // The countdown, held on NO.
-        side_lines(p, cx, box_r.y + box_r.h / 2.0, box_r.w / 2.0, s, t);
-        p.glow(box_r, box_cut, WHITE.with_alpha(0.25), s * 0.012);
-        bevelled_box(
-            p,
-            box_r,
-            box_cut,
-            BLACK.with_alpha(0.88),
-            (lw * 1.3, WHITE.with_alpha(0.95)),
-        );
-        let inner = box_r.inset(s * 0.008);
-        let points = bevelled(inner, box_cut * 0.7);
-        p.polyline(
-            &[points[7], points[0], points[1]],
-            lw * 0.7,
-            WHITE.with_alpha(0.3),
-        );
-        let digit_cell = s * 0.0085;
-        let digit_top = box_r.y + (box_r.h - digit_cell * 7.0) / 2.0;
-        if no {
-            solid_text(p, "--", cx, digit_top, digit_cell, WHITE.with_alpha(0.45));
-        } else {
-            let number = seconds.max(if going { 0 } else { 1 }).to_string();
-            let w = pixel_width(&number, digit_cell);
-            solid_text(p, &number, cx - s * 0.012, digit_top, digit_cell, WHITE);
-            solid_text(
-                p,
-                "S",
-                cx - s * 0.012 + w / 2.0 + s * 0.022,
-                digit_top + digit_cell * 7.0 - small * 1.2 * 7.0,
-                small * 1.2,
-                WHITE.with_alpha(0.85),
-            );
-            // A red bar running out under the number.
-            let bar_w = (inner.w - box_cut * 2.0) * (left / COUNTDOWN);
-            p.rect(
-                Rect::new(
-                    cx - (inner.w - box_cut * 2.0) / 2.0,
-                    inner.bottom() - s * 0.006,
-                    bar_w,
-                    s * 0.0035,
-                ),
-                0.0,
-                RED,
-            );
-            solid_text(
-                p,
-                word("star_auto"),
-                cx,
-                box_r.y - s * 0.038,
-                small,
-                WHITE.with_alpha(0.55),
-            );
-        }
-    });
-
-    let bw = s * 0.29;
-    let bh = s * 0.09;
-    let top = cy + s * 0.11;
-    let gap = s * 0.035;
-    let answers = [
-        (word("star_yes"), "NORBANNER", false, cx - gap / 2.0 - bw),
-        (word("star_no"), "WINDOWS", true, cx + gap / 2.0),
-    ];
-    let label_cell = s * 0.0072;
-    let cut = s * 0.02;
-    for (label, detail, is_no, x) in answers {
-        let selected = is_no == no;
-        let b = Rect::new(x, top, bw, bh);
-        let hit = Rect::new(b.x, b.y, b.w, b.h + s * 0.04);
-        let hovered = !going && ui.hovered(hit);
-        // Chosen and going in: it flashes.
-        let flash = going && selected && ((e * 14.0) as u32).is_multiple_of(2);
-        let ink = if is_no { RED } else { WHITE };
-        ui.p.faded(shown, |p| {
-            if selected {
-                p.glow(b, cut, ink.with_alpha(0.6), s * 0.02);
-            }
-            let rim = if selected {
-                (lw * 2.0, ink)
-            } else if hovered {
-                (lw, WHITE.with_alpha(0.85))
-            } else {
-                (lw, WHITE.with_alpha(0.5))
-            };
-            bevelled_box(p, b, cut, BLACK.with_alpha(0.9), rim);
-            // A second, broken line inside the top left, as on a HUD.
-            let inner = bevelled(b.inset(s * 0.007), cut * 0.75);
-            p.polyline(
-                &[
-                    inner[6],
-                    inner[7],
-                    inner[0],
-                    (inner[0].0 + bw * 0.25, inner[0].1),
-                ],
-                lw * 0.7,
-                WHITE.with_alpha(if selected { 0.5 } else { 0.2 }),
-            );
-            let sh = s * 0.011;
-            let n = 4;
-            stripes(
-                p,
-                b.right() - cut - s * 0.012 - stripes_width(sh, n),
-                b.bottom() - s * 0.008 - sh,
-                sh,
-                n,
-                if selected {
-                    RED
-                } else {
-                    WHITE.with_alpha(0.25)
-                },
-            );
-            // The icon: a tick or a cross in a ring.
-            let (ix, iy) = (b.x + bh * 0.6, b.y + bh / 2.0);
-            let ir = bh * 0.24;
-            let icon_ink = if selected { ink } else { WHITE.with_alpha(0.6) };
-            ring(p, ix, iy, ir, lw * 1.2, icon_ink);
-            if is_no {
-                let d = ir * 0.42;
-                p.line((ix - d, iy - d), (ix + d, iy + d), lw * 1.3, icon_ink);
-                p.line((ix + d, iy - d), (ix - d, iy + d), lw * 1.3, icon_ink);
-            } else {
-                p.polyline(
-                    &[
-                        (ix - ir * 0.45, iy),
-                        (ix - ir * 0.1, iy + ir * 0.35),
-                        (ix + ir * 0.5, iy - ir * 0.35),
-                    ],
-                    lw * 1.3,
-                    icon_ink,
-                );
-            }
-            if !flash {
-                let lx = b.x + bw * 0.56;
-                let ly = b.y + (bh - label_cell * 7.0) / 2.0;
-                if selected {
-                    solid_text(
-                        p,
-                        label,
-                        lx + label_cell * 0.5,
-                        ly,
-                        label_cell,
-                        RED.with_alpha(0.55),
-                    );
-                }
-                solid_text(
-                    p,
-                    label,
-                    lx,
-                    ly,
-                    label_cell,
-                    if selected || hovered {
-                        WHITE
-                    } else {
-                        WHITE.with_alpha(0.6)
-                    },
-                );
-            }
-            solid_text(
-                p,
-                detail,
-                b.x + bw / 2.0,
-                b.bottom() + s * 0.016,
-                small,
-                WHITE.with_alpha(if selected { 0.8 } else { 0.4 }),
-            );
-        });
-        if !going {
-            ui.click(hit, Action::StarChoose(!is_no));
-        }
-    }
-}
-
-/// Powering on: black above and below a line that opens.
-fn power_on(ui: &mut Ui, r: Rect, open: f32) {
-    if open >= 1.0 {
-        return;
-    }
-    let (_, cy) = r.center();
-    let half = r.h / 2.0 * open;
-    ui.p.rect(Rect::new(r.x, r.y, r.w, cy - half - r.y), 0.0, BLACK);
-    ui.p.rect(
-        Rect::new(r.x, cy + half, r.w, r.bottom() - cy - half),
-        0.0,
-        BLACK,
-    );
-    ui.p.rect(
-        Rect::new(r.x, cy - 1.5, r.w, 3.0),
-        0.0,
-        WHITE.with_alpha(1.0 - open),
-    );
-}
-
-// ---- Game Over ---------------------------------------------------------------
-
-fn outro(ui: &mut Ui, r: Rect, t: f32, farewell: Farewell) {
-    let headline = farewell.headline();
-    let (cx, cy) = r.center();
-    let s = r.w.min(r.h);
-    let black = ramp(t, 0.0, 0.35);
-    ui.p.rect(r, 0.0, Color::rgba(0.0, 0.0, 0.0, black));
-    if black < 0.99 {
-        return;
-    }
-    // Interference changes about sixteen times a second.
-    let tick = (t * 16.0) as u32;
-    let glitching = rnd(tick, 2) > 0.55;
-    let size = s * 0.13;
-    let text_rect = Rect::new(r.x, cy - size * 0.75, r.w, size * 1.5);
-    let style = TextStyle::new(size).weight(900.0).center();
-    // The tube switches off after the words.
-    let off = ramp(t, 2.55, 2.85);
-    let shown = ramp(t, 0.35, 0.65) * (1.0 - off);
-    // Flickers while it settles.
-    let flicker = if t < 1.0 && rnd(tick, 3) < 0.35 {
-        0.25
-    } else {
-        1.0
-    };
-    let alpha = shown * flicker;
-    if alpha > 0.0 {
-        let jump = if glitching {
-            (rnd(tick, 1) - 0.5) * s * 0.025
-        } else {
-            0.0
-        };
-        let split = s * if glitching { 0.009 } else { 0.004 };
-        let at = |dx: f32| text_rect.offset(dx + jump, 0.0);
-        ui.p.text(
-            headline,
-            at(-split),
-            style,
-            Color::rgba(1.0, 0.1, 0.25, 0.75 * alpha),
-        );
-        ui.p.text(
-            headline,
-            at(split),
-            style,
-            Color::rgba(0.1, 0.9, 1.0, 0.75 * alpha),
-        );
-        ui.p.text(headline, at(0.0), style, Color::rgba(1.0, 1.0, 1.0, alpha));
-        // Slices of the words that jump sideways.
-        if glitching {
-            for j in 0..3u32 {
-                let band_h = size * (0.06 + 0.12 * rnd(tick, 10 + j));
-                let band_y = text_rect.y + rnd(tick, 20 + j) * (text_rect.h - band_h);
-                let band = Rect::new(r.x, band_y, r.w, band_h);
-                let shift = (rnd(tick, 30 + j) - 0.5) * s * 0.08;
-                ui.p.clip(band);
-                ui.p.rect(band, 0.0, Color::rgba(0.0, 0.0, 0.0, 1.0));
-                ui.p.text(
-                    headline,
-                    text_rect.offset(shift, 0.0),
-                    style,
-                    Color::rgba(1.0, 1.0, 1.0, alpha),
-                );
-                ui.p.unclip();
-            }
-        }
-        // What is happening, small, under the words.
-        let small = s * 0.022;
-        ui.p.text(
-            word(farewell.status()),
-            Rect::new(r.x, text_rect.bottom() + s * 0.02, r.w, small * 1.6),
-            TextStyle::new(small).weight(600.0).center(),
-            Color::rgba(1.0, 1.0, 1.0, 0.55 * alpha),
-        );
-        // Noise.
-        for k in 0..36u32 {
-            let w = s * (0.004 + 0.03 * rnd(tick * 64 + k, 40));
-            let h = s * 0.003;
-            ui.p.rect(
-                Rect::new(
-                    r.x + rnd(tick * 64 + k, 41) * r.w,
-                    r.y + rnd(tick * 64 + k, 42) * r.h,
-                    w,
-                    h,
-                ),
-                0.0,
-                Color::rgba(1.0, 1.0, 1.0, 0.08 + 0.25 * rnd(tick * 64 + k, 43)),
-            );
-        }
-    }
-    // Scan lines over everything while the words show.
-    if shown > 0.0 {
-        let mut y = r.y;
-        while y < r.bottom() {
-            ui.p.rect(
-                Rect::new(r.x, y, r.w, 1.0),
-                0.0,
-                Color::rgba(0.0, 0.0, 0.0, 0.35 * shown),
-            );
-            y += 4.0;
-        }
-    }
-    // Switching off: a bright line that narrows to a dot, then black.
-    let line_in = ramp(t, 2.55, 2.75);
-    if line_in > 0.0 {
-        let narrow = ramp(t, 2.8, 3.1);
-        let gone = ramp(t, 3.1, 3.3);
-        let w = r.w * (1.0 - narrow) + s * 0.01;
-        let h = size * (1.0 - line_in) + 3.0;
-        let glow = Color::rgba(0.8, 0.95, 1.0, 1.0 - gone);
-        let bar = Rect::new(cx - w / 2.0, cy - h / 2.0, w, h);
-        ui.p.glow(bar, h / 2.0, glow.with_alpha(0.6 * (1.0 - gone)), s * 0.02);
-        ui.p.rect(bar, h / 2.0, glow);
-    }
-}
+const CLOSED_L: &[(f32, f32)] = &[
+    (289.10, 719.90),     (291.89, 714.18),     (296.63, 709.97),     (302.61, 707.77),
+    (308.98, 707.37),     (315.31, 708.25),     (321.45, 710.03),     (327.54, 712.00),
+    (333.63, 713.98),     (339.72, 715.95),     (345.81, 717.92),     (351.90, 719.89),
+    (357.99, 721.86),     (364.08, 723.82),     (370.17, 725.79),     (376.26, 727.76),
+    (382.35, 729.72),     (388.44, 731.69),     (394.54, 733.65),     (400.63, 735.62),
+    (406.72, 737.58),     (412.81, 739.55),     (418.91, 741.51),     (425.00, 743.47),
+    (431.09, 745.43),     (437.18, 747.39),     (443.28, 749.35),     (449.37, 751.31),
+    (455.44, 753.34),     (461.28, 755.94),     (466.56, 759.53),     (470.20, 764.70),
+    (470.07, 770.97),     (467.00, 776.52),     (461.57, 779.77),     (455.25, 780.63),
+    (448.88, 780.16),     (442.55, 779.21),     (436.23, 778.20),     (429.92, 777.12),
+    (423.62, 775.97),     (417.33, 774.78),     (411.06, 773.52),     (404.79, 772.23),
+    (398.53, 770.89),     (392.28, 769.49),     (386.04, 768.07),     (379.82, 766.57),
+    (373.60, 765.04),     (367.40, 763.46),     (361.21, 761.82),     (355.04, 760.15),
+    (348.88, 758.38),     (342.74, 756.58),     (336.63, 754.69),     (330.54, 752.72),
+    (324.47, 750.67),     (318.46, 748.49),     (312.50, 746.16),     (306.61, 743.65),
+    (300.99, 740.60),     (295.83, 736.82),     (291.55, 732.09),     (289.03, 726.25),
+ 
+];
+const CLOSED_R: &[(f32, f32)] = &[
+    (565.40, 767.10),     (568.73, 761.69),     (573.88, 757.96),     (579.76, 755.45),
+    (585.80, 753.35),     (591.86, 751.29),     (597.91, 749.23),     (603.97, 747.16),
+    (610.02, 745.10),     (616.08, 743.04),     (622.14, 740.98),     (628.19, 738.93),
+    (634.25, 736.88),     (640.31, 734.83),     (646.37, 732.78),     (652.43, 730.74),
+    (658.50, 728.70),     (664.56, 726.66),     (670.63, 724.63),     (676.69, 722.60),
+    (682.76, 720.57),     (688.83, 718.55),     (694.90, 716.53),     (700.97, 714.52),
+    (707.05, 712.52),     (713.12, 710.52),     (719.20, 708.54),     (725.41, 707.01),
+    (731.77, 706.55),     (737.97, 707.95),     (742.68, 712.13),     (744.55, 718.17),
+    (743.83, 724.48),     (741.02, 730.19),     (736.83, 735.01),     (731.88, 739.04),
+    (726.47, 742.45),     (720.77, 745.36),     (714.89, 747.86),     (708.94, 750.21),
+    (702.94, 752.44),     (696.90, 754.52),     (690.83, 756.53),     (684.74, 758.49),
+    (678.61, 760.35),     (672.48, 762.17),     (666.34, 763.94),     (660.17, 765.65),
+    (654.00, 767.33),     (647.81, 768.95),     (641.62, 770.54),     (635.41, 772.09),
+    (629.19, 773.60),     (622.97, 775.08),     (616.73, 776.50),     (610.49, 777.90),
+    (604.24, 779.25),     (597.98, 780.55),     (591.71, 781.81),     (585.42, 783.01),
+    (579.07, 783.61),     (572.83, 782.33),     (567.49, 778.93),     (564.55, 773.36),
+ 
+];
+const OPEN_L: &[(f32, f32)] = &[
+    (276.48, 701.45),     (279.55, 693.10),     (283.22, 685.00),     (287.49, 677.20),
+    (292.40, 669.78),     (298.08, 662.93),     (304.43, 656.70),     (311.54, 651.37),
+    (319.39, 647.20),     (327.87, 644.59),     (336.62, 642.94),     (345.41, 641.60),
+    (354.28, 640.86),     (363.18, 640.76),     (372.06, 641.36),     (380.88, 642.53),
+    (389.60, 644.25),     (398.20, 646.52),     (406.65, 649.31),     (414.91, 652.62),
+    (422.91, 656.53),     (430.66, 660.91),     (438.11, 665.75),     (445.25, 671.06),
+    (452.03, 676.82),     (458.40, 683.03),     (464.37, 689.62),     (469.82, 696.66),
+    (474.36, 704.31),     (477.61, 712.58),     (479.13, 721.33),     (478.54, 730.18),
+    (475.67, 738.58),     (471.39, 746.37),     (465.76, 753.24),     (459.13, 759.16),
+    (451.85, 764.28),     (444.15, 768.74),     (436.16, 772.66),     (427.96, 776.12),
+    (419.62, 779.23),     (411.20, 782.11),     (402.67, 784.63),     (394.04, 786.80),
+    (385.33, 788.63),     (376.56, 790.12),     (367.73, 791.26),     (358.86, 792.02),
+    (349.97, 792.36),     (341.08, 792.25),     (332.20, 791.63),     (323.39, 790.41),
+    (314.70, 788.49),     (306.27, 785.65),     (298.47, 781.40),     (291.46, 775.95),
+    (285.57, 769.29),     (280.67, 761.87),     (276.98, 753.78),     (274.33, 745.30),
+    (272.71, 736.55),     (272.20, 727.67),     (272.64, 718.79),     (274.00, 710.00),
+ 
+];
+const OPEN_R: &[(f32, f32)] = &[
+    (556.46, 730.18),     (555.87, 721.33),     (557.39, 712.58),     (560.64, 704.31),
+    (565.18, 696.66),     (570.63, 689.62),     (576.60, 683.03),     (582.97, 676.82),
+    (589.75, 671.06),     (596.89, 665.75),     (604.34, 660.91),     (612.09, 656.53),
+    (620.09, 652.62),     (628.35, 649.31),     (636.80, 646.52),     (645.40, 644.25),
+    (654.12, 642.53),     (662.94, 641.36),     (671.82, 640.76),     (680.72, 640.86),
+    (689.59, 641.60),     (698.38, 642.94),     (707.13, 644.59),     (715.61, 647.20),
+    (723.46, 651.37),     (730.57, 656.70),     (736.92, 662.93),     (742.60, 669.78),
+    (747.51, 677.20),     (751.78, 685.00),     (755.45, 693.10),     (758.52, 701.45),
+    (761.00, 710.00),     (762.36, 718.79),     (762.80, 727.67),     (762.29, 736.55),
+    (760.67, 745.30),     (758.02, 753.78),     (754.33, 761.87),     (749.43, 769.29),
+    (743.54, 775.95),     (736.53, 781.40),     (728.73, 785.65),     (720.30, 788.49),
+    (711.61, 790.41),     (702.80, 791.63),     (693.92, 792.25),     (685.03, 792.36),
+    (676.14, 792.02),     (667.27, 791.26),     (658.44, 790.12),     (649.67, 788.63),
+    (640.96, 786.80),     (632.33, 784.63),     (623.80, 782.11),     (615.38, 779.23),
+    (607.04, 776.12),     (598.84, 772.66),     (590.85, 768.74),     (583.15, 764.28),
+    (575.87, 759.16),     (569.24, 753.24),     (563.61, 746.37),     (559.33, 738.58),
+ 
+];
+const SMILE_L: &[(f32, f32)] = &[
+    (281.94, 722.28),     (285.89, 716.11),     (290.42, 710.36),     (295.45, 705.03),
+    (300.92, 700.16),     (306.82, 695.81),     (313.04, 691.94),     (319.53, 688.56),
+    (326.27, 685.69),     (333.24, 683.44),     (340.32, 681.60),     (347.51, 680.18),
+    (354.79, 679.32),     (362.10, 678.90),     (369.42, 678.87),     (376.74, 679.20),
+    (384.02, 680.04),     (391.24, 681.27),     (398.40, 682.83),     (405.48, 684.72),
+    (412.41, 687.10),     (419.22, 689.80),     (425.89, 692.82),     (432.42, 696.15),
+    (438.68, 699.95),     (444.75, 704.05),     (450.59, 708.47),     (456.19, 713.19),
+    (461.36, 718.38),     (466.09, 723.98),     (470.02, 730.15),     (472.10, 737.12),
+    (470.12, 744.00),     (464.18, 747.95),     (456.90, 748.25),     (449.70, 746.94),
+    (442.68, 744.85),     (435.77, 742.40),     (428.95, 739.73),     (422.15, 736.99),
+    (415.34, 734.28),     (408.50, 731.67),     (401.58, 729.26),     (394.56, 727.16),
+    (387.42, 725.51),     (380.20, 724.27),     (372.92, 723.46),     (365.60, 723.10),
+    (358.28, 723.19),     (350.98, 723.72),     (343.72, 724.70),     (336.53, 726.13),
+    (329.45, 727.99),     (322.49, 730.28),     (315.69, 733.00),     (309.07, 736.13),
+    (302.67, 739.69),     (296.51, 743.66),     (290.38, 747.67),     (283.57, 750.30),
+    (276.46, 749.62),     (275.00, 743.00),     (276.45, 735.83),     (278.80, 728.89),
+ 
+];
+const SMILE_R: &[(f32, f32)] = &[
+    (562.90, 737.12),     (564.98, 730.15),     (568.91, 723.98),     (573.64, 718.38),
+    (578.81, 713.19),     (584.41, 708.47),     (590.25, 704.05),     (596.32, 699.95),
+    (602.58, 696.15),     (609.11, 692.82),     (615.78, 689.80),     (622.59, 687.10),
+    (629.52, 684.72),     (636.60, 682.83),     (643.76, 681.27),     (650.98, 680.04),
+    (658.26, 679.20),     (665.58, 678.87),     (672.90, 678.90),     (680.21, 679.32),
+    (687.49, 680.18),     (694.68, 681.60),     (701.76, 683.44),     (708.73, 685.69),
+    (715.47, 688.56),     (721.96, 691.94),     (728.18, 695.81),     (734.08, 700.16),
+    (739.55, 705.03),     (744.58, 710.36),     (749.11, 716.11),     (753.06, 722.28),
+    (756.20, 728.89),     (758.55, 735.83),     (760.00, 743.00),     (758.54, 749.62),
+    (751.43, 750.30),     (744.62, 747.67),     (738.49, 743.66),     (732.33, 739.69),
+    (725.93, 736.13),     (719.31, 733.00),     (712.51, 730.28),     (705.55, 727.99),
+    (698.47, 726.13),     (691.28, 724.70),     (684.02, 723.72),     (676.72, 723.19),
+    (669.40, 723.10),     (662.08, 723.46),     (654.80, 724.27),     (647.58, 725.51),
+    (640.44, 727.16),     (633.42, 729.26),     (626.50, 731.67),     (619.66, 734.28),
+    (612.85, 736.99),     (606.05, 739.73),     (599.23, 742.40),     (592.32, 744.85),
+    (585.30, 746.94),     (578.10, 748.25),     (570.82, 747.95),     (564.88, 744.00),
+ 
+];
