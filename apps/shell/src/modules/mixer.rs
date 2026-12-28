@@ -489,15 +489,19 @@ fn app_card(ui: &mut Ui, card: Rect, app: &MixerEntry) {
 
     let level = app.level.clamp(0.0, 1.0);
     let knob = thick * if hovered { 1.50 } else { 1.35 };
-    let usable = (track.w - knob * 2.0).max(0.0);
-    let kx = track.x + knob + usable * level;
+    // Hover changes ring size, not the fader's endpoints.
+    let range_inset = thick * 1.50;
+    let usable = (track.w - range_inset * 2.0).max(0.0);
+    let kx = track.x + range_inset + usable * level;
     let fill_color = if muted { pal.outline } else { pal.primary };
     let fill_w = (kx - track.x).max(thick).min(track.w);
-    ui.p.rect(
-        Rect::new(track.x, track.y, fill_w, thick),
-        thick / 2.0,
-        fill_color,
-    );
+    if level > 0.0 {
+        ui.p.rect(
+            Rect::new(track.x, track.y, fill_w, thick),
+            thick / 2.0,
+            fill_color,
+        );
+    }
     // The knob is a small ring: a soft halo, the surface, then the accent.
     ui.p.circle(kx, cy, knob + 1.2, fill_color.with_alpha(0.20));
     ui.p.circle(kx, cy, knob, pal.surface);

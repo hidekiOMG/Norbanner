@@ -244,8 +244,9 @@ impl AudioWatch {
                 f32::from(percent.min(100)) / 100.0,
                 std::ptr::null(),
             )?;
-            if percent > 0 && endpoint.GetMute()?.as_bool() {
-                endpoint.SetMute(false, std::ptr::null())?;
+            let muted = percent == 0;
+            if endpoint.GetMute()?.as_bool() != muted {
+                endpoint.SetMute(muted, std::ptr::null())?;
             }
         }
         Ok(())

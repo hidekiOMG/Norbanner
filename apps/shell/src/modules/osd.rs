@@ -67,7 +67,7 @@ pub fn size(ui: &Ctx, monitor: isize) -> (f32, f32) {
     (w, h)
 }
 
-fn slider(ui: &mut Ui, column: Rect, value: f32, glyph: char, target: Slider, scroll: Action) {
+fn slider(ui: &mut Ui, column: Rect, value: f32, display_value: f32, glyph: char, target: Slider, scroll: Action) {
     let t = *ui.t;
     let pal = *ui.pal;
     let (a, b) = (pal.primary, pal.tertiary);
@@ -77,7 +77,7 @@ fn slider(ui: &mut Ui, column: Rect, value: f32, glyph: char, target: Slider, sc
     // Percentage on top.
     let label = Rect::new(column.x, column.y, column.w, label_height(&t));
     ui.p.text(
-        &format!("{}", (value * 100.0).round() as u32),
+        &format!("{}", (display_value.clamp(0.0, 1.0) * 100.0).round() as u32),
         label,
         TextStyle::new(t.font.small).weight(600.0).center(),
         pal.on_surface,
@@ -92,9 +92,11 @@ fn slider(ui: &mut Ui, column: Rect, value: f32, glyph: char, target: Slider, sc
         t.osd_slider_height,
     );
     ui.p.rect(track, w / 2.0, pal.surface_container_highest);
-    let filled = (track.h * value).max(w);
+    let filled = w + (track.h - w).max(0.0) * value;
     let fill = Rect::new(track.x, track.bottom() - filled, w, filled);
-    ui.p.rect_gradient(fill, w / 2.0, b, a);
+    if value > 0.0 {
+        ui.p.rect_gradient(fill, w / 2.0, b, a);
+    }
     let knob_y = fill.y + w / 2.0;
     let hovered = ui.hovered(column);
     let knob = w * if hovered { 0.62 } else { 0.5 };
@@ -149,7 +151,8 @@ pub fn draw(ui: &mut Ui, rect: Rect, monitor: isize, mixer_open: bool) {
     slider(
         ui,
         column(y),
-        volume / max,
+        volume / max.max(f32::EPSILON),
+        volume,
         volume_icon(volume, muted),
         Slider::Volume,
         Action::VolumeStep(0),
@@ -168,6 +171,7 @@ pub fn draw(ui: &mut Ui, rect: Rect, monitor: isize, mixer_open: bool) {
         slider(
             ui,
             column(y),
+            brightness,
             brightness,
             glyph,
             Slider::Brightness(monitor),

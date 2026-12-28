@@ -277,6 +277,7 @@ struct CatalogueSnapshot {
 }
 
 enum Work {
+    BrowserPlayer { source: String, windows: Vec<PlayerWindow>, front: isize, toggle: bool, tab: Option<crate::player_tabs::Match> },
     Theme(u64, u32),
     /// None means the shell namespace could not be enumerated.
     Apps(Option<CatalogueSnapshot>),
@@ -1338,6 +1339,11 @@ fn player_match_rank(app_id: &str, source: &str) -> u8 {
     }
 }
 
+fn slider_fraction(offset: f32, length: f32, inset: f32) -> f32 {
+    let inset = inset.clamp(0.0, (length - 1.0).max(0.0) / 2.0);
+    ((offset - inset) / (length - 2.0 * inset).max(1.0)).clamp(0.0, 1.0)
+}
+
 fn generic_browser_source(source: &str) -> bool {
     let source = source.to_lowercase();
     let leaf = source.rsplit(['\\', '/']).next().unwrap_or_default();
@@ -1541,6 +1547,7 @@ pub struct App {
     /// yet, pressing again must not start it once more.
     app_key_launch: Option<(String, Instant)>,
     player_launch: Option<(String, Instant)>,
+    browser_player_busy: bool,
     desktops_watch: Option<RegistryWatch>,
     /// `Control Panel\Desktop`, where Windows records the wallpaper however
     /// it is changed (Settings, slideshow, Spotlight, another app).
@@ -1771,6 +1778,7 @@ impl App {
             lyrics_offsets: std::collections::HashMap::new(),
             app_key_launch: None,
             player_launch: None,
+            browser_player_busy: false,
             preview_counter: 0,
             peek: Default::default(),
             wave_running: false,
@@ -5567,17 +5575,9 @@ impl App {
                     let step = (self.config.services.audio_increment * 100.0).round() as i32;
                     let max = (self.config.services.max_volume * 100.0).round() as i32;
                     let next = (i32::from(volume.percent) + delta * step).clamp(0, max);
-                    // Changing the level unmutes, as Windows' volume keys do.
-                    if volume.muted && delta != 0 {
-                        let _ = audio.toggle_mute();
-                    }
-                    if audio.set_percent(next as u8).is_ok()
-                        && let Some(volume) = &mut self.state.volume
-                    {
-                        // At once, not when Windows reports it: quick
-                        // presses each take a step from the last one.
-                        volume.percent = next as u8;
-                        volume.muted = false;
+                    // Positive levels unmute; at zero, keep silence.
+                    if audio.set_percent(next as u8).is_ok() {
+                        self.state.volume = audio.volume();
                     }
                 }
                 self.show_osd();
@@ -6183,8 +6183,8 @@ impl App {
     /// Brings the app that is playing to the front, on whatever desktop it
     /// is. The bar can also minimize that single foreground player window.
     fn open_player(&mut self, toggle: bool) {
-        let Some((source, title)) = self.state.media.as_ref()
-            .map(|t| (t.app.clone(), t.title.clone())) else {
+        let Some((source, title, playing)) = self.state.media.as_ref()
+            .map(|t| (t.app.clone(), t.title.clone(), t.playing)) else {
             return;
         };
         if source.is_empty() {
@@ -6218,6 +6218,27 @@ impl App {
         self.close_keyboard_drawers();
         if let Some(target) = found {
             self.player_launch = None;
+            if generic_browser {
+                if self.browser_player_busy { return; }
+                self.browser_player_busy = true;
+                shell_launcher::claim_input();
+                let handles: Vec<_> = windows.iter().map(|w| w.hwnd).collect();
+                let tx = self.work_tx.clone();
+                let control = self.control.0 as isize;
+                if thread::Builder::new().name("mewons-player-tab".into()).spawn(move || {
+                    let tab = crate::player_tabs::select(&handles, &title, playing);
+                    let _ = tx.send(Work::BrowserPlayer { source, windows, front, toggle, tab });
+                    // SAFETY: Posting to a possibly destroyed window is harmless.
+                    unsafe {
+                        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                            Some(HWND(control as *mut _)), WM_WORKER, WPARAM(0), LPARAM(0),
+                        );
+                    }
+                }).is_err() {
+                    self.browser_player_busy = false;
+                }
+                return;
+            }
             if target.desktop == desktop {
                 // A generic browser session may not identify its exact
                 // window. Do not hide a potentially unrelated Chrome window
@@ -6353,17 +6374,26 @@ impl App {
     }
 
     fn slide(&mut self, drag: Drag, x: f32, y: f32) {
-        let value = if drag.horizontal {
-            (x - drag.rect.x) / drag.rect.w
+        let inset = match drag.slider {
+            Slider::Volume | Slider::Brightness(_) if !drag.horizontal => self.tokens.osd_slider_width / 2.0,
+            Slider::App(_) if drag.horizontal => 4.0 + self.tokens.osd_slider_width * 0.36 * 1.50,
+            _ => 0.0,
+        };
+        let (offset, length) = if drag.horizontal {
+            (x - drag.rect.x, drag.rect.w)
         } else {
-            (drag.rect.bottom() - y) / drag.rect.h
-        }
-        .clamp(0.0, 1.0);
+            (drag.rect.bottom() - y, drag.rect.h)
+        };
+        let value = slider_fraction(offset, length, inset);
         match drag.slider {
             Slider::Volume => {
                 if let Some(audio) = &mut self.audio {
                     let max = self.config.services.max_volume;
-                    let _ = audio.set_percent((value * max * 100.0).round() as u8);
+                    let percent = (value * max * 100.0).round() as u8;
+                    if audio.set_percent(percent).is_ok() {
+                        self.state.volume = audio.volume();
+                        self.mark_all_dirty();
+                    }
                 }
             }
             Slider::Brightness(monitor) => self.set_brightness(monitor, value),
@@ -6623,8 +6653,16 @@ impl App {
                     return;
                 };
                 let (lx, ly) = self.screens[i].to_logical(x, y);
+                let final_drag = self.screens[i].drag.take();
+                if !right && let Some(drag) = final_drag {
+                    self.slide(drag, lx, ly);
+                    let screen = &mut self.screens[i];
+                    screen.pressed = None;
+                    screen.shelf_drag = None;
+                    screen.dirty = true;
+                    return;
+                }
                 let screen = &mut self.screens[i];
-                screen.drag = None;
                 screen.shelf_drag = None;
                 let pressed = screen.pressed.take();
                 screen.dirty = true;
@@ -7338,6 +7376,45 @@ impl App {
         let now = Instant::now();
         while let Ok(work) = self.work_rx.try_recv() {
             match work {
+                Work::BrowserPlayer { source, windows, front, toggle, tab } => {
+                    self.browser_player_busy = false;
+                    if !self.state.media.as_ref().is_some_and(|t| t.app == source) {
+                        continue;
+                    }
+                    let desktop = self.state.desktops.current;
+                    let chosen = tab.and_then(|t| windows.iter().find(|w| w.hwnd == t.hwnd).copied())
+                        .or_else(|| {
+                            let mut titled = windows.iter().filter(|w| w.title_matches);
+                            let first = titled.next().copied();
+                            if first.is_some() && titled.next().is_none() {
+                                first
+                            } else if windows.len() == 1 {
+                                windows.first().copied()
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(target) = chosen {
+                        // Only minimize if the playing tab was already selected.
+                        let selected = tab.map_or(target.title_matches, |t| t.was_selected);
+                        let current_front = tracker::foreground_window();
+                        if target.desktop == desktop {
+                            if let Some(window) = player_window_to_minimize(
+                                toggle && selected && front == current_front,
+                                &[target.hwnd], current_front, target.minimized,
+                            ) {
+                                shell_launcher::minimize(&[window]);
+                            } else {
+                                shell_launcher::claim_input();
+                                shell_launcher::activate(&[target.hwnd]);
+                            }
+                        } else {
+                            shell_launcher::claim_input();
+                            self.pending_activation = Some((target.desktop, vec![target.hwnd]));
+                            desktops::go_to(target.desktop);
+                        }
+                    }
+                }
                 Work::Theme(generation, source) => {
                     if !wallpaper_result_is_current(self.wallpaper_generation, generation) {
                         continue;
@@ -7923,8 +8000,9 @@ impl App {
             // A slider let go where its release never reached us (the
             // capture taken by another window) is not held any more: it
             // would keep the control centre open.
-            if self.screens[i].drag.is_some() && !mouse_button_held() {
-                self.screens[i].drag = None;
+            if self.screens[i].drag.is_some() && !mouse_button_held() && let Some(drag) = self.screens[i].drag.take() {
+                let (x, y) = self.screens[i].to_logical(point.x - self.screens[i].rect.left, point.y - self.screens[i].rect.top);
+                self.slide(drag, x, y);
             }
             self.pointer_moved(i, logical);
         }
@@ -9103,6 +9181,16 @@ mod tests {
         assert_eq!(music_palette_source(true, Some(&song), Some(pink)), Some(0xff6699));
         song.artist.clear();
         assert_eq!(music_palette_source(true, Some(&song), Some(pink)), None);
+    }
+
+    #[test]
+    fn slider_volume_endpoints_follow_the_visible_knob() {
+        assert_eq!(slider_fraction(0.0, 100.0, 8.0), 0.0);
+        assert_eq!(slider_fraction(8.0, 100.0, 8.0), 0.0);
+        assert_eq!(slider_fraction(50.0, 100.0, 8.0), 0.5);
+        assert_eq!(slider_fraction(92.0, 100.0, 8.0), 1.0);
+        assert_eq!(slider_fraction(110.0, 100.0, 8.0), 1.0);
+        assert_eq!(slider_fraction(13.0, 200.0, 13.0), 0.0);
     }
 
     #[test]

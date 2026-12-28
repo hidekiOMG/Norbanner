@@ -39,6 +39,7 @@ mod modules;
 mod notes;
 mod pace;
 mod picker;
+mod player_tabs;
 mod popup;
 mod previews;
 mod render;
