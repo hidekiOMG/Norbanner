@@ -57,6 +57,18 @@ jobs:
           "SIGNING_POLICY=$($lane.Policy)" >> $env:GITHUB_ENV
           Write-Host "Signing lane: $($lane.Mode)"
 
+      # The old public key belongs to an unverified channel. A tag must provide
+      # Mewon's own matching Tauri keys explicitly; portable/test builds stay off.
+      - name: Configure the signed Mewon's update channel
+        if: env.SIGNING_MODE == 'Production' || env.SIGNING_MODE == 'Unsigned'
+        shell: pwsh
+        env:
+          MEWONS_UPDATE_PUBLIC_KEY: ${{ vars.MEWONS_UPDATE_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          ./scripts/Configure-MewonsUpdater.ps1
+          "MEWONS_SIGNED_UPDATES=1" >> $env:GITHUB_ENV
+
       - name: Install settings dependencies
         working-directory: apps/settings
         run: pnpm install --frozen-lockfile
@@ -325,4 +337,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create $env:GITHUB_REF_NAME (Get-ChildItem upload).FullName `
-            --latest --notes-file notes.md --title "Norbanner $env:GITHUB_REF_NAME"
+            --latest --notes-file notes.md --title "Mewon's $env:GITHUB_REF_NAME"

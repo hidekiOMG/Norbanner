@@ -212,3 +212,15 @@ test("glass drag coalesces native queries and rejects obsolete positions", async
     for (const request of requests) request.resolve();
   }
 });
+
+
+test("live glass uses physical move coordinates, including negative monitor origins", async () => {
+  const { moveCoverage, moveFrameDue } = await load("lens.ts", { ...tauri, "@tauri-apps/api/window": {} });
+  assert.deepEqual(moveCoverage({x:-1420,y:240},{x:8,y:10},{x:-1920,y:0}), {x:508,y:250});
+  assert.deepEqual(moveCoverage({x:-1410,y:241},{x:8,y:10},{x:-1920,y:0}), {x:518,y:251});
+  assert.equal(moveFrameDue(1020, 1000), false);
+  assert.equal(moveFrameDue(1030, 1000), true);
+  const app = readFileSync(path.join(source, "App.tsx"), "utf8");
+  assert.doesNotMatch(app, /className="nav-subtitle"/);
+  assert.match(app, /className="nav-title"/);
+});

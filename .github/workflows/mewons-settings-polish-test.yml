@@ -1,0 +1,64 @@
+name: Mewon's 0.2.10 - Original Settings live glass and update preparation
+on:
+  push:
+    branches: [mewons-settings-polish-0.2.10]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/settings/pnpm-lock.yaml
+      - uses: Swatinem/rust-cache@v2
+      - name: Check original Settings interface and glass movement
+        working-directory: apps/settings
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm build
+      - name: Test reversible portable installer
+        shell: pwsh
+        run: ./scripts/Test-MewonsSettingsTestInstaller.ps1
+      - name: Test original settings backend
+        run: cargo test --locked --release -p norbanner-settings
+      - name: Compile Settings only
+        run: cargo build --locked --release -p norbanner-settings
+      - name: Package checksummed Settings
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force portable | Out-Null
+          Copy-Item target/release/norbanner-settings.exe portable/
+          Copy-Item scripts/Install-MewonsSettingsTest.ps1 portable/
+          (Get-FileHash portable/norbanner-settings.exe -Algorithm SHA256).Hash + '  norbanner-settings.exe' | Set-Content -Encoding ascii portable/SHA256.txt
+          Compress-Archive -Path portable/* -DestinationPath portable-scan.zip
+      - name: Microsoft Defender scan
+        shell: pwsh
+        run: ./scripts/Assert-ReleaseAntivirus.ps1 -Path @('portable/norbanner-settings.exe','portable-scan.zip') -ReportDirectory antivirus-report
+      - name: Verification report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Mewons-Settings-Polish-Verification
+          path: antivirus-report/
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Mewons-0.2.10-Original-Settings-Polish
+          path: portable/
+          if-no-files-found: error
+          retention-days: 14

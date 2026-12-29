@@ -226,6 +226,7 @@ export interface UpdateInfo {
 }
 
 /** Resolves to the newer version available, or null when up to date. */
+export const updatesAvailable = () => invoke<boolean>("updates_available");
 export const checkUpdate = () => invoke<UpdateInfo | null>("check_update");
 export const installUpdate = () => invoke<void>("install_update");
 export const openReleaseNotes = (url: string) => invoke<void>("open_release_notes", { url });

@@ -26,7 +26,15 @@ pub const CURRENT_VERSION: u32 = 4;
 
 /// Keep pre-release builds isolated from other products' signed update channels.
 /// Enable only once Mewon has its own published manifest and signing key.
-pub const OFFICIAL_UPDATES_AVAILABLE: bool = false;
+pub const OFFICIAL_UPDATES_AVAILABLE: bool = match option_env!("MEWONS_SIGNED_UPDATES") {
+    Some(flag) => matches!(flag.as_bytes(), [b'1']),
+    None => false,
+};
+
+/// Signed installed copies only, never portable trials.
+pub fn official_updates_available() -> bool {
+    OFFICIAL_UPDATES_AVAILABLE && env::var_os("NORBANNER_CONFIG").is_none()
+}
 
 #[derive(Debug, Error)]
 pub enum ConfigError {

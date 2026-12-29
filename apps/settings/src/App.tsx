@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  checkUpdate, defaultConfig, forgetWallpaperPreview, getAutostart, installUpdate, loadConfig, loadWallpaperPreview, listFonts, logoPreview, merge,
+  checkUpdate, updatesAvailable, defaultConfig, forgetWallpaperPreview, getAutostart, installUpdate, loadConfig, loadWallpaperPreview, listFonts, logoPreview, merge,
   editDesktop, openReleaseNotes, openRepository, pickLogo, saveConfig, schemePreview, setAutostart, getShellState, setShellRunning, type ShellState,
   DESKTOP_ICON_SIZES, HOVER_EFFECTS, LYRICS_ANIMATIONS, VARIANTS, type Config, type DesktopIconSize, type HoverEffect, type LyricsAnimation, type Palette, type Patch, type UpdateInfo,
 } from "./config";
@@ -153,6 +153,7 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [wallpaper, setWallpaper] = useState<string | null>(null);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const [canUpdate, setCanUpdate] = useState(false);
   const [updateHidden, setUpdateHidden] = useState(false);
   const [checking, setChecking] = useState<"idle" | "checking" | "current" | "failed">("idle");
   const [installing, setInstalling] = useState(false);
@@ -289,7 +290,11 @@ export function App() {
   useEffect(() => {
     if (!liquid || !still || !canvas.current || !app.current) return;
     let alive = true;
-    startLens(canvas.current, app.current, latestLook.current).then((made) => {
+    const controller = new AbortController();
+    startLens(canvas.current, app.current, latestLook.current, controller.signal, () => {
+      if (!alive) return;
+      lens.current?.stop(); lens.current = null; setLensed(false);
+    }).then((made) => {
       if (!alive) { made?.stop(); return; }
       lens.current = made;
       made?.look(latestLook.current);
@@ -297,6 +302,7 @@ export function App() {
     }).catch(() => {});
     return () => {
       alive = false;
+      controller.abort();
       lens.current?.stop();
       lens.current = null;
       setLensed(false);
@@ -311,15 +317,21 @@ export function App() {
       .catch(() => setChecking("failed"));
   }, []);
 
-  // Portable releases are updated manually until Mewon's has a signed channel.
+  useEffect(() => {
+    let alive = true;
+    updatesAvailable().then((available) => { if (alive) setCanUpdate(available); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let alive = true;
     listen<{ downloaded: number; total: number | null }>("update-progress", (event) => {
+      if (!alive) return;
       const { downloaded, total } = event.payload;
       setProgress(total ? downloaded / total : null);
-    }).then((stop) => { unlisten = stop; }).catch(() => {});
-    return () => unlisten?.();
+    }).then((stop) => { if (alive) unlisten = stop; else stop(); }).catch(() => {});
+    return () => { alive = false; unlisten?.(); };
   }, []);
 
   // Ctrl+K opens the settings search from anywhere.
@@ -1245,16 +1257,16 @@ export function App() {
         </Row>
       </Card>
       <Card id="updates" title={t.updates}>
-        <Row label={t.checkUpdates} hint={t.experimentalManaged}>
-          <Toggle label={t.checkUpdates} checked={config.general.checkUpdates} disabled
+        <Row label={t.checkUpdates} hint={canUpdate ? undefined : t.experimentalManaged}>
+          <Toggle label={t.checkUpdates} checked={config.general.checkUpdates} disabled={!canUpdate}
             onChange={(checkUpdates) => change({ general: { checkUpdates } })} />
         </Row>
         <SubRow open={config.general.checkUpdates} label={t.autoUpdate}>
-          <Toggle label={t.autoUpdate} checked={config.general.autoUpdate} disabled
+          <Toggle label={t.autoUpdate} checked={config.general.autoUpdate} disabled={!canUpdate}
             onChange={(autoUpdate) => change({ general: { autoUpdate } })} />
         </SubRow>
-        <Row label={t.checkNow} hint={checking === "checking" ? t.checking : checking === "current" ? t.upToDate : checking === "failed" ? t.checkFailed : t.experimentalManaged}>
-          <button type="button" className="tonal-button" disabled onClick={checkForUpdate}>{t.checkNow}</button>
+        <Row label={t.checkNow} hint={checking === "checking" ? t.checking : checking === "current" ? t.upToDate : checking === "failed" ? t.checkFailed : canUpdate ? undefined : t.experimentalManaged}>
+          <button type="button" className="tonal-button" disabled={!canUpdate || checking === "checking" || installing} onClick={checkForUpdate}>{t.checkNow}</button>
         </Row>
       </Card>
       <div id="reset" className="danger-zone">
@@ -1290,7 +1302,6 @@ export function App() {
           <img className="nav-logo" src={mewonLogo} alt="" />
           <span className="nav-titles" data-tauri-drag-region>
             <span className="nav-title">{t.title}</span>
-            <span className="nav-subtitle">{t.subtitle}</span>
           </span>
         </div>
         {SECTIONS.map((id) => (
@@ -1309,7 +1320,6 @@ export function App() {
       <main className="content">
         <header className="content-header" data-tauri-drag-region>
           <div className="header-title" data-tauri-drag-region>
-            <span className="header-eyebrow" data-tauri-drag-region>{t.title}</span>
             <h1 data-tauri-drag-region>{sectionLabel(t, section)}</h1>
           </div>
           <div className="header-search" ref={searchWrap}>

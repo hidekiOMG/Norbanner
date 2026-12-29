@@ -13,10 +13,10 @@ mod plugins;
 mod wallpapers;
 
 use std::{
-    env, io,
+    env, fs, io,
     path::{Path, PathBuf},
     process::Command,
-    sync::Mutex,
+    sync::{Mutex, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
 
@@ -86,8 +86,7 @@ async fn set_shell_running(running: bool) -> Result<ShellState, String> {
                 if !config.is_file() || !shell.is_file() {
                     return Err("The matching portable executable or configuration is missing.".into());
                 }
-                Command::new(&shell).env("NORBANNER_CONFIG", config)
-                    .spawn().map_err(|e| e.to_string())?;
+                Command::new(&shell).spawn().map_err(|e| e.to_string())?;
             }
             (false, ShellState::Running) => {
                 let hwnd = shell_link::window().ok_or("Shell already closed.")?;
@@ -276,6 +275,42 @@ async fn set_autostart(enabled: bool) -> Result<(), String> {
     .map_err(|error| error.to_string())?
 }
 
+#[tauri::command]
+fn updates_available() -> bool {
+    norbanner_config::official_updates_available()
+}
+
+/// Preserve the running version and preferences before handing control to
+/// the signed Windows installer. The complete marker excludes partial copies.
+fn backup_before_update() -> Result<(), String> {
+    let exe = env::current_exe().map_err(|e| e.to_string())?;
+    let shell = shell_exe().map_err(|e| e.to_string())?;
+    let config = norbanner_config::default_path();
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?.as_millis();
+    let dir = norbanner_config::data_dir().join("update-recovery")
+        .join(format!("{}-{stamp}-{}", env!("CARGO_PKG_VERSION"), std::process::id()));
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for (source, name) in [(&exe, "norbanner-settings.exe"), (&shell, "norbanner.exe"), (&config, "shell.json")] {
+        if name == "shell.json" && !source.is_file() { continue; }
+        fs::copy(source, dir.join(name)).map_err(|e| format!("Could not back up {name}: {e}"))?;
+    }
+    fs::write(dir.join("complete"), b"Mewon's recovery backup").map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+static INSTALLING: AtomicBool = AtomicBool::new(false);
+struct InstallGuard;
+impl InstallGuard {
+    fn acquire() -> Result<Self, String> {
+        INSTALLING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Self).map_err(|_| "An update is already in progress.".into())
+    }
+}
+impl Drop for InstallGuard {
+    fn drop(&mut self) { INSTALLING.store(false, Ordering::Release); }
+}
+
 /// The update found by the last check, kept until the user installs it.
 #[derive(Default)]
 struct PendingUpdate(Mutex<Option<Update>>);
@@ -287,12 +322,15 @@ async fn check_update(
     app: tauri::AppHandle,
     pending: State<'_, PendingUpdate>,
 ) -> Result<Option<UpdateInfo>, String> {
-    if !norbanner_config::OFFICIAL_UPDATES_AVAILABLE || env::var_os("NORBANNER_CONFIG").is_some() {
+    if !updates_available() {
         *pending.0.lock().map_err(|error| error.to_string())? = None;
         return Ok(None);
     }
     let update = app
-        .updater()
+        .updater_builder()
+        .timeout(Duration::from_secs(60))
+        .restart_after_install(false)
+        .build()
         .map_err(|error| error.to_string())?
         .check()
         .await
@@ -621,9 +659,10 @@ async fn install_update(
     app: tauri::AppHandle,
     pending: State<'_, PendingUpdate>,
 ) -> Result<(), String> {
-    if !norbanner_config::OFFICIAL_UPDATES_AVAILABLE || env::var_os("NORBANNER_CONFIG").is_some() {
+    if !updates_available() {
         return Err("Official updates are disabled in this portable test build.".into());
     }
+    let _install = InstallGuard::acquire()?;
     // Cloned, not taken: if the download fails the user can try again.
     let update = pending
         .0
@@ -631,6 +670,7 @@ async fn install_update(
         .map_err(|error| error.to_string())?
         .clone()
         .ok_or("no hay ninguna actualización pendiente")?;
+    backup_before_update()?;
     let mut downloaded = 0u64;
     update
         .download_and_install(
@@ -653,7 +693,7 @@ const INSTALL_ARG: &str = "--install-update";
 /// version at once, telling the bubble how far it got. The installer stops
 /// and restarts the shell, whose bubble then says it was updated.
 async fn install_now(app: AppHandle) {
-    if !norbanner_config::OFFICIAL_UPDATES_AVAILABLE {
+    if !updates_available() {
         app.exit(0);
         return;
     }
@@ -671,6 +711,10 @@ async fn install_now(app: AppHandle) {
     };
     match found {
         Some(update) => {
+            let _install = match InstallGuard::acquire().and_then(|guard| { backup_before_update()?; Ok(guard) }) {
+                Ok(guard) => guard,
+                Err(error) => { eprintln!("Mewon's update: {error}"); tell("failed"); app.exit(0); return; }
+            };
             let mut got: u64 = 0;
             let mut shown = -1_i64;
             let result = update
@@ -703,7 +747,7 @@ async fn install_now(app: AppHandle) {
 /// tells the shell, whose bubble offers to install it here. Exits when
 /// there is nothing to do or anything fails: the next try is tomorrow.
 async fn update_in_background(app: AppHandle) {
-    if !norbanner_config::OFFICIAL_UPDATES_AVAILABLE {
+    if !updates_available() {
         app.exit(0);
         return;
     }
@@ -731,8 +775,14 @@ async fn update_in_background(app: AppHandle) {
     let window_opened = || app.get_webview_window("main").is_some();
     match found.filter(|_| !window_opened()) {
         Some(update) if config.general.auto_update => {
-            if let Err(error) = update.download_and_install(|_, _| {}, || {}).await {
-                eprintln!("norbanner-settings: actualización: {error}");
+            match InstallGuard::acquire().and_then(|guard| { backup_before_update()?; Ok(guard) }) {
+                Ok(_guard) => {
+                    if let Err(error) = update.download_and_install(|_, _| {}, || {}).await {
+                        eprintln!("norbanner-settings: actualización: {error}");
+                        let _ = shell_link::send("update failed");
+                    }
+                }
+                Err(error) => { eprintln!("Mewon's update: {error}"); let _ = shell_link::send("update failed"); }
             }
         }
         Some(update) => {
@@ -788,11 +838,7 @@ fn show_window(app: &AppHandle) {
 fn main() {
     let install = env::args().any(|arg| arg == INSTALL_ARG);
     let background = install || env::args().any(|arg| arg == UPDATE_ARG);
-    // Portable Settings can open independently, but never use an unrelated
-    // installation's configuration or start the official updater.
-    if background {
-        return;
-    }
+    // Detect portable installations before accepting update arguments.
     if env::var_os("NORBANNER_CONFIG").is_none()
         && let Ok(exe) = env::current_exe()
         && let Some(config) = norbanner_config::adjacent_config(&exe)
@@ -800,19 +846,24 @@ fn main() {
         // SAFETY: Before Tauri or other worker threads start.
         unsafe { env::set_var("NORBANNER_CONFIG", config); }
     }
-    if !env::var_os("NORBANNER_CONFIG").is_some_and(|path| Path::new(&path).is_file()) {
+    if background && !updates_available() { return; }
+    if env::var_os("NORBANNER_CONFIG").is_some_and(|path| !Path::new(&path).is_file()) {
         return;
     }
+    if !updates_available() && env::var_os("NORBANNER_CONFIG").is_none() { return; }
     // Opening Settings itself must not restart a deliberately stopped shell.
     let result = tauri::Builder::default()
         // First, so a second launch exits before doing anything else.
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             // The open window checks for updates itself; a background update
             // started meanwhile has nothing to do.
-            if !args
-                .iter()
-                .any(|arg| arg == UPDATE_ARG || arg == INSTALL_ARG)
-            {
+            if args.iter().any(|arg| arg == INSTALL_ARG) {
+                if !INSTALLING.load(Ordering::Acquire) {
+                    show_window(app);
+                    let _ = shell_link::send("update failed");
+                }
+            } else if !args.iter().any(|arg| arg == UPDATE_ARG)
+                && !INSTALLING.load(Ordering::Acquire) {
                 show_window(app);
             }
         }))
@@ -839,6 +890,7 @@ fn main() {
             windows_preferences,
             open_animation_settings,
             scheme_preview,
+            updates_available,
             check_update,
             install_update,
             open_release_notes,

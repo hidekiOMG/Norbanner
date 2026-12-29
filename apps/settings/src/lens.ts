@@ -94,6 +94,10 @@ void main() {
 
 export interface Look { surface: string; dark: boolean; tint: number }
 export interface Lens { look(look: Look): void; stop(): void }
+export function moveCoverage(position: { x: number; y: number }, offset: { x: number; y: number }, origin: { x: number; y: number }) {
+  return { x: position.x + offset.x - origin.x, y: position.y + offset.y - origin.y };
+}
+export function moveFrameDue(now: number, previous: number) { return now - previous >= 1000 / 40 - 0.5; }
 
 /** `#rrggbb` as three numbers from 0 to 1. */
 export function channels(hex: string): [number, number, number] {
@@ -111,7 +115,8 @@ export function coverage(x: number, y: number, w: number, h: number, imageW: num
 
 /**
  * Window move events can arrive faster than native IPC replies. Freeze draws
- * during the gesture, issue only one position request at a time once quiet,
+ * position reconciliation until the gesture settles (move events are rendered
+ * directly), issue only one position request at a time once quiet,
  * and discard any result superseded by a newer move.
  */
 export function settleWindowMoves(
@@ -163,6 +168,7 @@ function program(gl: WebGL2RenderingContext) {
     gl.compileShader(shader);
     if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) console.warn("glass:", gl.getShaderInfoLog(shader));
     gl.attachShader(made, shader);
+    gl.deleteShader(shader);
   }
   gl.linkProgram(made);
   if (gl.getProgramParameter(made, gl.LINK_STATUS)) return made;
@@ -172,18 +178,21 @@ function program(gl: WebGL2RenderingContext) {
 
 /** Puts the glass on `canvas`, for the panes of `app`. `null` when there is
  * no still wallpaper to look through, or no WebGL. */
-export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, first: Look): Promise<Lens | null> {
+export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, first: Look, signal?: AbortSignal, onUnavailable?: () => void): Promise<Lens | null> {
   // Width, height, then the pixels.
   const sent = await invoke<ArrayBuffer | number[]>("wallpaper_picture").catch(() => null);
   // Tauri's slower channel, its fallback, hands bytes over as a plain list.
   const picture = Array.isArray(sent) ? new Uint8Array(sent).buffer : sent;
-  if (!picture || picture.byteLength <= 8) return null;
+  if (signal?.aborted || !picture || picture.byteLength <= 8) return null;
+  const [initialW, initialH] = new Uint32Array(picture, 0, 2);
+  if (!initialW || !initialH || picture.byteLength !== 8 + initialW * initialH * 4) return null;
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, powerPreference: "low-power" });
   const shader = gl && program(gl);
   if (!gl || !shader) return null;
-  const [imageW, imageH] = new Uint32Array(picture, 0, 2);
+  let imageW = initialW, imageH = initialH;
   gl.useProgram(shader);
-  gl.bindVertexArray(gl.createVertexArray());
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
   const texture = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, texture);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, imageW, imageH, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(picture, 8));
@@ -200,12 +209,20 @@ export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, fir
   let frame = 0;
   let until = 0;
   let stopped = false;
-  let windowMoving = false;
+  let origin = { x: 0, y: 0 };
+  let offset = { x: 0, y: 0 };
+  let monitorId: string | null = null;
+  let positionReady = false;
+  let moveUntil = 0;
+  let lastDraw = -Infinity;
+  let geometryDirty = true;
+  let panes: { left: number; top: number; right: number; bottom: number; x: number; y: number; w: number; h: number; radius: number }[] = [];
 
   const draw = () => {
     const scale = devicePixelRatio;
     const [w, h] = [Math.round(innerWidth * scale), Math.round(innerHeight * scale)];
-    if (canvas.width !== w || canvas.height !== h) [canvas.width, canvas.height] = [w, h];
+    if (!w || !h) return;
+    if (canvas.width !== w || canvas.height !== h) { [canvas.width, canvas.height] = [w, h]; geometryDirty = true; }
     gl.viewport(0, 0, w, h);
     gl.uniform4f(cover, ...coverage(place.x, place.y, place.w, place.h, imageW, imageH));
     gl.uniform4f(ink, ...channels(look.surface), look.dark ? 1 : 0);
@@ -216,77 +233,113 @@ export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, fir
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.enable(gl.BLEND);
     gl.enable(gl.SCISSOR_TEST);
-    const page = app.querySelector(".page")?.getBoundingClientRect();
-    for (const element of app.querySelectorAll<HTMLElement>(PANES)) {
-      if (element.parentElement?.closest(PANES)) continue;
-      const r = element.getBoundingClientRect();
-      // With room for its shadow; a card, only where its page shows it.
-      let [left, top, right, bottom] = [r.left - 16, r.top - 16, r.right + 16, r.bottom + 16];
-      if (page && element.closest(".page")) [top, bottom] = [Math.max(top, page.top), Math.min(bottom, page.bottom)];
-      [left, top, right, bottom] = [Math.max(left, 0), Math.max(top, 0), Math.min(right, innerWidth), Math.min(bottom, innerHeight)];
-      if (right <= left || bottom <= top) continue;
-      gl.scissor(Math.floor(left * scale), Math.floor(h - bottom * scale), Math.ceil((right - left) * scale), Math.ceil((bottom - top) * scale));
-      gl.uniform4f(pane, (r.left + r.width / 2) * scale, (r.top + r.height / 2) * scale, (r.width / 2) * scale, (r.height / 2) * scale);
-      const radius = Number.parseFloat(getComputedStyle(element).borderTopLeftRadius) || 0;
-      gl.uniform4f(shape, Math.min(radius, r.width / 2, r.height / 2) * scale, scale, 1, h);
+    if (geometryDirty) {
+      panes = [];
+      const page = app.querySelector(".page")?.getBoundingClientRect();
+      for (const element of app.querySelectorAll<HTMLElement>(PANES)) {
+        if (element.parentElement?.closest(PANES)) continue;
+        const r = element.getBoundingClientRect();
+        let [left, top, right, bottom] = [r.left - 16, r.top - 16, r.right + 16, r.bottom + 16];
+        if (page && element.closest(".page")) [top, bottom] = [Math.max(top, page.top), Math.min(bottom, page.bottom)];
+        [left, top, right, bottom] = [Math.max(left, 0), Math.max(top, 0), Math.min(right, innerWidth), Math.min(bottom, innerHeight)];
+        if (right <= left || bottom <= top) continue;
+        const radius = Number.parseFloat(getComputedStyle(element).borderTopLeftRadius) || 0;
+        panes.push({ left, top, right, bottom, x: r.left + r.width / 2, y: r.top + r.height / 2,
+          w: r.width, h: r.height, radius: Math.min(radius, r.width / 2, r.height / 2) });
+      }
+      geometryDirty = false;
+    }
+    for (const r of panes) {
+      gl.scissor(Math.floor(r.left * scale), Math.floor(h - r.bottom * scale), Math.ceil((r.right - r.left) * scale), Math.ceil((r.bottom - r.top) * scale));
+      gl.uniform4f(pane, r.x * scale, r.y * scale, r.w / 2 * scale, r.h / 2 * scale);
+      gl.uniform4f(shape, r.radius * scale, scale, 1, h);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
   };
   const step = (now: number) => {
     frame = 0;
-    if (stopped || windowMoving) return;
+    if (stopped || document.hidden || !positionReady || gl.isContextLost()) return;
+    if (now < moveUntil && !moveFrameDue(now, lastDraw)) { frame = requestAnimationFrame(step); return; }
+    if (now < until) geometryDirty = true;
     draw();
+    lastDraw = now;
     if (now < until) frame = requestAnimationFrame(step);
   };
-  /** Draws now, and while what has just changed may still be moving. */
   const wake = (milliseconds = 0) => {
-    if (stopped || windowMoving) return;
+    if (stopped || document.hidden || !positionReady) return;
     until = Math.max(until, performance.now() + milliseconds);
     if (!frame) frame = requestAnimationFrame(step);
   };
 
   const view = getCurrentWindow();
   const locate = async (current: () => boolean) => {
-    try {
-      const [position, monitor] = await Promise.all([view.innerPosition(), currentMonitor()]);
-      if (current() && monitor) Object.assign(place, {
-        x: position.x - monitor.position.x, y: position.y - monitor.position.y,
-        w: monitor.size.width, h: monitor.size.height,
-      });
-    } finally {
-      if (current()) {
-        windowMoving = false;
-        wake();
-      }
+    const [position, outer, monitor] = await Promise.all([view.innerPosition(), view.outerPosition(), currentMonitor()]);
+    if (!current() || signal?.aborted || !monitor) return;
+    const id = `${monitor.position.x},${monitor.position.y},${monitor.size.width},${monitor.size.height}`;
+    if (monitorId !== null && monitorId !== id) {
+      const sent = await invoke<ArrayBuffer | number[]>("wallpaper_picture").catch(() => null);
+      if (!current() || signal?.aborted) return;
+      const data = Array.isArray(sent) ? new Uint8Array(sent).buffer : sent;
+      if (!data || data.byteLength <= 8) { onUnavailable?.(); return; }
+      const [w, h] = new Uint32Array(data, 0, 2);
+      if (!w || !h || data.byteLength !== 8 + w * h * 4) { onUnavailable?.(); return; }
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(data, 8));
+      gl.generateMipmap(gl.TEXTURE_2D);
+      imageW = w; imageH = h;
     }
+    monitorId = id;
+    origin = monitor.position;
+    offset = { x: position.x - outer.x, y: position.y - outer.y };
+    Object.assign(place, moveCoverage(outer, offset, origin), { w: monitor.size.width, h: monitor.size.height });
+    positionReady = true;
+    geometryDirty = true;
+    wake();
   };
-  const moves = settleWindowMoves(locate, () => {
-    windowMoving = true;
-    cancelAnimationFrame(frame);
-    frame = 0;
-    until = 0;
-  });
-  const moving = () => wake(450);
-  const scrolled = () => wake(120);
-  await locate(() => !stopped).catch(() => {});
-  const unmoved = await view.onMoved(() => moves.moved()).catch(() => () => {});
+  const moves = settleWindowMoves(locate, () => {});
+  const moving = () => { geometryDirty = true; wake(350); };
+  const scrolled = () => { geometryDirty = true; wake(90); };
+  const visibility = () => {
+    if (document.hidden) { cancelAnimationFrame(frame); frame = 0; until = 0; }
+    else { geometryDirty = true; moves.moved(); wake(); }
+  };
+  const contextLost = (event: Event) => { event.preventDefault(); cancelAnimationFrame(frame); frame = 0; onUnavailable?.(); };
+  const unmoved = await view.onMoved(({ payload: position }) => {
+    if (positionReady && !stopped) {
+      Object.assign(place, moveCoverage(position, offset, origin));
+      moveUntil = performance.now() + 130;
+      wake();
+    }
+    moves.moved();
+  }).catch(() => () => {});
+  try { await locate(() => !stopped && !signal?.aborted); } catch { /* Native blur fallback. */ }
+  if (!positionReady || signal?.aborted) {
+    moves.stop(); unmoved(); cancelAnimationFrame(frame); gl.deleteTexture(texture); gl.deleteVertexArray(vao); gl.deleteProgram(shader);
+    return null;
+  }
   const changes = new MutationObserver(moving);
   changes.observe(app, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "data-open"] });
   addEventListener("resize", moving);
+  document.addEventListener("visibilitychange", visibility);
+  canvas.addEventListener("webglcontextlost", contextLost);
   app.addEventListener("scroll", scrolled, { capture: true, passive: true });
-  wake(450);
+  wake(350);
 
   return {
     look(next) { look = next; wake(); },
     stop() {
+      if (stopped) return;
       stopped = true;
       moves.stop();
       cancelAnimationFrame(frame);
       unmoved();
       changes.disconnect();
       removeEventListener("resize", moving);
+      document.removeEventListener("visibilitychange", visibility);
+      canvas.removeEventListener("webglcontextlost", contextLost);
       app.removeEventListener("scroll", scrolled, { capture: true });
       gl.deleteTexture(texture);
+      gl.deleteVertexArray(vao);
       gl.deleteProgram(shader);
     },
   };
