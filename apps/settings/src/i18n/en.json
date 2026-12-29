@@ -268,7 +268,7 @@
   ],
   "barLogo": "Start button",
   "barLogoColor": "Button colour",
-  "barLogoColorHint": "Match the music cover while playing; returns to white when paused. Transparent images work best.",
+  "barLogoColorHint": "Adaptive follows the theme's main colour and the music cover while playing. Transparent images work best.",
   "barLogoColorAdaptive": "Adaptive",
   "barLogoColorWhite": "White",
   "barLogoColorCustom": "Custom",

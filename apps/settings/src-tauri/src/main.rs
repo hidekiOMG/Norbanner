@@ -897,6 +897,7 @@ fn main() {
             get_config,
             corners::get_settings_corners,
             corners::set_settings_corners,
+            corners::set_settings_soft_corners,
             get_shell_state,
             set_shell_running,
             default_config,

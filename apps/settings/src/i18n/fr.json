@@ -268,7 +268,7 @@
   ],
   "barLogo": "Bouton Démarrer",
   "barLogoColor": "Couleur du bouton",
-  "barLogoColorHint": "Suit la couleur de la pochette pendant la lecture, puis revient au blanc en pause. Privilégiez les images transparentes.",
+  "barLogoColorHint": "Le mode adaptatif suit la couleur principale du thème et celle de la pochette pendant la lecture. Privilégiez les images transparentes.",
   "barLogoColorAdaptive": "Adaptatif",
   "barLogoColorWhite": "Blanc",
   "barLogoColorCustom": "Personnalisé",

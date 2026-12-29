@@ -268,7 +268,7 @@
   ],
   "barLogo": "Botão Iniciar",
   "barLogoColor": "Cor do botão",
-  "barLogoColorHint": "Segue a cor da capa durante a reprodução e volta ao branco em pausa. Use imagens transparentes.",
+  "barLogoColorHint": "O modo adaptativo segue a cor principal do tema e a cor da capa durante a reprodução. Imagens transparentes funcionam melhor.",
   "barLogoColorAdaptive": "Adaptativo",
   "barLogoColorWhite": "Branco",
   "barLogoColorCustom": "Personalizado",

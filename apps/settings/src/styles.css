@@ -808,6 +808,9 @@ page::before {
 .lens { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; visibility: hidden; }
 .app[data-lens] { position: relative; isolation: isolate; background: none; }
 .app[data-lens] .lens { visibility: visible; }
+/* Compositor antialiasing over a slightly larger native clipping envelope.
+   No rim or extra blur pass, and never active with the blur fallback. */
+.app[data-lens][data-soft-corners] { clip-path: inset(0 round 14px); }
 .app[data-lens] :is(.nav, .card, .hero, .search-box, .update) { background: none; box-shadow: none; backdrop-filter: none; border-color: transparent; }
 .app[data-lens] .search-box:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--m3-primary) 60%, transparent); }
 

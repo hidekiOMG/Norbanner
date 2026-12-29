@@ -5,7 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   checkUpdate, updatesAvailable, defaultConfig, forgetWallpaperPreview, getAutostart, installUpdate, loadConfig, loadWallpaperPreview, listFonts, logoPreview, merge,
   editDesktop, openReleaseNotes, openRepository, pickLogo, saveConfig, schemePreview, setAutostart, getShellState, setShellRunning, type ShellState,
-  getSettingsCorners, setSettingsCorners, type CornerPreference,
+  getSettingsCorners, setSettingsCorners, setSettingsSoftCorners, type CornerPreference,
   DESKTOP_ICON_SIZES, HOVER_EFFECTS, LYRICS_ANIMATIONS, VARIANTS, type Config, type DesktopIconSize, type HoverEffect, type LyricsAnimation, type Palette, type Patch, type UpdateInfo,
 } from "./config";
 import { Card, ColourInput, ListEditor, Row, Segmented, Select, Slider, Stepper, SubRow, Toggle, VisualChoices } from "./controls";
@@ -154,6 +154,9 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [corners, setCorners] = useState<CornerPreference | null>(null);
   const [cornerBusy, setCornerBusy] = useState(false);
+  const [cornerApplied, setCornerApplied] = useState(false);
+  const [softEdge, setSoftEdge] = useState(false);
+  const softEdgeQueue = useRef<Promise<void>>(Promise.resolve());
   const [wallpaper, setWallpaper] = useState<string | null>(null);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [canUpdate, setCanUpdate] = useState(false);
@@ -182,8 +185,19 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    getSettingsCorners().then(value => { if (active) setCorners(value); }).catch(() => {});
-    return () => { active = false; };
+    let observed = false;
+    let unlisten: (() => void) | undefined;
+    const ready = listen<boolean>("settings-corners-shape", ({ payload }) => {
+      if (!active) return;
+      observed = true;
+      setCornerApplied(payload);
+    }).then(stop => { if (active) unlisten = stop; else stop(); }).catch(() => {});
+    ready.then(getSettingsCorners).then(value => {
+      if (!active) return;
+      setCorners(value);
+      if (!observed) setCornerApplied(value.applied);
+    }).catch(() => {});
+    return () => { active = false; unlisten?.(); };
   }, []);
   const changeCorners = (enabled: boolean) => {
     setCornerBusy(true);
@@ -304,6 +318,19 @@ export function App() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const lens = useRef<Lens | null>(null);
   const [lensed, setLensed] = useState(false);
+  // The fallback remains the native region and blur. Clip smoothly only
+  // when the real glass canvas and our own native region are available.
+  const wantsSoftEdge = lensed && cornerApplied && !!corners?.enabled;
+  useEffect(() => {
+    let active = true;
+    if (!wantsSoftEdge) setSoftEdge(false);
+    softEdgeQueue.current = softEdgeQueue.current.catch(() => {}).then(async () => {
+      if (!active) return;
+      const applied = await setSettingsSoftCorners(wantsSoftEdge);
+      if (active) setSoftEdge(applied);
+    }).catch(() => { if (active) setSoftEdge(false); });
+    return () => { active = false; };
+  }, [wantsSoftEdge]);
   const liquid = Boolean(config?.theme.liquidGlass);
   const still = liveWallpaper === "";
   const look: Look = { surface: palette?.surface ?? "#101418", dark: !lightScheme, tint: config?.theme.glassTint ?? 0.22 };
@@ -1328,7 +1355,8 @@ export function App() {
   return (
     <div className="app" ref={app} style={paletteStyle(palette)} data-mode={config.theme.mode}
       data-scheme={isLightPalette(palette) ? "light" : "dark"}
-      data-glass={liquid ? "liquid" : undefined} data-lens={lensed || undefined}>
+      data-glass={liquid ? "liquid" : undefined} data-lens={lensed || undefined}
+      data-soft-corners={(wantsSoftEdge && softEdge) || undefined}>
       {liquid ? <canvas key={wallpaper} ref={canvas} className="lens" aria-hidden="true" /> : null}
       <nav className="nav" data-tauri-drag-region>
         <div className="nav-header" data-tauri-drag-region>

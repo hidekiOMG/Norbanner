@@ -268,7 +268,7 @@
   ],
   "barLogo": "开始按钮",
   "barLogoColor": "按钮颜色",
-  "barLogoColorHint": "播放时跟随封面颜色，暂停时恢复白色。建议使用透明图片。",
+  "barLogoColorHint": "自适应模式跟随主题主色，播放音乐时跟随封面颜色。建议使用透明图片。",
   "barLogoColorAdaptive": "自适应",
   "barLogoColorWhite": "白色",
   "barLogoColorCustom": "自定义",

@@ -11,7 +11,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use serde::Serialize;
-use tauri::{WebviewWindow, WindowEvent, State};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow, WindowEvent, State};
 
 type Handle = *mut c_void;
 type Bool = i32;
@@ -135,8 +135,10 @@ fn round_shape(rect: Rect, monitor: Rect, work: Rect, dpi: u32, maximized: bool)
     let tiled = (full_height && (left || right)) || (full_width && (top || bottom)) ||
         (half_width && half_height && (left || right) && (top || bottom));
     if covers_monitor || tiled { return None; }
-    // 14 logical pixels of radius. The native region uses physical pixels.
-    let diameter = ((28 * dpi + 48) / 96) as i32;
+    // A slightly larger native envelope around the compositor's 14-DIP
+    // anti-aliased curve. The fallback region alone has subtle 11-DIP corners.
+    // The native region must not cut through the antialiased edge.
+    let diameter = ((22 * dpi + 48) / 96) as i32;
     Some(Shape { width: w, height: h, diameter: diameter.min(w).min(h) })
 }
 
@@ -235,6 +237,8 @@ struct Inner {
     system_managed: bool,
     controller: Mutex<Controller>,
     preference_write: Mutex<()>,
+    applied: AtomicBool,
+    soft_active: AtomicBool,
 }
 #[derive(Clone)]
 pub struct SettingsCorners(Arc<Inner>);
@@ -244,6 +248,7 @@ pub struct SettingsCorners(Arc<Inner>);
 pub struct CornerPreference {
     enabled: bool,
     system_managed: bool,
+    applied: bool,
 }
 impl SettingsCorners {
     pub fn new() -> Self {
@@ -256,21 +261,29 @@ impl SettingsCorners {
             system_managed: norbanner_shell::system::is_windows_11(),
             controller: Mutex::new(Controller::default()),
             preference_write: Mutex::new(()),
+            applied: AtomicBool::new(false),
+            soft_active: AtomicBool::new(false),
         }))
     }
     fn preference(&self) -> CornerPreference {
         CornerPreference {
             enabled: !self.0.system_managed && self.0.enabled.load(Ordering::Acquire),
             system_managed: self.0.system_managed,
+            applied: self.0.applied.load(Ordering::Acquire),
         }
     }
-    fn refresh(&self, hwnd: isize) {
+    fn refresh(&self, hwnd: isize, app: &AppHandle) {
         // Windows 11 already provides its own corner policy. Never layer
         // a custom region or change its compositor preferences.
         if self.0.system_managed { return; }
         // SetWindowRgn can synchronously cause window events. Skip re-entry.
-        if let Ok(mut controller) = self.0.controller.try_lock() {
+        let applied = if let Ok(mut controller) = self.0.controller.try_lock() {
             controller.refresh(hwnd, self.0.enabled.load(Ordering::Acquire));
+            controller.owned.is_some() && !controller.yielded
+        } else { return; };
+        // Only notify on changes of state, never every resize/move frame.
+        if self.0.applied.swap(applied, Ordering::AcqRel) != applied {
+            let _ = app.emit_to("main", "settings-corners-shape", applied);
         }
     }
 }
@@ -280,14 +293,20 @@ pub fn attach(window: &WebviewWindow, state: SettingsCorners) {
     let Ok(hwnd) = window.hwnd() else { return; };
     let id = hwnd.0 as isize;
     let initial = state.clone();
-    let _ = window.run_on_main_thread(move || initial.refresh(id));
+    let app = window.app_handle().clone();
+    let initial_app = app.clone();
+    let _ = window.run_on_main_thread(move || initial.refresh(id, &initial_app));
     window.on_window_event(move |event| match event {
         WindowEvent::Resized(_) | WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Focused(true) => {
-            state.refresh(id);
+            state.refresh(id, &app);
         }
         WindowEvent::Destroyed => {
             if let Ok(mut controller) = state.0.controller.try_lock() {
-                if controller.hwnd == id { *controller = Controller::default(); }
+                if controller.hwnd == id {
+                    *controller = Controller::default();
+                    state.0.applied.store(false, Ordering::Release);
+                    state.0.soft_active.store(false, Ordering::Release);
+                }
             }
         }
         _ => {}
@@ -310,8 +329,29 @@ pub async fn set_settings_corners(window: WebviewWindow, state: State<'_, Settin
         state.0.enabled.store(enabled, Ordering::Release);
     }
     let update = state.inner().clone();
-    window.run_on_main_thread(move || update.refresh(hwnd)).map_err(|e| e.to_string())?;
+    let app = window.app_handle().clone();
+    window.run_on_main_thread(move || update.refresh(hwnd, &app)).map_err(|e| e.to_string())?;
     Ok(state.preference())
+}
+
+/// The WebGL glass already draws an opaque, blurred wallpaper. Only then,
+/// and only while our own region is applied, remove redundant native blur
+/// so the compositor's transparent antialiased corner pixels stay clear.
+/// If the lens is unavailable, immediately retain/restore native blur.
+#[tauri::command]
+pub async fn set_settings_soft_corners(window: WebviewWindow, state: State<'_, SettingsCorners>, enabled: bool) -> Result<bool, String> {
+    if window.label() != "main" || state.0.system_managed { return Ok(false); }
+    let active = enabled && state.0.enabled.load(Ordering::Acquire) && state.0.applied.load(Ordering::Acquire);
+    if active != state.0.soft_active.load(Ordering::Acquire) {
+        let effects: Option<tauri::utils::config::WindowEffectsConfig> = if active {
+            None
+        } else {
+            Some(tauri::window::EffectsBuilder::new().effect(tauri::window::Effect::Blur).build())
+        };
+        window.set_effects(effects).map_err(|e| e.to_string())?;
+        state.0.soft_active.store(active, Ordering::Release);
+    }
+    Ok(active)
 }
 
 #[cfg(test)]
@@ -325,8 +365,8 @@ mod tests {
         let monitor = r(0, 0, 1920, 1080);
         let work = r(0, 0, 1920, 1040);
         assert_eq!(round_shape(r(40, 60, 820, 620), monitor, work, 96, false),
-            Some(Shape { width: 780, height: 560, diameter: 28 }));
-        assert_eq!(round_shape(r(40, 60, 820, 620), monitor, work, 144, false).map(|s| s.diameter), Some(42));
+            Some(Shape { width: 780, height: 560, diameter: 22 }));
+        assert_eq!(round_shape(r(40, 60, 820, 620), monitor, work, 144, false).map(|s| s.diameter), Some(33));
         assert_eq!(round_shape(work, monitor, work, 96, true), None);
         assert_eq!(round_shape(monitor, monitor, work, 96, false), None);
         assert_eq!(round_shape(r(0, 0, 960, 1040), monitor, work, 96, false), None);
