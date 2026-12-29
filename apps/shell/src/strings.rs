@@ -990,6 +990,9 @@ const WORDS: &[(&str, [&str; 4])] = &[
     ),
     ("group_files", ["Files", "Archivos", "Fichiers", "Arquivos"]),
     ("group_system", ["System", "Sistema", "Système", "Sistema"]),
+    ("category_reset_name", ["Restore original name", "Restaurar nombre original", "Rétablir le nom d’origine", "Restaurar nome original"]),
+    ("category_type_name", ["Type a new name", "Escribe un nombre nuevo", "Saisir un nouveau nom", "Digite um novo nome"]),
+    ("category_save_name", ["Save category name", "Guardar nombre de la categoría", "Enregistrer le nom de la catégorie", "Salvar nome da categoria"]),
     (
         "organize",
         ["Organize", "Organizar", "Organiser", "Organizar"],

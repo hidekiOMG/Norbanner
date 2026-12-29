@@ -1,7 +1,7 @@
-name: Mewon's 0.2.10 - Settings window frame polish
+name: Mewon's 0.2.10 - Desktop detail polish
 on:
   push:
-    branches: [mewons-settings-polish-0.2.10]
+    branches: [mewons-desktop-detail-polish-0.2.10]
   workflow_dispatch:
 permissions:
   contents: read
@@ -60,6 +60,15 @@ jobs:
           cargo test --locked --release -p norbanner modules::overlay::tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner live_wallpaper::tests
+      - name: Test category labels and icon sizing
+        run: |
+          cargo test --locked --release -p norbanner-config desktop_category_polish
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner desktop_category_polish
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner bar_logo_size
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner bar_app_icon_sizes
       - name: Compile matching shell and Settings
         run: cargo build --locked --release -p norbanner -p norbanner-settings
       - name: Package checksummed shell and Settings
@@ -79,13 +88,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Settings-Frame-Polish-Verification
+          name: Mewons-Desktop-Detail-Polish-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Settings-Frame-Polish
+          name: Mewons-0.2.10-Desktop-Detail-Polish
           path: portable/
           if-no-files-found: error
           retention-days: 14

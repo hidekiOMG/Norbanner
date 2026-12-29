@@ -82,6 +82,8 @@ export interface Config {
     logoKind?: "mewon" | "windows" | "custom" | null;
     /** Artwork scale only; the launcher's click target does not shrink. */
     logoSize?: "small" | "medium" | "large";
+    /** Running and pinned app artwork, independent of the start button. */
+    appIconSize?: "small" | "medium" | "large";
     logoColorMode?: "adaptive" | "white" | "custom" | "original";
     logoColor?: string;
     showOnHover: boolean;

@@ -383,6 +383,12 @@ impl DeskGroup {
         }
     }
 
+    /// Display name only: the original key remains stable for assignments.
+    pub fn display_label(self, setting: Option<&norbanner_config::FenceSetting>) -> &str {
+        setting.map(|s| s.title.as_str()).filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.label())
+    }
+
     pub fn glyph(self) -> char {
         match self {
             Self::App(category) => category.glyph(),
@@ -466,6 +472,18 @@ fn contains_word(name: &str, word: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_category_polish_custom_label_keeps_original_group() {
+        let group = DeskGroup::App(Category::Games);
+        let mut setting = norbanner_config::FenceSetting::default();
+        assert_eq!(group.display_label(Some(&setting)), group.label());
+        setting.set_title("Mis juegos");
+        assert_eq!(group.display_label(Some(&setting)), "Mis juegos");
+        assert_eq!(DeskGroup::from_key(group.key()), Some(group));
+        setting.set_title("");
+        assert_eq!(group.display_label(Some(&setting)), group.label());
+    }
 
     #[test]
     fn common_apps_land_where_expected() {

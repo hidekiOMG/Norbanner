@@ -732,8 +732,9 @@ fn draw_fence(ui: &mut Ui, fence: &Fence, bounds: Rect, palettes: (Palette, Pale
     let style = TextStyle::new(13.0 * scale).weight(650.0);
     let count = fence.count.to_string();
     let (cw, _) = ui.p.measure(&count, style);
-    // Readable over whatever the box shows: the dark or the light palette,
-    // whichever stands out from the wallpaper under the title.
+    // Glass is tinted by the theme. Sample the raw wallpaper only when
+    // there is no surface at all; otherwise its brightness can choose
+    // black text for a dark glass header.
     let (theme_p, other_p, dark) = palettes;
     let (dark_p, light_p) = if dark {
         (theme_p, other_p)
@@ -741,16 +742,19 @@ fn draw_fence(ui: &mut Ui, fence: &Fence, bounds: Rect, palettes: (Palette, Pale
         (other_p, theme_p)
     };
     let moving = !crate::ui::still_wallpaper(ui.config, ui.state);
-    let ink = if moving && fence.background == "none" {
+    let ink = if fence.background == "dark" {
         dark_p.on_surface
-    } else if moving || fence.background == "solid" {
-        // Over the theme's own colour, whole or as a veil.
-        p.on_surface
+    } else if fence.background != "none" {
+        // Keep the title, count and arrow consistent with the actual glass
+        // theme (light text on dark glass, dark text on light glass).
+        theme_p.on_surface
+    } else if moving {
+        dark_p.on_surface
     } else {
         match backdrop_luma(ui, bounds, head) {
             Some(l) if l < 0.55 => dark_p.on_surface,
             Some(_) => light_p.on_surface,
-            None => p.on_surface,
+            None => theme_p.on_surface,
         }
     };
     let soft = ink.with_alpha(0.75);

@@ -331,6 +331,16 @@ pub enum BarLogoSize {
     Large,
 }
 
+/// Size of the running and pinned app artwork; bar slots stay fixed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BarAppIconSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
 /// Colour of the start button, independently of its image and hit target.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -359,6 +369,7 @@ section!(
         /// None preserves the behavior of configurations from older builds.
         logo_kind: Option<BarLogoKind> = None,
         logo_size: BarLogoSize = BarLogoSize::Medium,
+        app_icon_size: BarAppIconSize = BarAppIconSize::Medium,
         logo_color_mode: BarLogoColorMode = BarLogoColorMode::Adaptive,
         logo_color: String = "#ffffff".to_owned(),
         show_on_hover: bool = true,
@@ -842,6 +853,9 @@ pub fn widget_size(kind: &str, style: &str) -> (f32, f32) {
 section!(
     /// A category box on the desktop, as the user left it.
     FenceSetting {
+        /// Optional custom header; the category key and membership never change.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        title: String = String::new(),
         /// Top-left corner as a fraction of the screen; below 0 the shell
         /// places it.
         x: f32 = -1.0,
@@ -961,6 +975,14 @@ section!(
         widgets: Vec<Widget> = classic_desktop_theme().widgets.clone(),
     }
 );
+
+impl FenceSetting {
+    /// Keep a single-line, bounded label; empty restores the translated default.
+    pub fn set_title(&mut self, title: &str) {
+        self.title = title.trim().chars().filter(|c| !c.is_control()).take(48)
+            .collect::<String>().trim().to_owned();
+    }
+}
 
 impl Desktop {
     /// The desktop icon image size selected by the user, in logical pixels.
@@ -1159,6 +1181,10 @@ impl Config {
             self.desktop.icon_size = "medium".into();
         }
         self.desktop.custom_icon_size = self.desktop.custom_icon_size.clamp(16, 64);
+        for fence in self.desktop.fences.values_mut() {
+            let title = std::mem::take(&mut fence.title);
+            fence.set_title(&title);
+        }
         if !matches!(self.desktop.arrange.as_str(), "free" | "categories") {
             self.desktop.arrange = "free".into();
         }
@@ -1748,6 +1774,30 @@ mod tests {
             assert_eq!(config.bar.logo, "custom.png");
             assert_eq!(serde_json::to_value(config).unwrap()["bar"]["logoSize"], name);
         }
+    }
+
+    #[test]
+    fn desktop_category_polish_config_round_trip() {
+        let mut old: Config = serde_json::from_value(serde_json::json!({
+            "desktop": {"fences": {"games": {"collapsed": true, "columns": 3}}}
+        })).unwrap();
+        assert_eq!(old.bar.app_icon_size, BarAppIconSize::Medium);
+        let group = old.desktop.fences.get_mut("games").unwrap();
+        assert!(group.title.is_empty());
+        group.set_title("  Mis juegos  ");
+        assert!(group.collapsed);
+        assert_eq!(group.columns, 3);
+        old.bar.app_icon_size = BarAppIconSize::Large;
+        let json = serde_json::to_value(old).unwrap();
+        assert_eq!(json["bar"]["appIconSize"], "large");
+        assert_eq!(json["desktop"]["fences"]["games"]["title"], "Mis juegos");
+        let saved: Config = serde_json::from_value(json).unwrap();
+        assert_eq!(saved.desktop.fences["games"].title, "Mis juegos");
+        let mut title = FenceSetting::default();
+        title.set_title(&"é".repeat(80));
+        assert_eq!(title.title.chars().count(), 48);
+        title.set_title("   ");
+        assert!(title.title.is_empty());
     }
 
     #[test]

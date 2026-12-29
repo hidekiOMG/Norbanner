@@ -425,7 +425,7 @@ impl App {
             }
             fences.push(Fence {
                 rect,
-                title: g.group.label().to_string(),
+                title: g.group.display_label(Some(&g.setting)).to_string(),
                 glyph: g.group.glyph(),
                 key: g.group.key(),
                 count: g.members.len(),
@@ -543,6 +543,14 @@ impl App {
         self.mark_desks_dirty();
     }
 
+    pub(super) fn rename_fence(&mut self, key: &str, title: &str) {
+        // Only known categories can be renamed. Their automatic grouping and
+        // all existing icon assignments and positions are left unchanged.
+        if DeskGroup::from_key(key).is_some() {
+            self.edit_fence(key, |f| f.set_title(title));
+        }
+    }
+
     pub(super) fn save_fences(&mut self) {
         let fences = self.config.desktop.fences.clone();
         self.save_config(|c| c.desktop.fences = fences);
@@ -641,7 +649,7 @@ impl App {
                 Entry::Check(900 + n, label, setting.columns == n)
             })
             .collect();
-        let entries = vec![
+        let mut entries = vec![
             Entry::SubIcon(word("columns").into(), crate::icons::APPS, columns),
             Entry::SubIcon(
                 word("background").into(),
@@ -691,6 +699,10 @@ impl App {
             Entry::Separator,
             self.organize_entry(),
         ];
+        entries.insert(0, Entry::Icon(914, word("folder_rename").into(), crate::icons::EDIT));
+        if !setting.title.is_empty() {
+            entries.insert(1, Entry::Icon(915, word("category_reset_name").into(), crate::icons::CACHED));
+        }
         let Some(chosen) =
             crate::menu::show_entries(self.menu_ctx(), self.desks[i].hwnd, at.0, at.1, &entries)
         else {
@@ -705,6 +717,11 @@ impl App {
             }),
             912 => self.edit_fence(key, |f| f.locked = !f.locked),
             913 => self.edit_fence(key, |f| f.auto_hide = !f.auto_hide),
+            914 => {
+                // Reuse the existing launcher text entry; no new window or process.
+                self.open_launcher_at(&format!("category {key} "));
+            }
+            915 => self.rename_fence(key, ""),
             n @ 920..=925 => self.edit_fence(key, |f| {
                 f.background = ["glass", "liquid", "frosted", "dark", "solid", "none"]
                     [(n - 920) as usize]
@@ -1079,7 +1096,11 @@ impl App {
             let mut groups: Vec<Entry> = DESK_GROUPS
                 .iter()
                 .enumerate()
-                .map(|(n, g)| Entry::Icon(800 + n as u32, g.label().into(), g.glyph()))
+                .map(|(n, g)| Entry::Icon(
+                    800 + n as u32,
+                    g.display_label(self.config.desktop.fences.get(g.key())).into(),
+                    g.glyph(),
+                ))
                 .collect();
             groups.push(Entry::Separator);
             groups.push(Entry::Icon(

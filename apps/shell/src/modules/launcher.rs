@@ -974,6 +974,27 @@ fn commands(rest: &str, config: &Config) -> Vec<Item> {
                 )
             }];
         }
+        // Opened from the desktop category menu. The stable key is part of
+        // the command, not mutable global state that can survive cancellation.
+        (name, Some(argument)) if name == "category" => {
+            let (key, title) = split_command(argument);
+            let Some(group) = super::categories::DeskGroup::from_key(&key) else {
+                return Vec::new();
+            };
+            let mut setting = norbanner_config::FenceSetting::default();
+            setting.set_title(title.unwrap_or(""));
+            let current = group.display_label(config.desktop.fences.get(group.key()));
+            return vec![if setting.title.is_empty() {
+                command(word("category_type_name"), current, icons::EDIT,
+                    Kind::Complete(format!("category {} ", group.key())))
+            } else {
+                command(&setting.title, word("category_save_name"), icons::EDIT,
+                    Kind::Run(Action::RenameDeskCategory {
+                        key: group.key().into(),
+                        title: setting.title.clone(),
+                    }))
+            }];
+        }
         (name, Some(argument)) if name == "variant" => {
             return norbanner_theme::Variant::ALL
                 .iter()
@@ -1922,6 +1943,18 @@ mod tests {
         launcher.refresh(&[], &config);
         assert!(launcher.home && launcher.gallery.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn desktop_category_polish_rename_command_uses_stable_key() {
+        let config = Config::default();
+        let items = commands("category games Mis juegos", &config);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, Kind::Run(Action::RenameDeskCategory {
+            key: "games".into(), title: "Mis juegos".into(),
+        }));
+        assert!(matches!(commands("category games ", &config)[0].kind, Kind::Complete(_)));
+        assert!(commands("category invalid Test", &config).is_empty());
     }
 
     #[test]

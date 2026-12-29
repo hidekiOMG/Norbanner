@@ -171,6 +171,8 @@ pub enum Action {
     OpenFolder(usize),
     /// Makes an app folder with this name (or renames the one asked for).
     CreateFolder(String),
+    /// Changes only an existing desktop category label.
+    RenameDeskCategory { key: String, title: String },
     /// Something done to the desktop's widgets.
     Desk(Desk),
     CalendarMonth(i32),

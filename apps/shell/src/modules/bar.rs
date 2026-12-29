@@ -787,10 +787,18 @@ static EQ_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 /// Change only the artwork, not its reserved slot or hit region.
 fn logo_scale(size: norbanner_config::BarLogoSize, hovered: bool, mewon: bool) -> f32 {
     use norbanner_config::BarLogoSize::*;
-    // Mewon's more rounded silhouette reads smaller than the classic icon.
-    // Give only its Large option more room, without changing the click target.
-    if mewon && size == Large {
-        return if hovered { 0.98 } else { 0.90 };
+    // The mascot has more transparent space than the Windows artwork.
+    // Its old Medium is now Small; its old Large is now Medium.
+    // Keep Windows and custom artwork exactly as before.
+    if mewon {
+        return match (size, hovered) {
+            (Small, false) => 0.70,
+            (Small, true) => 0.70 * (0.92 / 0.82),
+            (Medium, false) => 0.90,
+            (Medium, true) => 0.98,
+            (Large, false) => 0.97,
+            (Large, true) => 1.0,
+        };
     }
     let base = match size {
         Small => 0.55,
@@ -896,6 +904,19 @@ fn visible_desktops(apps: &Apps) -> Vec<usize> {
         .filter(|(_, apps)| !apps.is_empty())
         .map(|(i, _)| i)
         .collect()
+}
+
+/// Inset of only the app artwork within its existing clickable tile.
+fn app_icon_inset(size: norbanner_config::BarAppIconSize, hovered: bool) -> f32 {
+    use norbanner_config::BarAppIconSize::*;
+    match (size, hovered) {
+        (Small, false) => 0.19,
+        (Small, true) => 0.15,
+        (Medium, false) => 0.10,
+        (Medium, true) => 0.06,
+        (Large, false) => 0.025,
+        (Large, true) => 0.0,
+    }
 }
 
 /// Side of one app tile in a workspace.
@@ -1103,7 +1124,7 @@ fn workspaces(
             ui.p.rect(tile, side * 0.24, pal.on_surface.with_alpha(0.07));
         }
         let hovered = ui.button(tile, side * 0.24, pal.on_surface, action);
-        let icon = tile.inset(side * if hovered { 0.06 } else { 0.1 });
+        let icon = tile.inset(side * app_icon_inset(ui.config.bar.app_icon_size, hovered));
         // Pinned apps that are not open are dimmed a little, and those on
         // other workspaces more.
         let opacity = match (open, here) {
@@ -1957,12 +1978,27 @@ mod tests {
                 assert!(logo_scale(Medium, hovered, mewon) < logo_scale(Large, hovered, mewon));
                 assert!(logo_scale(Large, hovered, mewon) <= 1.0);
             }
-            assert_eq!(logo_scale(Small, hovered, true), logo_scale(Small, hovered, false));
-            assert_eq!(logo_scale(Medium, hovered, true), logo_scale(Medium, hovered, false));
+            assert_eq!(logo_scale(Small, hovered, true), logo_scale(Medium, hovered, false));
+            assert!(logo_scale(Medium, hovered, true) > logo_scale(Medium, hovered, false));
             assert!(logo_scale(Large, hovered, true) > logo_scale(Large, hovered, false));
         }
         assert_eq!(logo_scale(Large, false, false), 0.82);
-        assert_eq!(logo_scale(Large, false, true), 0.90);
+        assert_eq!(logo_scale(Medium, false, true), 0.90);
+        assert_eq!(logo_scale(Large, false, true), 0.97);
+    }
+
+    #[test]
+    fn bar_app_icon_sizes_preserve_medium_and_fit_the_tile() {
+        use norbanner_config::BarAppIconSize::*;
+        for hover in [false, true] {
+            let small = app_icon_inset(Small, hover);
+            let medium = app_icon_inset(Medium, hover);
+            let large = app_icon_inset(Large, hover);
+            assert!(small > medium && medium > large);
+            assert!(large >= 0.0 && small < 0.5);
+        }
+        assert_eq!(app_icon_inset(Medium, false), 0.10);
+        assert_eq!(app_icon_inset(Medium, true), 0.06);
     }
 
     #[test]

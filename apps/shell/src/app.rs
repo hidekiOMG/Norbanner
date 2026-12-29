@@ -6279,6 +6279,11 @@ impl App {
                 self.close_keyboard_drawers();
                 self.mark_all_dirty();
             }
+            Action::RenameDeskCategory { key, title } => {
+                self.rename_fence(&key, &title);
+                self.close_keyboard_drawers();
+                self.mark_desks_dirty();
+            }
             Action::Desk(action) => self.desk_perform(action),
             Action::CalendarMonth(delta) => {
                 for screen in &mut self.screens {

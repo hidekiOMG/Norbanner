@@ -274,6 +274,7 @@
   "barLogoColorCustom": "Personnalisé",
   "barLogoColorOriginal": "Original",
   "barLogoSize": "Taille du bouton Démarrer",
+  "barAppIconSize": "Taille des icônes des applications",
   "barLogoSizeSmall": "Petit",
   "barLogoSizeMedium": "Moyen",
   "barLogoSizeLarge": "Grand",

@@ -274,6 +274,7 @@
   "barLogoColorCustom": "Custom",
   "barLogoColorOriginal": "Original",
   "barLogoSize": "Start button size",
+  "barAppIconSize": "App icon size",
   "barLogoSizeSmall": "Small",
   "barLogoSizeMedium": "Medium",
   "barLogoSizeLarge": "Large",

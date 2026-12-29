@@ -550,6 +550,7 @@ export function App() {
     { section: "bar", label: t.barLogoColor, target: "bar-logo", keywords: "start button color colour neon inicio color música" },
     { section: "bar", label: t.barLogoSize, target: "bar-logo", keywords: "start button size inicio tamaño" },
     { section: "bar", label: t.barEntries, target: "bar-elements", keywords: "bar items elementos iconos" },
+    { section: "bar", label: t.barAppIconSize, available: hasBarEntry("workspaces"), target: "bar-app-icon-size", keywords: "app icon size tamaño iconos aplicaciones barra" },
     { section: "bar", label: t.workspaces, available: hasBarEntry("workspaces"), target: "bar-workspaces", keywords: "workspaces escritorios spaces" },
     { section: "bar", label: t.clock, target: "bar-clock", keywords: "clock reloj hora time" },
     { section: "bar", label: t.statusIcons, available: statusEnabled, target: "bar-status", keywords: "status icons estado iconos wifi bluetooth bateria" },
@@ -1052,6 +1053,16 @@ export function App() {
         </div>
       </Card>
       <Card id="bar-elements" title={t.barEntries}>
+        {hasBarEntry("workspaces") && <Row id="bar-app-icon-size" label={t.barAppIconSize}>
+            <Segmented<"small" | "medium" | "large"> label={t.barAppIconSize}
+              value={config.bar.appIconSize ?? "medium"}
+              options={[
+                { value: "small", label: t.barLogoSizeSmall },
+                { value: "medium", label: t.barLogoSizeMedium },
+                { value: "large", label: t.barLogoSizeLarge },
+              ]}
+              onChange={(appIconSize) => change({ bar: { appIconSize } })} />
+        </Row>}
         <ListEditor items={barItems} names={entryNames} upLabel={t.moveUp} downLabel={t.moveDown}
           onChange={(entries) => change({ bar: { entries: mergeVisibleBarEntries(config.bar.entries, entries, showPowerPosition) } })} />
         {config.session.enabled && statusEnabled ? (
