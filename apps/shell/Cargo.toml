@@ -1,5 +1,6 @@
 [package]
 name = "norbanner"
+default-run = "norbanner"
 description = "A Caelestia-style desktop shell for Windows"
 version.workspace = true
 edition.workspace = true

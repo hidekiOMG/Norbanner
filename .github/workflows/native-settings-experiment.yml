@@ -1,0 +1,50 @@
+name: Mewon's 0.2.10 - Native Settings experiment
+
+on:
+  push:
+    branches: [mewons-native-settings-experiment]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+      - name: Check native Settings and config compatibility
+        run: cargo test --locked --release -p norbanner --bin norbanner-native-settings native_
+      - name: Build native Settings only
+        run: cargo build --locked --release -p norbanner --bin norbanner-native-settings
+      - name: Package and verify brand and checksum
+        shell: pwsh
+        run: |
+          $exe = Get-Item target/release/norbanner-native-settings.exe
+          if ($exe.VersionInfo.ProductName -cne "Mewon's") { throw "Incorrect product metadata" }
+          New-Item -ItemType Directory -Force native-portable | Out-Null
+          Copy-Item $exe.FullName native-portable/
+          Copy-Item apps/shell/NATIVE_SETTINGS.md native-portable/README.md
+          (Get-FileHash native-portable/norbanner-native-settings.exe -Algorithm SHA256).Hash + '  norbanner-native-settings.exe' | Set-Content -Encoding ascii native-portable/SHA256.txt
+          Compress-Archive -Path native-portable/* -DestinationPath native-portable-scan.zip
+      - name: Microsoft Defender scan (no execution)
+        shell: pwsh
+        run: ./scripts/Assert-ReleaseAntivirus.ps1 -Path @('native-portable/norbanner-native-settings.exe','native-portable-scan.zip') -ReportDirectory antivirus-report
+      - name: Preserve antivirus verification report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Mewons-Native-Settings-Experiment-Security
+          path: antivirus-report/
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Mewons-0.2.10-Native-Settings-Experiment
+          path: native-portable/
+          if-no-files-found: error
+          retention-days: 14
