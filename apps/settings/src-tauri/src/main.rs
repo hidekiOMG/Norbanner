@@ -797,6 +797,26 @@ async fn update_in_background(app: AppHandle) {
 }
 
 /// Opens the Settings window, or brings it forward if it is open.
+/// Only the appearance of this Settings window. Leave Windows 11's native
+/// compositor and all shell windows alone.
+fn settings_window_material(config: &mut tauri::utils::config::WindowConfig, windows_11: bool) {
+    if windows_11 {
+        return;
+    }
+    // Tao's undecorated shadow reserves non-client insets on Windows 10
+    // (left, right and bottom). A custom window region reveals those insets
+    // as a bright frame around our glass. Disable this native shadow at
+    // creation, letting the WebView fill the window. Tao still handles
+    // resizing and maximizing; do not change any of its window styles.
+    if !config.decorations {
+        config.shadow = false;
+    }
+    // Keep the existing lightweight blur fallback. Acrylic can lag on drag.
+    if let Some(effects) = config.window_effects.as_mut() {
+        effects.effects = vec![tauri::window::Effect::Blur];
+    }
+}
+
 fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -811,14 +831,7 @@ fn show_window(app: &AppHandle) {
     // small monitor its initial size and minimum must both fit the work
     // area; otherwise Windows can open the frameless window off-screen.
     let mut config = config.clone();
-    // Acrylic on Windows 10 has a known native move/resize latency bug.
-    // The WebGL wallpaper lenses still provide the same detailed glass;
-    // the lightweight native blur is the fallback behind transparent panes.
-    if !norbanner_shell::system::is_windows_11()
-        && let Some(effects) = config.window_effects.as_mut()
-    {
-        effects.effects = vec![tauri::window::Effect::Blur];
-    }
+    settings_window_material(&mut config, norbanner_shell::system::is_windows_11());
     if let Ok(Some(monitor)) = app.primary_monitor() {
         let scale = monitor.scale_factor().max(0.1);
         let work = monitor.work_area();
@@ -934,6 +947,32 @@ fn main() {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn windows_10_glass_has_no_native_shadow_insets() {
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let original: tauri::utils::config::WindowConfig =
+            serde_json::from_value(file["app"]["windows"][0].clone()).unwrap();
+        let mut legacy = original.clone();
+        settings_window_material(&mut legacy, false);
+        assert!(!legacy.shadow);
+        assert!(!legacy.decorations);
+        assert!(legacy.transparent && legacy.resizable && legacy.maximizable);
+        assert!(matches!(
+            legacy.window_effects.as_ref().unwrap().effects.as_slice(),
+            [tauri::window::Effect::Blur]
+        ));
+        let mut recent = original;
+        settings_window_material(&mut recent, true);
+        assert!(recent.shadow);
+        assert!(!recent.decorations);
+        assert!(recent.transparent && recent.resizable && recent.maximizable);
+        assert!(matches!(
+            recent.window_effects.as_ref().unwrap().effects.as_slice(),
+            [tauri::window::Effect::Acrylic]
+        ));
+    }
 
     #[test]
     fn malformed_config_is_reported() {
