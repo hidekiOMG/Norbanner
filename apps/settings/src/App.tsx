@@ -318,19 +318,20 @@ export function App() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const lens = useRef<Lens | null>(null);
   const [lensed, setLensed] = useState(false);
-  // The fallback remains the native region and blur. Clip smoothly only
-  // when the real glass canvas and our own native region are available.
+  // Native blur is a fallback for a missing lens, not for a square window.
+  // Keep the material stable across maximize/restore; only round the CSS
+  // edge when the native controller confirms a rounded shape.
   const wantsSoftEdge = lensed && cornerApplied && !!corners?.enabled;
   useEffect(() => {
     let active = true;
-    if (!wantsSoftEdge) setSoftEdge(false);
+    if (!lensed) setSoftEdge(false);
     softEdgeQueue.current = softEdgeQueue.current.catch(() => {}).then(async () => {
       if (!active) return;
-      const applied = await setSettingsSoftCorners(wantsSoftEdge);
+      const applied = await setSettingsSoftCorners(lensed);
       if (active) setSoftEdge(applied);
     }).catch(() => { if (active) setSoftEdge(false); });
     return () => { active = false; };
-  }, [wantsSoftEdge]);
+  }, [lensed]);
   const liquid = Boolean(config?.theme.liquidGlass);
   const still = liveWallpaper === "";
   const look: Look = { surface: palette?.surface ?? "#101418", dark: !lightScheme, tint: config?.theme.glassTint ?? 0.22 };

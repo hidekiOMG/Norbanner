@@ -17,8 +17,12 @@ type Handle = *mut c_void;
 type Bool = i32;
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+
+#[repr(C)]
+#[derive(Default)]
+struct Point { x: i32, y: i32 }
 
 #[repr(C)]
 struct MonitorInfo { size: u32, monitor: Rect, work: Rect, flags: u32 }
@@ -30,6 +34,8 @@ unsafe extern "system" {
     fn IsIconic(hwnd: Handle) -> Bool;
     fn GetWindowThreadProcessId(hwnd: Handle, process_id: *mut u32) -> u32;
     fn GetWindowRect(hwnd: Handle, rect: *mut Rect) -> Bool;
+    fn GetClientRect(hwnd: Handle, rect: *mut Rect) -> Bool;
+    fn ClientToScreen(hwnd: Handle, point: *mut Point) -> Bool;
     fn GetWindowRgn(hwnd: Handle, region: Handle) -> i32;
     fn SetWindowRgn(hwnd: Handle, region: Handle, redraw: Bool) -> i32;
     fn MonitorFromWindow(hwnd: Handle, flags: u32) -> Handle;
@@ -45,7 +51,13 @@ unsafe extern "system" {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Shape { width: i32, height: i32, diameter: i32 }
+struct Shape { left: i32, top: i32, width: i32, height: i32, diameter: i32 }
+
+impl Shape {
+    fn outer(width: i32, height: i32, diameter: i32) -> Self {
+        Self { left: 0, top: 0, width, height, diameter }
+    }
+}
 
 /// Created handles are ours until SetWindowRgn succeeds. Then the OS owns
 /// them; they must NOT be deleted by us.
@@ -55,9 +67,15 @@ impl Region {
         let value = unsafe { CreateRectRgn(0, 0, 0, 0) };
         (!value.is_null()).then_some(Self(value))
     }
-    fn rounded(shape: Shape) -> Option<Self> {
+    fn for_shape(shape: Shape) -> Option<Self> {
+        let right = shape.left.checked_add(shape.width)?;
+        let bottom = shape.top.checked_add(shape.height)?;
         let value = unsafe {
-            CreateRoundRectRgn(0, 0, shape.width, shape.height, shape.diameter, shape.diameter)
+            if shape.diameter == 0 {
+                CreateRectRgn(shape.left, shape.top, right, bottom)
+            } else {
+                CreateRoundRectRgn(shape.left, shape.top, right, bottom, shape.diameter, shape.diameter)
+            }
         };
         (!value.is_null()).then_some(Self(value))
     }
@@ -82,7 +100,7 @@ fn observe(hwnd: Handle, previously_owned: Option<Shape>) -> Observed {
     let Some(current) = Region::empty() else { return Observed::Unavailable; };
     if unsafe { GetWindowRgn(hwnd, current.0) } == 0 { return Observed::Absent; }
     let Some(shape) = previously_owned else { return Observed::Foreign; };
-    let Some(expected) = Region::rounded(shape) else { return Observed::Unavailable; };
+    let Some(expected) = Region::for_shape(shape) else { return Observed::Unavailable; };
     if unsafe { EqualRgn(current.0, expected.0) } != 0 { Observed::Ours }
     else { Observed::Foreign }
 }
@@ -135,14 +153,52 @@ fn round_shape(rect: Rect, monitor: Rect, work: Rect, dpi: u32, maximized: bool)
     let tiled = (full_height && (left || right)) || (full_width && (top || bottom)) ||
         (half_width && half_height && (left || right) && (top || bottom));
     if covers_monitor || tiled { return None; }
-    // A slightly larger native envelope around the compositor's 14-DIP
-    // anti-aliased curve. The fallback region alone has subtle 11-DIP corners.
-    // The native region must not cut through the antialiased edge.
-    let diameter = ((22 * dpi + 48) / 96) as i32;
-    Some(Shape { width: w, height: h, diameter: diameter.min(w).min(h) })
+    // Keep a one-DIP envelope around the compositor's existing 14-DIP
+    // antialiased curve. A wider gap exposed stray native corner pixels.
+    let diameter = ((26 * dpi + 48) / 96) as i32;
+    Some(Shape::outer(w, h, diameter.min(w).min(h)))
 }
 
-fn desired(hwnd: Handle) -> Option<Shape> {
+/// A maximized frameless window can still have an invisible sizing frame.
+/// Clip to its actual WebView/client area inside the available work area;
+/// a square region excludes native white strips without resizing the window.
+/// Do not install a region if the client already fills the entire window.
+fn client_shape(window: Rect, client: Rect, work: Option<Rect>, diameter: i32) -> Option<Shape> {
+    let mut clip = Rect {
+        left: window.left.max(client.left), top: window.top.max(client.top),
+        right: window.right.min(client.right), bottom: window.bottom.min(client.bottom),
+    };
+    if let Some(work) = work {
+        clip.left = clip.left.max(work.left);
+        clip.top = clip.top.max(work.top);
+        clip.right = clip.right.min(work.right);
+        clip.bottom = clip.bottom.min(work.bottom);
+    }
+    let width = clip.right.checked_sub(clip.left)?;
+    let height = clip.bottom.checked_sub(clip.top)?;
+    if width <= 0 || height <= 0 { return None; }
+    if diameter == 0 && clip == window { return None; }
+    Some(Shape {
+        left: clip.left.checked_sub(window.left)?, top: clip.top.checked_sub(window.top)?,
+        width, height, diameter: diameter.min(width).min(height),
+    })
+}
+
+fn client_screen_rect(hwnd: Handle) -> Option<Rect> {
+    let mut local = Rect::default();
+    let mut origin = Point::default();
+    if unsafe { GetClientRect(hwnd, &mut local) } == 0
+        || unsafe { ClientToScreen(hwnd, &mut origin) } == 0 { return None; }
+    let width = local.right.checked_sub(local.left)?;
+    let height = local.bottom.checked_sub(local.top)?;
+    if width <= 0 || height <= 0 { return None; }
+    Some(Rect { left: origin.x, top: origin.y,
+        right: origin.x.checked_add(width)?, bottom: origin.y.checked_add(height)? })
+}
+
+// Outer None means a query failed (keep the previous shape for now).
+// Inner None is an intentional native/square no-clip state.
+fn desired(hwnd: Handle) -> Option<Option<Shape>> {
     let mut rect = Rect::default();
     if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 { return None; }
     let monitor = unsafe { MonitorFromWindow(hwnd, 2) }; // nearest monitor
@@ -153,7 +209,14 @@ fn desired(hwnd: Handle) -> Option<Shape> {
     };
     if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 { return None; }
     let dpi = unsafe { GetDpiForWindow(hwnd) };
-    round_shape(rect, info.monitor, info.work, dpi, unsafe { IsZoomed(hwnd) } != 0)
+    if unsafe { IsZoomed(hwnd) } != 0 {
+        return Some(client_shape(rect, client_screen_rect(hwnd)?, Some(info.work), 0));
+    }
+    let Some(shape) = round_shape(rect, info.monitor, info.work, dpi, false) else {
+        // Snapped and fullscreen states keep their native square geometry.
+        return Some(None);
+    };
+    Some(client_shape(rect, client_screen_rect(hwnd)?, None, shape.diameter))
 }
 
 #[derive(Default)]
@@ -172,7 +235,10 @@ impl Controller {
         if !enabled { self.yielded = false; }
         if self.yielded { return; }
         if enabled && unsafe { IsIconic(hwnd) } != 0 { return; }
-        let wanted = enabled.then(|| desired(hwnd)).flatten();
+        let wanted = if enabled {
+            let Some(wanted) = desired(hwnd) else { return; };
+            wanted
+        } else { None };
         // Moving a normal window does not allocate a region or redraw it.
         if self.owned == wanted { return; }
         match decide(self.owned, observe(hwnd, self.owned), wanted) {
@@ -191,7 +257,7 @@ impl Controller {
                 }
             }
             Action::Apply(shape) => {
-                if Region::rounded(shape).is_some_and(|region| region.transfer(hwnd)) {
+                if Region::for_shape(shape).is_some_and(|region| region.transfer(hwnd)) {
                     self.owned = Some(shape);
                 } else {
                     // A failed resize must not leave an old-size clip behind.
@@ -279,7 +345,7 @@ impl SettingsCorners {
         // SetWindowRgn can synchronously cause window events. Skip re-entry.
         let applied = if let Ok(mut controller) = self.0.controller.try_lock() {
             controller.refresh(hwnd, self.0.enabled.load(Ordering::Acquire));
-            controller.owned.is_some() && !controller.yielded
+            controller.owned.is_some_and(|shape| shape.diameter > 0) && !controller.yielded
         } else { return; };
         // Only notify on changes of state, never every resize/move frame.
         if self.0.applied.swap(applied, Ordering::AcqRel) != applied {
@@ -334,14 +400,15 @@ pub async fn set_settings_corners(window: WebviewWindow, state: State<'_, Settin
     Ok(state.preference())
 }
 
-/// The WebGL glass already draws an opaque, blurred wallpaper. Only then,
-/// and only while our own region is applied, remove redundant native blur
-/// so the compositor's transparent antialiased corner pixels stay clear.
+/// The WebGL glass already draws an opaque, blurred wallpaper. It owns
+/// the material as long as its canvas is ready, including when maximized
+/// or with rounding disabled. Do not toggle native blur on resize: that
+/// exposes the non-client frame and recomposes a redundant glass layer.
 /// If the lens is unavailable, immediately retain/restore native blur.
 #[tauri::command]
 pub async fn set_settings_soft_corners(window: WebviewWindow, state: State<'_, SettingsCorners>, enabled: bool) -> Result<bool, String> {
     if window.label() != "main" || state.0.system_managed { return Ok(false); }
-    let active = enabled && state.0.enabled.load(Ordering::Acquire) && state.0.applied.load(Ordering::Acquire);
+    let active = enabled;
     if active != state.0.soft_active.load(Ordering::Acquire) {
         let effects: Option<tauri::utils::config::WindowEffectsConfig> = if active {
             None
@@ -365,8 +432,8 @@ mod tests {
         let monitor = r(0, 0, 1920, 1080);
         let work = r(0, 0, 1920, 1040);
         assert_eq!(round_shape(r(40, 60, 820, 620), monitor, work, 96, false),
-            Some(Shape { width: 780, height: 560, diameter: 22 }));
-        assert_eq!(round_shape(r(40, 60, 820, 620), monitor, work, 144, false).map(|s| s.diameter), Some(33));
+            Some(Shape::outer(780, 560, 26)));
+        assert_eq!(round_shape(r(40, 60, 820, 620), monitor, work, 144, false).map(|s| s.diameter), Some(39));
         assert_eq!(round_shape(work, monitor, work, 96, true), None);
         assert_eq!(round_shape(monitor, monitor, work, 96, false), None);
         assert_eq!(round_shape(r(0, 0, 960, 1040), monitor, work, 96, false), None);
@@ -376,12 +443,36 @@ mod tests {
     }
 
     #[test]
+    fn maximized_client_stays_square_and_excludes_invisible_frame() {
+        let window = r(-8, -8, 1374, 716);
+        let work = r(0, 0, 1366, 708);
+        let square = Shape { left: 8, top: 8, width: 1366, height: 708, diameter: 0 };
+        assert_eq!(client_shape(window, work, Some(work), 0), Some(square));
+        // No unnecessary native region on already exactly fitted windows.
+        assert_eq!(client_shape(work, work, Some(work), 0), None);
+        // Don't hide the reserved strip or the auto-hide activation edge.
+        let inner = r(0, 0, 1366, 707);
+        assert_eq!(client_shape(window, inner, Some(work), 0).unwrap().height, 707);
+        // The actual client may fill the outer rect on a borderless window.
+        assert_eq!(client_shape(window, window, Some(work), 0), Some(square));
+        let secondary = r(-1920, 0, 0, 1040);
+        assert_eq!(client_shape(r(-1932, -12, 12, 1052), secondary, Some(secondary), 0),
+            Some(Shape { left: 12, top: 12, width: 1920, height: 1040, diameter: 0 }));
+        let restored = r(293, 74, 1072, 634);
+        assert_eq!(client_shape(restored, restored, None, 26), Some(Shape::outer(779, 560, 26)));
+    }
+
+    #[test]
     fn never_replace_or_clear_foreign_regions() {
-        let one = Shape { width: 780, height: 560, diameter: 28 };
-        let two = Shape { width: 800, height: 600, diameter: 28 };
+        let one = Shape::outer(780, 560, 26);
+        let two = Shape::outer(800, 600, 26);
         assert_eq!(decide(None, Observed::Absent, Some(one)), Action::Apply(one));
         assert_eq!(decide(Some(one), Observed::Ours, Some(two)), Action::Apply(two));
         assert_eq!(decide(Some(one), Observed::Ours, None), Action::Clear);
+        let maximized = Shape { left: 8, top: 8, width: 1366, height: 708, diameter: 0 };
+        assert_eq!(decide(Some(one), Observed::Ours, Some(maximized)), Action::Apply(maximized));
+        assert_eq!(decide(Some(maximized), Observed::Ours, Some(one)), Action::Apply(one));
+        assert_eq!(decide(Some(maximized), Observed::Foreign, Some(one)), Action::Yield);
         assert_eq!(decide(None, Observed::Foreign, Some(one)), Action::Yield);
         assert_eq!(decide(Some(one), Observed::Foreign, None), Action::Yield);
         assert_eq!(decide(Some(one), Observed::Absent, Some(two)), Action::Yield);
@@ -421,11 +512,16 @@ mod tests {
         impl Drop for TestWindow { fn drop(&mut self) { unsafe { DestroyWindow(self.0); } } }
         let _window = TestWindow(hwnd);
         assert!(our_window(hwnd));
-        let shape = Shape { width: 780, height: 560, diameter: 28 };
+        let shape = Shape::outer(780, 560, 26);
         assert_eq!(observe(hwnd, None), Observed::Absent);
-        assert!(Region::rounded(shape).is_some_and(|region| region.transfer(hwnd)));
+        assert!(Region::for_shape(shape).is_some_and(|region| region.transfer(hwnd)));
         assert_eq!(observe(hwnd, Some(shape)), Observed::Ours);
         assert_eq!(observe(hwnd, None), Observed::Foreign);
+        let square = Shape { left: 8, top: 8, width: 764, height: 544, diameter: 0 };
+        assert!(Region::for_shape(square).is_some_and(|region| region.transfer(hwnd)));
+        assert_eq!(observe(hwnd, Some(square)), Observed::Ours);
+        assert!(Region::for_shape(shape).is_some_and(|region| region.transfer(hwnd)));
+        assert_eq!(observe(hwnd, Some(shape)), Observed::Ours);
         assert_ne!(unsafe { SetWindowRgn(hwnd, ptr::null_mut(), 1) }, 0);
         assert_eq!(observe(hwnd, None), Observed::Absent);
     }

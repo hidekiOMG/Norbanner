@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Window peek and memory polish
+name: Mewon's 0.2.10 - Settings window frame polish
 on:
   push:
     branches: [mewons-settings-polish-0.2.10]
@@ -79,13 +79,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Peek-Memory-Polish-Verification
+          name: Mewons-Settings-Frame-Polish-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Peek-Memory-Polish
+          name: Mewons-0.2.10-Settings-Frame-Polish
           path: portable/
           if-no-files-found: error
           retention-days: 14

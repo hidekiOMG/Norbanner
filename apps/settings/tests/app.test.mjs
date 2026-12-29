@@ -275,13 +275,15 @@ test("Settings corners are a separate reversible preference in visual effects", 
 });
 
 
-test("soft corner compositing is limited to the actual native region and rendered lens", () => {
+test("soft corner compositing follows the native rounded region; glass stays stable on maximize", () => {
   const app = readFileSync(path.join(source, "App.tsx"), "utf8");
   const css = readFileSync(path.join(source, "styles.css"), "utf8");
   const config = readFileSync(path.join(source, "config.ts"), "utf8");
   assert.match(app, /listen<boolean>\("settings-corners-shape"/);
   assert.match(app, /wantsSoftEdge = lensed && cornerApplied && !!corners\?\.enabled/);
   assert.match(app, /data-soft-corners=\{\(wantsSoftEdge && softEdge\) \|\| undefined\}/);
+  assert.match(app, /await setSettingsSoftCorners\(lensed\)/);
+  assert.doesNotMatch(app, /await setSettingsSoftCorners\(wantsSoftEdge\)/);
   assert.match(css, /\.app\[data-lens\]\[data-soft-corners\] \{ clip-path: inset\(0 round 14px\); \}/);
   assert.match(config, /invoke<boolean>\("set_settings_soft_corners", \{ enabled \}\)/);
 });
