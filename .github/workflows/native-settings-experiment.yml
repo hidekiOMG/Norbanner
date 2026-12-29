@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Native Settings — gallery and glass
+name: Mewon's 0.2.10 - Native Settings — portable icons and verified updates
 
 on:
   push:
@@ -17,6 +17,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
+      - name: Test Settings updater on isolated fixtures
+        shell: pwsh
+        run: ./scripts/Test-NativeSettingsInstaller.ps1
       - name: Check native Settings and config compatibility
         run: cargo test --locked --release -p norbanner --bin norbanner-native-settings native_
       - name: Build native Settings only
@@ -29,6 +32,7 @@ jobs:
           New-Item -ItemType Directory -Force native-portable | Out-Null
           Copy-Item $exe.FullName native-portable/
           Copy-Item apps/shell/NATIVE_SETTINGS.md native-portable/README.md
+          Copy-Item scripts/Install-NativeSettings.ps1 native-portable/
           (Get-FileHash native-portable/norbanner-native-settings.exe -Algorithm SHA256).Hash + '  norbanner-native-settings.exe' | Set-Content -Encoding ascii native-portable/SHA256.txt
           Compress-Archive -Path native-portable/* -DestinationPath native-portable-scan.zip
       - name: Microsoft Defender scan (no execution)
@@ -38,13 +42,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Native-Settings-V2-Security
+          name: Mewons-Native-Settings-V3-Verification-Report
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Native-Settings-V2
+          name: Mewons-0.2.10-Native-Settings-V3
           path: native-portable/
           if-no-files-found: error
           retention-days: 14

@@ -12,6 +12,8 @@ mod model;
 mod gallery;
 #[path = "native_settings/lifecycle.rs"]
 mod lifecycle;
+#[path = "native_settings/nav_icons.rs"]
+mod nav_icons;
 
 use anyhow::{Context, Result};
 use model::{Kind, ROWS, SECTIONS, Section, Texts};
@@ -63,7 +65,6 @@ const WALL_READY: u32 = WM_APP + 81;
 const GALLERY_READY:u32=WM_APP+82;
 const JOB_READY:u32=WM_APP+83;
 const MOVING_TIMER: usize = 7;
-const REST_TIMER: usize = 8;
 const ROW_H: f32 = 78.0;
 const TOP: f32 = 84.0;
 const NAV: f32 = 202.0;
@@ -84,7 +85,7 @@ struct Drag { row:usize, area:Rect, value:Value }
 struct WallResult { generation:u32, monitor:isize, image:Option<IconImage>, source:Option<u32> }
 struct WallRequest { generation:u32, monitor:isize, rx:Receiver<WallResult> }
 struct Ui {
-    hwnd:HWND, gpu:Gpu, surface:Surface,
+    hwnd:HWND, surface:Surface, gpu:Gpu,
     path:PathBuf, config:Config, value:Value, texts:Texts,
     palette:Palette, dark:bool, source:Option<u32>,
     logo:Option<IconImage>, wallpaper:Option<(u32,Arc<IconImage>)>,
@@ -94,7 +95,7 @@ struct Ui {
     section:Section, query:String, searching:bool,
     scroll:f32, max_scroll:f32, hits:Vec<Hit>, pointer:Option<(f32,f32)>, focus:Option<usize>,
     popup:Option<Popup>, drag:Option<Drag>, notice:Option<String>,
-    dirty:bool, moving:bool, last_present:Instant, rested:bool,
+    dirty:bool, moving:bool, last_present:Instant,
 }
 thread_local! { static UI:RefCell<Option<Ui>>=const{RefCell::new(None)}; }
 
@@ -177,7 +178,7 @@ impl Ui {
             gallery:Vec::new(),gallery_rx:None,job:None,selected:None,shell_status:lifecycle::status(),
             section:Section::Wallpaper,query:String::new(),searching:false,
             scroll:0.0,max_scroll:0.0,hits:Vec::new(),pointer:None,focus:None,popup:None,drag:None,notice:None,
-            dirty:true,moving:false,last_present:Instant::now()-Duration::from_secs(1),rested:false};
+            dirty:true,moving:false,last_present:Instant::now()-Duration::from_secs(1)};
         ui.request_wallpaper();
         ui.request_gallery();
         ui.selected=gallery::selected();
@@ -308,12 +309,10 @@ impl Ui {
     fn invalidate(&mut self){
         self.dirty=true;
         // Only invalidates this window. During native move the 16ms timer
-        // coalesces position updates; no timers run while idle after rest.
+        // coalesces position updates; no timers run while idle.
         unsafe{let _=InvalidateRect(Some(self.hwnd),None,false);}
     }
     fn activity(&mut self){
-        self.rested=false;
-        unsafe{let _=SetTimer(Some(self.hwnd),REST_TIMER,1800,None);}
         self.invalidate();
     }
     fn scroll_by(&mut self,d:f32){
@@ -421,7 +420,7 @@ impl Ui {
         let pic=self.picture();
         let pal=self.palette;
         let glass=self.config.theme.liquid_glass;
-        let liquid=Liquid{wallpaper:pic.clone(),bezel:14.0,depth:10.0,blur:24.0,tint:(self.config.theme.glass_tint*0.55+0.08).clamp(0.09,0.58),dark:self.dark,frame:0.65,veil:if pic.is_none(){0.70}else{0.0},..Default::default()};
+        let liquid=Liquid{wallpaper:pic.clone(),behind:pic.clone(),bezel:14.0,depth:9.0,blur:32.0,tint:(self.config.theme.glass_tint*0.55+0.08).clamp(0.09,0.58),dark:self.dark,frame:0.65,veil:if pic.is_none(){0.70}else{0.0},..Default::default()};
         let title=if self.query.is_empty(){self.texts.get(self.section.key())}else{self.texts.get("searchSections")};
         let strings=&self.texts;
         let value=&self.value;
@@ -446,27 +445,25 @@ impl Ui {
             let nav=Rect::new(MARGIN,MARGIN,nav_w,h-2.0*MARGIN);
             pane(p,nav,21.0,pal,glass);
             if let Some(logo)=&self.logo{p.image_fit(LOGO_KEY,logo,Rect::new(nav.x+12.0,nav.y+13.0,38.0,38.0));}
-            p.text("Mewon's",Rect::new(nav.x+57.0,nav.y+10.0,nav.w-65.0,25.0),TextStyle::new(17.0).weight(750.0),pal.on_surface);
-            p.text(strings.local("Ajustes de la shell","Shell settings"),Rect::new(nav.x+57.0,nav.y+34.0,nav.w-65.0,20.0),TextStyle::new(11.0),pal.on_surface_variant);
+            p.text("Mewon's",Rect::new(nav.x+57.0,nav.y+8.0,nav.w-65.0,48.0),TextStyle::new(24.0).weight(750.0),pal.on_surface);
             let nav_height=((h-108.0)/12.0).clamp(23.0,37.0);
-            let icons=['\u{e3f4}','\u{e40a}','\u{e429}','\u{e30c}','\u{e30e}','\u{e871}','\u{e050}','\u{e312}','\u{e9e4}','\u{e87b}','\u{e8b8}','\u{e88e}'];
             for (i,section) in SECTIONS.into_iter().enumerate(){
                 let r=Rect::new(nav.x+9.0,nav.y+67.0+i as f32*nav_height,nav.w-18.0,nav_height-2.0);
                 let action=Action::Nav(section);
                 let hover=pointer.is_some_and(|pt|contains(r,pt));
                 if section==self.section&&self.query.is_empty() || hover{p.rect(r,12.0,pal.primary.with_alpha(if section==self.section{0.25}else{0.10}));if section==self.section{p.outline(r,12.0,1.1,pal.primary.with_alpha(0.62));}}
-                p.icon(icons[i],r.x+18.5,r.y+r.h/2.0,17.0,0.0,pal.on_surface_variant);
+                nav_icons::draw(p,section,r.x+18.5,r.y+r.h/2.0,pal.on_surface_variant);
                 p.text(strings.get(section.key()),Rect::new(r.x+34.0,r.y,r.w-42.0,r.h),TextStyle::new(13.5).weight(if section==self.section{650.0}else{450.0}),pal.on_surface);
                 hits.push(Hit{rect:r,action});
             }
             // Header: drag the free strip freely, search remains interactive.
-            p.text("M E W O N ’ S",Rect::new(left,10.0,130.0,20.0),TextStyle::new(10.0).weight(700.0),pal.on_surface_variant);
-            p.text(title,Rect::new(left,30.0,(w-left)*0.45,38.0),TextStyle::new(25.0).weight(750.0),pal.on_surface);
+            p.text(title,Rect::new(left,20.0,(w-left)*0.45,45.0),TextStyle::new(25.0).weight(750.0),pal.on_surface);
             let search_w=((w-left-115.0)*0.47).clamp(126.0,275.0);
             let sr=Rect::new(w-search_w-88.0,25.0,search_w,40.0);
             p.rect(sr,19.0,pal.surface.with_alpha(0.31));p.outline(sr,19.0,if searching{1.6}else{1.0},if searching{pal.primary}else{pal.outline.with_alpha(0.70)});
             let query=if self.query.is_empty(){strings.get("searchPlaceholder")}else{&self.query};
-            p.text("⌕",Rect::new(sr.x+8.0,sr.y,22.0,sr.h),TextStyle::new(17.0).center(),pal.on_surface_variant);
+            p.outline(Rect::new(sr.x+10.0,sr.y+13.0,10.0,10.0),5.0,1.4,pal.on_surface_variant);
+            p.line((sr.x+18.5,sr.y+21.5),(sr.x+23.0,sr.y+26.0),1.4,pal.on_surface_variant);
             p.text(query,Rect::new(sr.x+31.0,sr.y,sr.w-56.0,sr.h),TextStyle::new(13.0),if self.query.is_empty(){pal.on_surface_variant}else{pal.on_surface});
             hits.push(Hit{rect:sr,action:Action::Search});
             if !self.query.is_empty(){
@@ -531,7 +528,9 @@ impl Ui {
                     Kind::Choice(_)=>{
                         let br=Rect::new(r.right()-ctl_w-15.0,r.y+19.0,ctl_w,32.0);
                         button(p,br,&row_label(strings,i,v),pal,false);
-                        p.text("⌄",Rect::new(br.right()-19.0,br.y,16.0,br.h),TextStyle::new(12.0).center(),pal.on_surface_variant);
+                        let x=br.right()-11.0;let y=br.y+br.h/2.0;
+                        p.line((x-3.5,y-2.0),(x,y+1.5),1.3,pal.on_surface_variant);
+                        p.line((x,y+1.5),(x+3.5,y-2.0),1.3,pal.on_surface_variant);
                         if let Some(rect)=intersect(br,content){hits.push(Hit{rect,action:Action::Choice(i,br)});}
                     }
                     Kind::Range{min,max,..}=>{
@@ -707,14 +706,6 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESUL
         }
         WM_TIMER=>{
             if wp.0==MOVING_TIMER{use_ui(|ui|{if ui.last_present.elapsed()>=Duration::from_millis(15){redrawn(ui);}});}
-            if wp.0==REST_TIMER{
-                use_ui(|ui|{
-                    if !ui.moving&&ui.drag.is_none(){
-                        unsafe{let _=KillTimer(Some(hwnd),REST_TIMER);}
-                        if !ui.rested{ui.gpu.rest();ui.rested=true;}
-                    }
-                });
-            }
             return LRESULT(0)
         }
         WALL_READY=>{use_ui(Ui::accept_wallpaper);return LRESULT(0)}
@@ -742,7 +733,12 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESUL
         }
         WM_KEYDOWN=>{use_ui(|ui|ui.key(wp.0 as u16));return LRESULT(0)}
         WM_CHAR=>{use_ui(|ui|ui.character(wp.0 as u16));return LRESULT(0)}
-        WM_CLOSE=>{unsafe{let _=DestroyWindow(hwnd);}return LRESULT(0)}
+        WM_CLOSE=>{
+            // Keep the HWND alive until its DComp surface and cached GPU resources
+            // have been dropped. Do not trim the DXGI device on the UI thread.
+            unsafe{let _=KillTimer(Some(hwnd),MOVING_TIMER);let _=ShowWindow(hwnd,SW_HIDE);PostQuitMessage(0);}
+            return LRESULT(0)
+        }
         WM_DESTROY=>{unsafe{PostQuitMessage(0);}return LRESULT(0)}
         _=>{}
     }
@@ -806,7 +802,9 @@ fn run()->Result<()>{
             let _=TranslateMessage(&message);
             DispatchMessageW(&message);
         }
-        UI.with(|cell|{cell.borrow_mut().take();});
+        render::paint::with_cache(|cache|*cache=Default::default());
+        UI.with(|cell|drop(cell.borrow_mut().take()));
+        let _=DestroyWindow(hwnd);
         drop(mutex);
     }
     Ok(())
