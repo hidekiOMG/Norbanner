@@ -189,10 +189,9 @@ impl Pipeline {
         cover: Option<(u64, &norbanner_shell::icons::IconImage)>,
     ) -> Option<ID3D11ShaderResourceView> {
         let mut kept = self.cover.borrow_mut();
-        let Some((key, image)) = cover else {
-            *kept = None;
-            return None;
-        };
+        // A widget may intentionally hide its cover while another widget
+        // still uses it. Only the media owner retires the shared texture.
+        let (key, image) = cover?;
         if let Some((made, view)) = kept.as_ref()
             && *made == key
         {
