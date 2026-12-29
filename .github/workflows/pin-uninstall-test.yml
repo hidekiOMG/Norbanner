@@ -192,7 +192,8 @@ jobs:
         shell: pwsh
         run: |
           $shell = Get-Item target/release/norbanner.exe
-          if ($shell.VersionInfo.ProductName -ne "Mewon's") { throw 'Incorrect shell product name' }
+          Write-Host "Shell ProductName: [$($shell.VersionInfo.ProductName)]"
+          if ($shell.VersionInfo.ProductName -cne "Mewon's") { throw "Incorrect shell product name: [$($shell.VersionInfo.ProductName)]" }
           Add-Type -AssemblyName System.Drawing
           $logo = [System.Drawing.Bitmap]::new((Resolve-Path assets/brand/mewon-1024.png).Path)
           try {

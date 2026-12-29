@@ -104,6 +104,20 @@ fn main() {
     // extensions (like utshellext.dll) find modern exports like LoadIconWithScaleDown
     // (ordinal 381) instead of failing on comctl32 v5 (issue #23).
     resources.set_manifest(MANIFEST);
+    // winresource's RC-string escaping adds a backslash before apostrophes.
+    // rc.exe can retain that slash in version metadata. In a double-quoted
+    // RC value an apostrophe needs no escaping; leave every other field,
+    // the generated icon and the manifest unchanged.
+    #[cfg(windows)]
+    {
+        let path = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"))
+            .join("mewons-brand.rc");
+        resources.write_resource_file(&path).expect("write Windows resources");
+        let generated = std::fs::read_to_string(&path).expect("read Windows resources");
+        let corrected = generated.replace(r"Mewon\'s", "Mewon's");
+        std::fs::write(&path, corrected).expect("write exact Mewon's brand resources");
+        resources.set_resource_file(path.to_str().expect("resource path"));
+    }
     if let Err(error) = resources.compile() {
         // The icon and manifest are cosmetic during non-Windows builds or missing rc:
         // a missing resource compiler must not block the build.
