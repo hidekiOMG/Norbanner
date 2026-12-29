@@ -36,7 +36,20 @@ impl Texts {
         let read = |s| serde_json::from_str(s).unwrap_or(Value::Null);
         Self { data:read(source), en:read(include_str!("../../../../settings/src/i18n/en.json")), spanish }
     }
+    pub fn wallpaper_name(&self,i:usize)->&str{
+        self.data.get("wallpaperNames").and_then(|v|v.get(i)).and_then(Value::as_str)
+            .or_else(||self.en.get("wallpaperNames").and_then(|v|v.get(i)).and_then(Value::as_str)).unwrap_or("—")
+    }
     pub fn get<'a>(&'a self, key: &'a str) -> &'a str {
+        if self.spanish{match key{
+            "navLook"=>return "Marco y efectos",
+            "navBar"=>return "Barra de tareas",
+            "navShortcuts"=>return "Atajos de teclado",
+            "colourSource"=>return "Color de acento",
+            "startupAnimation"=>return "Animación al iniciar",
+            "shutdownAnimation"=>return "Animación al salir",
+            _=>{}
+        }}
         self.data.get(key).and_then(Value::as_str).or_else(||self.en.get(key).and_then(Value::as_str)).unwrap_or(key)
     }
     pub fn local<'a>(&self, es:&'a str, en:&'a str) -> &'a str { if self.spanish {es} else {en} }
@@ -137,6 +150,20 @@ pub const ROWS:&[Row] = &[
     toggle!(General,"/general/replaceTaskbar","replaceTaskbar","replaceTaskbarHint"),
     toggle!(General,"/general/reserveSpace","reserveSpace","reserveSpaceHint"),
     toggle!(General,"/services/useTwelveHourClock","clock12",""),
+    choice!(Desktop,"/desktop/hoverEffect","hoverEffect","", &[("lift","hoverLift"),("glow","hoverGlow"),("tile","hoverTile"),("none","hoverNone")]),
+    toggle!(Desktop,"/desktop/sampleScreen","desktopSampleScreen","","/desktop/enabled"),
+    choice!(Bar,"/bar/logoKind","barLogo","barLogoHint",&[("mewon","Mewon's"),("windows","Windows"),("custom","logoCustom")]),
+    toggle!(Bar,"/bar/showOnHover","showOnHover",""),
+    range!(Bar,"/bar/workspaces/shown","workspaces","",1.0,20.0,1.0,"",true,""),
+    toggle!(Bar,"/bar/scrollActions/workspaces","scrollWorkspaces",""),
+    choice!(Panels,"/dashboard/side","side","",SIDES),
+    choice!(Panels,"/dashboard/mediaStyle","mediaStyle","",&[("front","mediaFront"),("classic","mediaClassic")]),
+    choice!(Panels,"/dashboard/lyricsAnimation","lyricsAnimation","",&[("sweep","lyricsSweep"),("word","lyricsWord"),("line","lyricsLine"),("fade","lyricsFade"),("beautiful","lyricsBeautiful")]),
+    choice!(Panels,"/dashboard/performanceStyle","performanceLayout","performanceLayoutHint",&[("rings","performanceOrbit"),("tiles","performanceTiles"),("caelestia","performanceCaelestia")]),
+    choice!(Panels,"/launcher/side","side","",SIDES),
+    range!(Sound,"/services/audioIncrement","audioStep","",0.01,0.25,0.01,"",false,""),
+    range!(Sound,"/services/brightnessIncrement","brightnessStep","",0.01,0.25,0.01,"",false,""),
+
 ];
 pub fn visible(row:&Row,value:&Value)->bool { row.requires.is_empty() || value.pointer(row.requires).and_then(Value::as_bool).unwrap_or(false) }
 pub fn search(raw:&str)->String {
@@ -145,7 +172,8 @@ pub fn search(raw:&str)->String {
 pub fn matched(section:Section,query:&str,value:&Value,text:&Texts)->Vec<usize> {
     let query=search(query.trim());
     ROWS.iter().enumerate().filter(|(_,row)|visible(row,value) && if query.is_empty() {row.section==section} else {
-        let content=search(&format!("{} {} {} {}",text.get(row.section.key()),text.get(row.label),text.get(row.hint),row.path));
+        let synonyms=match row.path{"/appearance/mascotStartupAnimation"=>"encendido inicio arranque","/appearance/mascotExitAnimation"=>"despedida apagar cierre salida","/theme/source"=>"origen color personalizar","/bar/side"=>"posicion barra tareas dock",_=>""};
+        let content=search(&format!("{} {} {} {} {}",text.get(row.section.key()),text.get(row.label),text.get(row.hint),row.path,synonyms));
         query.split_whitespace().all(|q|content.contains(q))
     }).map(|(n,_)|n).collect()
 }
@@ -212,7 +240,8 @@ mod tests {
     fn native_search_and_slider(){
         let v=serde_json::to_value(Config::default()).unwrap();
         let t=Texts::new(Language::Es);
-        assert!(matched(Section::General,"animacion de encendido",&v,&t).iter().any(|&i|ROWS[i].path=="/appearance/mascotStartupAnimation"));
+        assert!(matched(Section::General,"animacion al iniciar",&v,&t).iter().any(|&i|ROWS[i].path=="/appearance/mascotStartupAnimation"));
+        assert!(matched(Section::General,"animacion encendido",&v,&t).iter().any(|&i|ROWS[i].path=="/appearance/mascotStartupAnimation"));
         let row=ROWS.iter().find(|r|r.path=="/desktop/customIconSize").unwrap();
         assert_eq!(range_value(row.kind,-1.0),Some(json!(16)));
         assert_eq!(range_value(row.kind,2.0),Some(json!(64)));

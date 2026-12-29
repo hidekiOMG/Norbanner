@@ -8,6 +8,10 @@ mod render;
 mod backdrop;
 #[path = "native_settings/model.rs"]
 mod model;
+#[path = "native_settings/gallery.rs"]
+mod gallery;
+#[path = "native_settings/lifecycle.rs"]
+mod lifecycle;
 
 use anyhow::{Context, Result};
 use model::{Kind, ROWS, SECTIONS, Section, Texts};
@@ -38,7 +42,7 @@ use windows::{
                 GetMessageW, GetWindowRect, IDC_ARROW, IsIconic, KillTimer, LoadCursorW,
                 MessageBoxW, MB_ICONERROR, MB_OK, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
                 SetTimer, SetWindowPos, ShowWindow, SetForegroundWindow, FindWindowW,
-                SW_SHOW, SW_RESTORE, SW_MINIMIZE, SWP_NOACTIVATE, SWP_NOZORDER,
+                SW_SHOW, SW_RESTORE, SW_MINIMIZE, SW_HIDE, SWP_NOACTIVATE, SWP_NOZORDER,
                 TranslateMessage, WNDCLASSW, WM_APP, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR,
                 WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
                 WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOVE, WM_MOUSEMOVE,
@@ -54,19 +58,21 @@ use windows::{
 };
 
 const CLASS: windows::core::PCWSTR = w!("Mewons.NativeSettings");
-const WINDOW_TITLE: windows::core::PCWSTR = w!("Mewon's — Ajustes nativos");
+const WINDOW_TITLE: windows::core::PCWSTR = w!("Mewon's — Ajustes");
 const WALL_READY: u32 = WM_APP + 81;
+const GALLERY_READY:u32=WM_APP+82;
+const JOB_READY:u32=WM_APP+83;
 const MOVING_TIMER: usize = 7;
 const REST_TIMER: usize = 8;
 const ROW_H: f32 = 78.0;
-const TOP: f32 = 88.0;
-const NAV: f32 = 205.0;
+const TOP: f32 = 84.0;
+const NAV: f32 = 202.0;
 const MARGIN: f32 = 14.0;
 const LOGO_KEY:u64=0x4d45_574f_4e53;
 
 #[derive(Clone,Copy,Debug)]
 enum Action {
-    Nav(Section), Search, ClearSearch, Classic, Refresh, EditDesktop,
+    Nav(Section), Search, ClearSearch, Classic, Refresh, EditDesktop, Job(gallery::Job),
     Toggle(usize), Choice(usize,Rect), Pick(usize,usize), Dismiss,
     Slider(usize,Rect), Minimize, Close,
 }
@@ -83,6 +89,8 @@ struct Ui {
     palette:Palette, dark:bool, source:Option<u32>,
     logo:Option<IconImage>, wallpaper:Option<(u32,Arc<IconImage>)>,
     wall_monitor:isize, generation:u32, request:Option<WallRequest>,
+    gallery:Vec<Option<IconImage>>, gallery_rx:Option<Receiver<Vec<Option<IconImage>>>>,
+    job:Option<Receiver<Result<bool,String>>>, selected:Option<u8>, shell_status:lifecycle::ShellState,
     section:Section, query:String, searching:bool,
     scroll:f32, max_scroll:f32, hits:Vec<Hit>, pointer:Option<(f32,f32)>, focus:Option<usize>,
     popup:Option<Popup>, drag:Option<Drag>, notice:Option<String>,
@@ -129,16 +137,19 @@ fn theme(config:&Config,wall:Option<u32>)->(Palette,bool){
     let source=match config.theme.source {SchemeSource::Custom=>custom,SchemeSource::Accent=>accent,SchemeSource::Wallpaper=>wall.or(accent)}.unwrap_or(0x9ccbfb);
     let variant=Variant::ALL.into_iter().find(|v|v.id()==config.theme.variant.as_str()).unwrap_or_default();
     let p=Theme::from_source(source,dark,variant).palette;
-    (if config.theme.liquid_glass {p.liquid(dark)}else{p},dark)
+    (p,dark)
 }
 fn button(p:&mut Painter,r:Rect,label:&str,pal:Palette,active:bool){
-    p.rect(r,10.0,if active{pal.primary.with_alpha(0.24)}else{pal.surface_container_high.with_alpha(0.65)});
-    p.outline(r,10.0,0.8,pal.outline_variant.with_alpha(0.57));
+    p.rect(r,10.0,if active{pal.primary.with_alpha(0.24)}else{pal.surface.with_alpha(0.36)});
+    p.outline(r,10.0,0.8,pal.outline.with_alpha(0.56));
     p.text(label,Rect::new(r.x+7.0,r.y,r.w-14.0,r.h),TextStyle::new(13.0).weight(550.0).center(),pal.on_surface);
 }
 fn pane(p:&mut Painter,r:Rect,rad:f32,pal:Palette,glass:bool){
-    if !glass || !p.lens(r,rad){p.rect(r,rad,pal.surface_container.with_alpha(0.92));}
-    p.outline(r,rad,0.85,pal.outline_variant.with_alpha(0.60));
+    // One moving refractive backdrop, with restrained translucent panes above it.
+    // Avoid re-bending the same texture in every row, which produced dark streaks.
+    p.rect(r,rad,pal.surface_container.with_alpha(if glass{0.43}else{0.96}));
+    p.outline(r,rad,1.0,pal.outline.with_alpha(0.58));
+    p.outline(Rect::new(r.x+1.6,r.y+1.6,(r.w-3.2).max(0.0),(r.h-3.2).max(0.0)),(rad-1.6).max(0.0),0.8,Color::rgba(1.0,1.0,1.0,0.14));
 }
 fn row_label(texts:&Texts,i:usize,v:&Value)->String{
     let row=&ROWS[i];
@@ -163,10 +174,13 @@ impl Ui {
         let logo=imagery::decode(include_bytes!("../../../../assets/brand/mewon-1024.png"),96,2_000_000);
         let mut ui=Self{hwnd,gpu,surface,path,config,value,texts,palette,dark,
             source:None,logo,wallpaper:None,wall_monitor:0,generation:0,request:None,
-            section:Section::Style,query:String::new(),searching:false,
+            gallery:Vec::new(),gallery_rx:None,job:None,selected:None,shell_status:lifecycle::status(),
+            section:Section::Wallpaper,query:String::new(),searching:false,
             scroll:0.0,max_scroll:0.0,hits:Vec::new(),pointer:None,focus:None,popup:None,drag:None,notice:None,
             dirty:true,moving:false,last_present:Instant::now()-Duration::from_secs(1),rested:false};
         ui.request_wallpaper();
+        ui.request_gallery();
+        ui.selected=gallery::selected();
         Ok(ui)
     }
     fn change_config(&mut self,config:Config){
@@ -198,11 +212,52 @@ impl Ui {
         self.invalidate();
     }
     fn classic(&mut self){
-        let result=std::env::current_exe().and_then(|exe|{
-            let dir=exe.parent().ok_or_else(||std::io::Error::other("missing install directory"))?;
-            Command::new(dir.join("norbanner-settings.exe")).current_dir(dir).spawn()
+        unsafe{let _=ShowWindow(self.hwnd,SW_HIDE);}
+        match legacy_exe().and_then(|exe|Command::new(&exe).spawn()){
+            Ok(_)=>unsafe{let _=PostMessageW(Some(self.hwnd),WM_CLOSE,WPARAM(0),LPARAM(0));},
+            Err(e)=>{unsafe{let _=ShowWindow(self.hwnd,SW_SHOW);}self.notice=Some(e.to_string());self.invalidate();}
+        }
+    }
+    fn request_gallery(&mut self){
+        if !self.gallery.is_empty()||self.gallery_rx.is_some(){return}
+        let hwnd=self.hwnd.0 as isize;
+        let (tx,rx)=mpsc::channel();
+        self.gallery_rx=Some(rx);
+        if std::thread::Builder::new().name("settings-gallery-preview".into()).spawn(move||{
+            let thumbs=gallery::thumbnails();
+            if tx.send(thumbs).is_ok(){unsafe{let _=PostMessageW(Some(HWND(hwnd as *mut _)),GALLERY_READY,WPARAM(0),LPARAM(0));}}
+        }).is_err(){self.gallery_rx=None;}
+    }
+    fn accept_gallery(&mut self){
+        if let Some(thumbs)=self.gallery_rx.as_ref().and_then(|rx|rx.try_recv().ok()){
+            self.gallery=thumbs;self.gallery_rx=None;self.invalidate();
+        }
+    }
+    fn start_job(&mut self,job:gallery::Job){
+        if self.job.is_some(){return}
+        let hwnd=self.hwnd.0 as isize;
+        let config=self.path.clone();
+        let (tx,rx)=mpsc::channel();
+        self.job=Some(rx);
+        self.notice=None;
+        let started=std::thread::Builder::new().name("settings-action".into()).spawn(move||{
+            let result=gallery::perform(job,hwnd,&config);
+            if tx.send(result).is_ok(){unsafe{let _=PostMessageW(Some(HWND(hwnd as *mut _)),JOB_READY,WPARAM(0),LPARAM(0));}}
         });
-        if let Err(e)=result{self.notice=Some(e.to_string());self.invalidate();}
+        if let Err(e)=started{self.job=None;self.notice=Some(e.to_string());}
+        self.activity();
+    }
+    fn accept_job(&mut self){
+        if let Some(result)=self.job.as_ref().and_then(|rx|rx.try_recv().ok()){
+            self.job=None;
+            match result{
+                Ok(true)=>{self.refresh();self.selected=gallery::selected();self.request_wallpaper();}
+                Ok(false)=>{}
+                Err(e)=>{self.notice=Some(e);}
+            }
+            self.shell_status=lifecycle::status();
+            self.activity();
+        }
     }
     fn request_wallpaper(&mut self){
         let Some((monitor,_,_))=location(self.hwnd) else{return};
@@ -211,7 +266,7 @@ impl Ui {
         let hwnd=self.hwnd.0 as isize;
         let live=!self.config.desktop.live_wallpaper.is_empty();
         let (tx,rx)=mpsc::channel();
-        self.wallpaper=None;
+        if self.wall_monitor!=monitor {self.wallpaper=None;}
         self.wall_monitor=monitor;
         self.request=Some(WallRequest{generation,monitor,rx});
         // Read only the wallpaper; never record apps/screen pixels or videos.
@@ -267,10 +322,11 @@ impl Ui {
     }
     fn activate(&mut self,action:Action,at:Option<(f32,f32)>){
         match action {
-            Action::Nav(s)=>{self.section=s;self.query.clear();self.searching=false;self.scroll=0.0;self.popup=None;self.focus=None;self.activity();}
+            Action::Nav(s)=>{self.section=s;self.query.clear();self.searching=false;self.scroll=0.0;self.popup=None;self.focus=None;if s==Section::General{self.shell_status=lifecycle::status();}if s==Section::Wallpaper{self.request_gallery();self.selected=gallery::selected();}self.activity();}
             Action::Search=>{self.searching=true;self.popup=None;self.activity();}
             Action::ClearSearch=>{self.query.clear();self.searching=true;self.scroll=0.0;self.activity();}
             Action::Classic=>self.classic(),
+            Action::Job(job)=>self.start_job(job),
             Action::Refresh=>{self.refresh();self.request_wallpaper();}
             Action::EditDesktop=>{shell_link::send("desktop edit on");self.notice=Some(self.texts.local("Edición del escritorio solicitada.","Desktop edit requested.").into());self.activity();}
             Action::Toggle(i)=>{if let Some(v)=self.value.pointer(ROWS[i].path).and_then(|v|model::next_value(&ROWS[i],v,1)){self.apply(i,v);}}
@@ -356,18 +412,19 @@ impl Ui {
         let left=nav_w+2.0*MARGIN;
         let content=Rect::new(left,TOP,w-left-MARGIN,(h-TOP-36.0).max(0.0));
         let rows=model::matched(self.section,&self.query,&self.value,&self.texts);
-        let extra=if self.query.is_empty(){if self.section==Section::Desktop||self.section==Section::Performance||self.section==Section::About||self.section==Section::Plugins{100.0}else{0.0}}else{0.0};
+        let front=self.query.is_empty()&&self.section==Section::Wallpaper;
+        let general=self.query.is_empty()&&self.section==Section::General;
+        let extra=if front{520.0}else if general{100.0}else if self.query.is_empty()&&matches!(self.section,Section::Desktop|Section::Performance|Section::About|Section::Plugins){100.0}else{0.0};
         let total=rows.len() as f32*ROW_H+extra+12.0;
         self.max_scroll=(total-content.h).max(0.0);
         self.scroll=self.scroll.clamp(0.0,self.max_scroll);
         let pic=self.picture();
         let pal=self.palette;
         let glass=self.config.theme.liquid_glass;
-        let liquid=Liquid{wallpaper:pic.clone(),bezel:22.0,depth:40.0,blur:5.0,tint:self.config.theme.glass_tint.max(0.24),dark:self.dark,frame:1.0,veil:if pic.is_none(){0.70}else{0.0},..Default::default()};
+        let liquid=Liquid{wallpaper:pic.clone(),bezel:14.0,depth:10.0,blur:24.0,tint:(self.config.theme.glass_tint*0.55+0.08).clamp(0.09,0.58),dark:self.dark,frame:0.65,veil:if pic.is_none(){0.70}else{0.0},..Default::default()};
         let title=if self.query.is_empty(){self.texts.get(self.section.key())}else{self.texts.get("searchSections")};
         let strings=&self.texts;
         let value=&self.value;
-        let offer_classic=strings.local("Ajustes completos","Full Settings");
         let mut hits=Vec::new();
         let searching=self.searching;
         let popup=self.popup;
@@ -380,35 +437,34 @@ impl Ui {
             // Native refractive glass from the same shader as widgets. A
             // cached, monitor-aligned texture follows native window motion.
             if glass&&pic.is_some(){
-                p.glass=Some((Liquid{blur:24.0,tint:0.62,bezel:15.0,..liquid.clone()},pal.surface));
+                p.glass=Some((liquid.clone(),pal.surface));
                 if !p.lens(bounds,20.0){p.rect(bounds,20.0,pal.surface.with_alpha(0.94));}
-                p.rect(bounds,20.0,pal.surface.with_alpha(0.27));
+                p.rect(bounds,20.0,pal.surface.with_alpha(0.13));
             }else{p.rect(bounds,20.0,pal.surface.with_alpha(if glass{0.94}else{1.0}));}
             p.outline(Rect::new(0.5,0.5,w-1.0,h-1.0),20.0,1.0,pal.outline.with_alpha(0.5));
-            p.glass=if glass&&pic.is_some(){Some((liquid,pal.surface))}else{None};
+            p.glass=None;
             let nav=Rect::new(MARGIN,MARGIN,nav_w,h-2.0*MARGIN);
             pane(p,nav,21.0,pal,glass);
             if let Some(logo)=&self.logo{p.image_fit(LOGO_KEY,logo,Rect::new(nav.x+12.0,nav.y+13.0,38.0,38.0));}
             p.text("Mewon's",Rect::new(nav.x+57.0,nav.y+10.0,nav.w-65.0,25.0),TextStyle::new(17.0).weight(750.0),pal.on_surface);
-            p.text(strings.local("Ajustes nativos","Native Settings"),Rect::new(nav.x+57.0,nav.y+34.0,nav.w-65.0,20.0),TextStyle::new(11.0),pal.on_surface_variant);
-            let nav_height=((h-146.0)/12.0).clamp(23.0,37.0);
-            let icons=["▧","◈","✧","▣","▰","▤","♫","⌘","◷","⊞","⚙","ⓘ"];
+            p.text(strings.local("Ajustes de la shell","Shell settings"),Rect::new(nav.x+57.0,nav.y+34.0,nav.w-65.0,20.0),TextStyle::new(11.0),pal.on_surface_variant);
+            let nav_height=((h-108.0)/12.0).clamp(23.0,37.0);
+            let icons=['\u{e3f4}','\u{e40a}','\u{e429}','\u{e30c}','\u{e30e}','\u{e871}','\u{e050}','\u{e312}','\u{e9e4}','\u{e87b}','\u{e8b8}','\u{e88e}'];
             for (i,section) in SECTIONS.into_iter().enumerate(){
                 let r=Rect::new(nav.x+9.0,nav.y+67.0+i as f32*nav_height,nav.w-18.0,nav_height-2.0);
                 let action=Action::Nav(section);
                 let hover=pointer.is_some_and(|pt|contains(r,pt));
-                if section==self.section&&self.query.is_empty() || hover{p.rect(r,10.0,pal.primary.with_alpha(if section==self.section{0.25}else{0.10}));}
-                p.text(icons[i],Rect::new(r.x+7.0,r.y,23.0,r.h),TextStyle::new(15.0).center(),pal.on_surface_variant);
+                if section==self.section&&self.query.is_empty() || hover{p.rect(r,12.0,pal.primary.with_alpha(if section==self.section{0.25}else{0.10}));if section==self.section{p.outline(r,12.0,1.1,pal.primary.with_alpha(0.62));}}
+                p.icon(icons[i],r.x+18.5,r.y+r.h/2.0,17.0,0.0,pal.on_surface_variant);
                 p.text(strings.get(section.key()),Rect::new(r.x+34.0,r.y,r.w-42.0,r.h),TextStyle::new(13.5).weight(if section==self.section{650.0}else{450.0}),pal.on_surface);
                 hits.push(Hit{rect:r,action});
             }
-            let classic=Rect::new(nav.x+9.0,h-47.0,nav.w-18.0,30.0);
-            button(p,classic,offer_classic,pal,false);hits.push(Hit{rect:classic,action:Action::Classic});
             // Header: drag the free strip freely, search remains interactive.
-            p.text(title,Rect::new(left,20.0,(w-left)*0.45,46.0),TextStyle::new(27.0).weight(750.0),pal.on_surface);
+            p.text("M E W O N ’ S",Rect::new(left,10.0,130.0,20.0),TextStyle::new(10.0).weight(700.0),pal.on_surface_variant);
+            p.text(title,Rect::new(left,30.0,(w-left)*0.45,38.0),TextStyle::new(25.0).weight(750.0),pal.on_surface);
             let search_w=((w-left-115.0)*0.47).clamp(126.0,275.0);
             let sr=Rect::new(w-search_w-88.0,25.0,search_w,40.0);
-            p.rect(sr,13.0,pal.surface_container_high.with_alpha(0.78));p.outline(sr,13.0,if searching{1.6}else{0.8},if searching{pal.primary}else{pal.outline_variant});
+            p.rect(sr,19.0,pal.surface.with_alpha(0.31));p.outline(sr,19.0,if searching{1.6}else{1.0},if searching{pal.primary}else{pal.outline.with_alpha(0.70)});
             let query=if self.query.is_empty(){strings.get("searchPlaceholder")}else{&self.query};
             p.text("⌕",Rect::new(sr.x+8.0,sr.y,22.0,sr.h),TextStyle::new(17.0).center(),pal.on_surface_variant);
             p.text(query,Rect::new(sr.x+31.0,sr.y,sr.w-56.0,sr.h),TextStyle::new(13.0),if self.query.is_empty(){pal.on_surface_variant}else{pal.on_surface});
@@ -425,21 +481,30 @@ impl Ui {
             }
             p.clip(content);
             let mut y=content.y-scroll+4.0;
-            if extra>0.0{
+            if front{
+                draw_wallpaper_home(p,content,y,&self.texts,&self.config,&self.wallpaper,&self.gallery,self.selected,self.job.is_some(),pal,glass,&mut hits);
+                y+=extra;
+            }else if extra>0.0{
                 let r=Rect::new(content.x+3.0,y,content.w-14.0,86.0);
                 if intersect(r,content).is_some(){
                     pane(p,r,18.0,pal,glass);
                     let (label,hint,action)=match self.section{
                         Section::Desktop=>(strings.get("editDesktop"),strings.get("desktopHint"),Action::EditDesktop),
                         Section::Performance=>(strings.local("Perfil de rendimiento","Performance profile"),strings.get("performanceIntro"),Action::Refresh),
-                        Section::Plugins=>(strings.get("pluginsMine"),strings.local("Gestiona los plugins desde Ajustes completos.","Manage plugins in Full Settings."),Action::Classic),
+                        Section::Plugins=>(strings.get("pluginsMine"),strings.local("El gestor de plugins aún se abre como función avanzada.","Plugin manager is still an advanced feature."),Action::Classic),
+                        Section::General=>{
+                            let state=match self.shell_status{lifecycle::ShellState::Running=>"shellRunning",lifecycle::ShellState::Stopped=>"shellStopped",lifecycle::ShellState::Busy=>"shellBusy",lifecycle::ShellState::Other=>"shellOther"};
+                            (strings.get("shellControl"),strings.get(state),Action::Job(gallery::Job::ShellToggle))
+                        },
                         _=>("Mewon's 0.2.10",strings.local("Versión experimental · Rust / Direct3D 11","Experimental native build · Rust / Direct3D 11"),Action::Classic),
                     };
                     p.text(label,Rect::new(r.x+15.0,r.y+6.0,r.w-30.0,25.0),TextStyle::new(15.5).weight(700.0),pal.on_surface);
-                    let br=Rect::new(r.right()-105.0,r.y+40.0,90.0,32.0);
-                    p.text(hint,Rect::new(r.x+15.0,r.y+34.0,r.w-130.0,44.0),TextStyle::new(12.0).wrap(),pal.on_surface_variant);
-                    button(p,br,if self.section==Section::Performance{strings.local("Actualizar","Refresh")}else{strings.local("Abrir","Open")},pal,false);
-                    if let Some(rect)=intersect(br,content){hits.push(Hit{rect,action});}
+                    let bw=if general{165.0}else{108.0};
+                    let br=Rect::new(r.right()-bw-12.0,r.y+40.0,bw,32.0);
+                    p.text(hint,Rect::new(r.x+15.0,r.y+34.0,r.w-bw-32.0,44.0),TextStyle::new(12.0).wrap(),pal.on_surface_variant);
+                    let label=if general{if self.job.is_some(){strings.get("shellBusy")}else if self.shell_status==lifecycle::ShellState::Running{strings.get("shellStop")}else{strings.get("shellStart")}}else if self.section==Section::Performance{strings.local("Actualizar","Refresh")}else if self.section==Section::About{strings.local("Avanzado","Advanced")}else{strings.local("Abrir","Open")};
+                    button(p,br,label,pal,false);
+                    if !general||self.job.is_none()&&matches!(self.shell_status,lifecycle::ShellState::Running|lifecycle::ShellState::Stopped){if let Some(rect)=intersect(br,content){hits.push(Hit{rect,action});}}
                 }
                 y+=extra;
             }
@@ -482,7 +547,7 @@ impl Ui {
                 }
             }
             if rows.is_empty()&&extra==0.0{
-                let message=if self.query.is_empty(){strings.local("Esta sección se sigue gestionando desde Ajustes completos.","This section is still available in Full Settings.")}else{strings.get("searchNoResults")};
+                let message=if self.query.is_empty(){strings.local("Las opciones avanzadas están disponibles en Acerca de.","Advanced options are available in About.")}else{strings.get("searchNoResults")};
                 p.text(message,Rect::new(content.x+12.0,content.y+20.0,content.w-24.0,70.0),TextStyle::new(15.0).wrap(),pal.on_surface);
             }
             p.unclip();
@@ -491,7 +556,7 @@ impl Ui {
                 let y=content.y+scroll/self.max_scroll*(content.h-thumb);
                 p.rect(Rect::new(content.right()-5.0,y,3.0,thumb),1.5,pal.on_surface_variant.with_alpha(0.56));
             }
-            let status=notice.unwrap_or(strings.local("Versión nativa experimental · los cambios se aplican al instante","Experimental native build · changes apply instantly"));
+            let status=notice.unwrap_or(if self.job.is_some(){strings.get("wallpaperApplying")}else{""});
             p.text(status,Rect::new(content.x,h-32.0,content.w,22.0),TextStyle::new(11.0),if notice.is_some(){pal.error}else{pal.on_surface_variant});
             if let Some(popup)=popup{
                 if let Kind::Choice(options)=ROWS[popup.row].kind{
@@ -517,6 +582,65 @@ impl Ui {
         self.hits=hits;
         self.dirty=false;self.last_present=Instant::now();
         Ok(())
+    }
+}
+
+
+// Same visual entry point as the original Settings: wallpaper preview, Material
+// palette and the six real offline gallery images. The images decode once, off
+// the UI thread; only the visible card geometry is redrawn when moving.
+#[allow(clippy::too_many_arguments)]
+fn draw_wallpaper_home(p:&mut Painter,clip:Rect,y:f32,t:&Texts,cfg:&Config,wall:&Option<(u32,Arc<IconImage>)>,thumbs:&[Option<IconImage>],selected:Option<u8>,busy:bool,pal:Palette,glass:bool,hits:&mut Vec<Hit>){
+    let x=clip.x+3.0;
+    let w=clip.w-14.0;
+    let hero=Rect::new(x,y,w,128.0);
+    if intersect(hero,clip).is_some(){
+        pane(p,hero,19.0,pal,glass);
+        let image=Rect::new(x+14.0,y+12.0,w*0.43,104.0);
+        if let Some((generation,im))=wall{p.image(0x4845524f_00000000+u64::from(*generation),im,image,13.0);}
+        else{p.rect_vgradient(image,13.0,pal.primary_container,pal.surface);}
+        let sw=28.0_f32.min((w*0.43-22.0)/4.0);
+        let cols=[pal.primary,pal.secondary,pal.tertiary,pal.primary_container,pal.secondary_container,pal.tertiary_container,pal.surface,pal.error];
+        let cx=x+w*0.72-((sw+7.0)*4.0-7.0)/2.0;
+        let cy=y+64.0-(sw*2.0+7.0)/2.0;
+        let boxr=Rect::new(cx-9.0,cy-9.0,4.0*(sw+7.0)+11.0,sw*2.0+25.0);
+        pane(p,boxr,14.0,pal,glass);
+        for (n,color) in cols.into_iter().enumerate(){p.rect(Rect::new(cx+(n%4) as f32*(sw+7.0),cy+(n/4) as f32*(sw+7.0),sw,sw),7.0,color);}
+    }
+    let header=Rect::new(x+8.0,y+140.0,w-16.0,23.0);
+    if intersect(header,clip).is_some(){p.text(t.get("wallpaperGalleryTitle"),header,TextStyle::new(13.0).weight(700.0),pal.primary);}
+    let gal=Rect::new(x,y+170.0,w,236.0);
+    if intersect(gal,clip).is_some(){
+        pane(p,gal,19.0,pal,glass);
+        p.text(t.get("wallpaperGalleryHint"),Rect::new(x+12.0,gal.y+7.0,w-24.0,22.0),TextStyle::new(11.5),pal.on_surface_variant);
+        let cw=(w-40.0)/3.0;
+        for i in 0..6{
+            let card=Rect::new(x+12.0+(i%3) as f32*(cw+8.0),gal.y+34.0+(i/3) as f32*84.0,cw,77.0);
+            if intersect(card,clip).is_none(){continue}
+            if let Some(Some(im))=thumbs.get(i){p.image(0x47414c00+i as u64,im,card,12.0);}
+            else{p.rect_vgradient(card,12.0,pal.secondary_container,pal.surface);}
+            p.rect_vgradient(Rect::new(card.x,card.bottom()-28.0,card.w,28.0),7.0,Color::rgba(0.0,0.0,0.0,0.0),Color::rgba(0.0,0.0,0.0,0.76));
+            p.text(t.wallpaper_name(i),Rect::new(card.x+7.0,card.bottom()-23.0,card.w-14.0,20.0),TextStyle::new(11.0).weight(550.0),Color::rgba(1.0,1.0,1.0,1.0));
+            if selected==Some(i as u8+1)&&cfg.desktop.live_wallpaper.is_empty(){p.outline(card,12.0,2.2,pal.primary);}
+            if !busy{if let Some(rect)=intersect(card,clip){hits.push(Hit{rect,action:Action::Job(gallery::Job::Gallery(i as u8+1))});}}
+        }
+        let btn=Rect::new(x+12.0,gal.bottom()-33.0,(w-32.0)*0.55,26.0);
+        let clear=Rect::new(btn.right()+8.0,btn.y,w-24.0-btn.w-8.0,26.0);
+        for (r,label,job) in [(btn,t.get("wallpaperFromPc"),gallery::Job::File),(clear,t.get("wallpaperOff"),gallery::Job::Clear)]{
+            button(p,r,label,pal,false);if !busy{if let Some(rect)=intersect(r,clip){hits.push(Hit{rect,action:Action::Job(job)});}}
+        }
+    }
+    let folder=Rect::new(x,y+416.0,w,92.0);
+    if intersect(folder,clip).is_some(){
+        pane(p,folder,17.0,pal,glass);
+        let label=if cfg.desktop.live_wallpaper.is_empty(){t.get("wallpaperDir")}else{t.get("wallpaperAnimated")};
+        let hint=if cfg.desktop.live_wallpaper.is_empty(){if cfg.paths.wallpaper_dir.is_empty(){t.get("wallpaperDirHint")}else{cfg.paths.wallpaper_dir.as_str()}}else{cfg.desktop.live_wallpaper.as_str()};
+        p.text(label,Rect::new(x+13.0,folder.y+5.0,w-26.0,23.0),TextStyle::new(14.0).weight(650.0),pal.on_surface);
+        p.text(hint,Rect::new(x+13.0,folder.y+26.0,w-26.0,23.0),TextStyle::new(11.0),pal.on_surface_variant);
+        let r1=Rect::new(x+13.0,folder.y+55.0,(w-34.0)/2.0,28.0);
+        let r2=Rect::new(r1.right()+8.0,r1.y,r1.w,r1.h);
+        let options=if cfg.desktop.live_wallpaper.is_empty(){[(r1,t.get("folderChoose"),gallery::Job::Folder),(r2,t.get("folderDefault"),gallery::Job::DefaultFolder)]}else{[(r1,t.get("wallpaperAnimatedChoose"),gallery::Job::File),(r2,t.get("wallpaperAnimatedOff"),gallery::Job::StopAnimated)]};
+        for (r,label,job) in options{button(p,r,label,pal,false);if !busy{if let Some(rect)=intersect(r,clip){hits.push(Hit{rect,action:Action::Job(job)});}}}
     }
 }
 
@@ -594,8 +718,10 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESUL
             return LRESULT(0)
         }
         WALL_READY=>{use_ui(Ui::accept_wallpaper);return LRESULT(0)}
+        GALLERY_READY=>{use_ui(Ui::accept_gallery);return LRESULT(0)}
+        JOB_READY=>{use_ui(Ui::accept_job);return LRESULT(0)}
         WM_SETTINGCHANGE=>{use_ui(|ui|{ui.refresh();if wp.0==20 && ui.request.is_none(){ui.request_wallpaper();}});}
-        WM_ACTIVATE=>if wp.0&0xffff!=0{use_ui(|ui|{ui.refresh();if location(hwnd).is_some_and(|(m,_,_)|m!=ui.wall_monitor){ui.request_wallpaper();}});}
+        WM_ACTIVATE=>if wp.0&0xffff!=0{use_ui(|ui|{if ui.job.is_none(){ui.refresh();}if ui.section==Section::General{ui.shell_status=lifecycle::status();}if location(hwnd).is_some_and(|(m,_,_)|m!=ui.wall_monitor){ui.request_wallpaper();}});}
         WM_LBUTTONDOWN=>{
             let pt=logical(hwnd,lp);
             use_ui(|ui|{
@@ -622,6 +748,14 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESUL
     }
     unsafe{DefWindowProcW(hwnd,msg,wp,lp)}
 }
+fn legacy_exe()->std::io::Result<PathBuf>{
+    let current=std::env::current_exe()?;
+    let saved=current.with_file_name("norbanner-settings-legacy.exe");
+    if saved.is_file(){return Ok(saved)}
+    let old=current.with_file_name("norbanner-settings.exe");
+    if old.is_file()&&!old.to_string_lossy().eq_ignore_ascii_case(&current.to_string_lossy()){return Ok(old)}
+    Err(std::io::Error::new(std::io::ErrorKind::NotFound,"Legacy Settings backup not found"))
+}
 fn run()->Result<()>{
     // Never attach the launcher, alter the taskbar or enable autostart.
     // Use the adjacent portable config, just like the existing Settings.
@@ -630,6 +764,12 @@ fn run()->Result<()>{
         && let Some(path)=norbanner_config::adjacent_config(&exe){
         unsafe{std::env::set_var("NORBANNER_CONFIG",path);}
     }
+    // Keep the legacy updater entry points intact, even when this EXE is the default Settings.
+    let args:Vec<_>=std::env::args_os().skip(1).collect();
+    if args.iter().any(|a|a=="--update"||a=="--install-update"){
+        Command::new(legacy_exe()?).args(args).spawn()?;return Ok(())
+    }
+    if let Ok(old)=legacy_exe() {if shell_link::is_executable_running(&old){Command::new(old).spawn()?;return Ok(())}}
     unsafe{
         let _=SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instance=GetModuleHandleW(None)?;
@@ -644,8 +784,8 @@ fn run()->Result<()>{
         let class=WNDCLASSW{lpfnWndProc:Some(wndproc),hInstance:instance.into(),lpszClassName:CLASS,hCursor:LoadCursorW(None,IDC_ARROW)?,..Default::default()};
         if RegisterClassW(&class)==0{return Err(anyhow::anyhow!("could not register native Settings window"));}
         let m=system::primary_monitor().context("no monitor")?;
-        let ww=(920.0*m.scale) as i32;
-        let wh=(625.0*m.scale) as i32;
+        let ww=(830.0*m.scale) as i32;
+        let wh=(575.0*m.scale) as i32;
         let width=ww.min((m.work_right-m.work_left-24).max(400));
         let height=wh.min((m.work_bottom-m.work_top-24).max(300));
         let hwnd=CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP|WS_EX_APPWINDOW,CLASS,WINDOW_TITLE,
@@ -673,7 +813,7 @@ fn run()->Result<()>{
 }
 fn main(){
     if let Err(e)=run(){
-        let msg=HSTRING::from(format!("Mewon's — Native Settings\n{e:#}\n\nOpen the current Settings with norbanner-settings.exe."));
+        let msg=HSTRING::from(format!("Mewon's — Native Settings\n{e:#}\n\nOpen the backed-up Settings with norbanner-settings-legacy.exe."));
         unsafe{let _=MessageBoxW(None,&msg,WINDOW_TITLE,MB_OK|MB_ICONERROR);}
     }
 }

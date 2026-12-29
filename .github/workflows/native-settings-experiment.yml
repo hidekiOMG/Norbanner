@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Native Settings experiment
+name: Mewon's 0.2.10 - Native Settings — gallery and glass
 
 on:
   push:
@@ -38,13 +38,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Native-Settings-Experiment-Security
+          name: Mewons-Native-Settings-V2-Security
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Native-Settings-Experiment
+          name: Mewons-0.2.10-Native-Settings-V2
           path: native-portable/
           if-no-files-found: error
           retention-days: 14
