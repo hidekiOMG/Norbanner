@@ -97,6 +97,7 @@ impl App {
             crate::desktop::hide_windows_icons(false);
             self.desks.clear();
             self.desk_editing = false;
+            widgets::release_grid();
             self.desk_note = None;
             return;
         }
@@ -393,6 +394,13 @@ impl App {
             || (id == 0 && self.state.ambient.is_none())
         {
             return;
+        }
+        // Each old cover and its ambient wash are obsolete for all surfaces.
+        // Progress-only notifications have already returned above.
+        if let Some((old, _)) = self.state.ambient.take() {
+            self.gpu.forget_media_cover(crate::media::artwork_key(old));
+            crate::render::paint::forget_image(crate::state::image_key(&format!("ambient:{old}")));
+            self.rest_at = Some(Instant::now() + super::REST_AFTER);
         }
         self.state.cover_color = art.as_deref().and_then(crate::backdrop::cover_color);
         self.state.ambient = art.map(|art| (id, Arc::new(crate::backdrop::ambient(&art))));
@@ -2084,6 +2092,8 @@ impl App {
                 if on {
                     self.close_keyboard_drawers();
                 } else {
+                    widgets::release_grid();
+                    self.rest_at = Some(Instant::now() + super::REST_AFTER);
                     self.save_desktop();
                 }
             }

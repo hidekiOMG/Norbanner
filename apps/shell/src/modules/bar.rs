@@ -634,13 +634,8 @@ fn music(ui: &mut Ui, rect: Rect, along: Along) {
     let cover = Rect::new(rect.x, rect.y + (rect.h - side) / 2.0, side, side);
     let radius = side * 0.28;
     let hovered = ui.hovered(rect);
-    let art_key = image_key(&format!(
-        "barcover:{}:{}",
-        track.title,
-        track.artwork.as_ref().map_or(0, |a| a.width)
-    ));
-    let draw_cover = |ui: &mut Ui, r: Rect| match track.artwork.clone() {
-        Some(art) => ui.p.image(art_key, &art, r, radius),
+    let draw_cover = |ui: &mut Ui, r: Rect| match track.artwork.as_ref() {
+        Some(art) => ui.p.image(crate::media::artwork_key(Arc::as_ptr(art) as usize), art, r, radius),
         None => {
             ui.p.rect(r, radius, main.with_alpha(0.85));
             ui.p.icon(
@@ -840,6 +835,10 @@ fn cached_logo(source: Arc<IconImage>, colour: Option<u32>) -> (Arc<IconImage>, 
             && Arc::ptr_eq(&source, &cached.source) && colour == cached.colour
         {
             return (Arc::clone(&cached.image), cached.key);
+        }
+        // A previous colour will never be drawn again under its generation.
+        if let Some(previous) = slot.take() {
+            crate::render::paint::forget_image(previous.key);
         }
         let image = match colour {
             Some(rgb) => Arc::new(tinted_logo(&source, rgb)),
@@ -1921,6 +1920,18 @@ mod tests {
         assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", false, None, primary), Some(0xe5b824));
         assert_eq!(logo_colour(BarLogoColorMode::White, "", true, None, primary), Some(0xffffff));
         assert_eq!(logo_colour(BarLogoColorMode::Original, "", true, None, primary), None);
+    }
+
+    #[test]
+    fn bar_logo_color_cache_reuses_only_the_current_colour() {
+        let source = Arc::new(IconImage { width: 1, height: 1, bgra: vec![0, 0, 0, 128] });
+        let (_, first) = cached_logo(source.clone(), Some(0x123456));
+        let (_, same) = cached_logo(source.clone(), Some(0x123456));
+        let (_, changed) = cached_logo(source.clone(), Some(0x654321));
+        let (_, returned) = cached_logo(source, Some(0x123456));
+        assert_eq!(first, same);
+        assert_ne!(first, changed);
+        assert_ne!(first, returned);
     }
 
     #[test]

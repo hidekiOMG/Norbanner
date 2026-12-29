@@ -2925,13 +2925,8 @@ fn position_of(track: Option<&crate::media::Track>) -> (f32, f32) {
 }
 
 fn art_key(track: Option<&crate::media::Track>) -> u64 {
-    state::image_key(&format!(
-        "cover:{}:{}",
-        track.map_or("", |t| &t.title),
-        track
-            .and_then(|t| t.artwork.as_ref())
-            .map_or(0, |a| a.width)
-    ))
+    track.and_then(|t| t.artwork.as_ref())
+        .map_or(0, |art| crate::media::artwork_key(std::sync::Arc::as_ptr(art) as usize))
 }
 
 fn title_and_artist(track: Option<&crate::media::Track>) -> (String, String) {
@@ -4174,6 +4169,15 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// The full-screen editing grid has no use outside edit mode.
+pub(crate) fn release_grid() {
+    GRID_PICTURE.with(|cell| {
+        if let Some((name, _)) = cell.borrow_mut().take() {
+            crate::render::paint::forget_image(state::image_key(&name));
+        }
+    });
+}
+
 /// The editor's dots, `w`×`h` pixels at `scale`, in `dot`'s colour.
 fn grid_picture(w: u32, h: u32, scale: f32, dot: Color) -> norbanner_shell::icons::IconImage {
     let mut bgra = vec![0u8; w as usize * h as usize * 4];
@@ -4550,6 +4554,17 @@ pub fn place_icons(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_grid_is_released_when_editing_ends() {
+        let image = std::sync::Arc::new(norbanner_shell::icons::IconImage {
+            width: 1, height: 1, bgra: vec![0; 4],
+        });
+        GRID_PICTURE.with(|cell| *cell.borrow_mut() = Some(("test-grid".into(), image)));
+        release_grid();
+        GRID_PICTURE.with(|cell| assert!(cell.borrow().is_none()));
+        release_grid(); // idempotent
+    }
 
     #[test]
     fn icons_keep_out_of_widgets() {

@@ -5,6 +5,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
+    time::{Duration, Instant},
 };
 
 use norbanner_core::geom::Rect;
@@ -190,8 +191,9 @@ pub struct Cache {
     /// Pictures of things drawn once and shown as they are for a while
     /// (the lyrics' lines out of focus), the same way.
     kept: HashMap<u64, (ID2D1Bitmap1, u64)>,
-    /// Pictures uploaded to the GPU, with their size in bytes.
-    images: HashMap<u64, (ID2D1Bitmap1, usize)>,
+    /// Pictures uploaded to the GPU, with their size and most recent use.
+    images: HashMap<u64, (ID2D1Bitmap1, usize, Instant)>,
+    frame_at: Instant,
     /// The order they were uploaded in, oldest first, to let the oldest go
     /// once they take more than `IMAGE_BUDGET`.
     image_order: VecDeque<u64>,
@@ -220,6 +222,7 @@ impl Default for Cache {
             outlines: HashMap::new(),
             kept: HashMap::new(),
             images: HashMap::new(),
+            frame_at: Instant::now(),
             image_order: VecDeque::new(),
             image_bytes: 0,
             tilt_pool: Vec::new(),
@@ -246,6 +249,16 @@ impl Cache {
         self.kept.clear();
         self.ramps.clear();
         self.tilt_pool.clear();
+        // Keep recently drawn textures, but release cold uploads when the UI
+        // is already resting. No extra timer, forced working-set trim or
+        // reduced quality: the CPU owners still provide visible images.
+        let before = self.image_bytes;
+        prune_cold_images(&mut self.images, &mut self.image_order, &mut self.image_bytes,
+            Instant::now(), IMAGE_IDLE_AGE);
+        if before > self.image_bytes {
+            norbanner_shell::log::line(&format!("graphics idle cache: released {} KiB; retained {} KiB",
+                (before - self.image_bytes) / 1024, self.image_bytes / 1024));
+        }
     }
 
     /// On retirement of an animated wallpaper, free uploaded pictures as well
@@ -260,6 +273,7 @@ impl Cache {
     /// A new frame: what has not been drawn for a while goes.
     fn next_frame(&mut self) {
         self.frame += 1;
+        self.frame_at = Instant::now();
         let now = self.frame;
         if self.layouts.len() > LAYOUTS_KEPT {
             self.layouts
@@ -327,12 +341,12 @@ pub fn forget_image(key: u64) {
 /// Keep the eviction queue and the actual image cache in sync, including
 /// when an image is invalidated and subsequently uploaded under the same key.
 fn forget_cached_image<T>(
-    images: &mut HashMap<u64, (T, usize)>,
+    images: &mut HashMap<u64, (T, usize, Instant)>,
     order: &mut VecDeque<u64>,
     bytes: &mut usize,
     key: u64,
 ) {
-    if let Some((_, size)) = images.remove(&key) {
+    if let Some((_, size, _)) = images.remove(&key) {
         *bytes = bytes.saturating_sub(size);
     }
     order.retain(|old| *old != key);
@@ -342,7 +356,7 @@ fn forget_cached_image<T>(
 /// Every iteration consumes a queue entry: never rotate an old occurrence
 /// of the newest key back into the queue.
 fn evict_cached_images<T>(
-    images: &mut HashMap<u64, (T, usize)>,
+    images: &mut HashMap<u64, (T, usize, Instant)>,
     order: &mut VecDeque<u64>,
     bytes: &mut usize,
     newest: u64,
@@ -351,12 +365,33 @@ fn evict_cached_images<T>(
     while *bytes > budget && order.len() > 1 {
         let Some(old) = order.pop_front() else { break };
         if old != newest
-            && let Some((_, size)) = images.remove(&old)
+            && let Some((_, size, _)) = images.remove(&old)
         {
             *bytes = bytes.saturating_sub(size);
         }
     }
 }
+
+/// Remove cold entries in one pass; a persistently visible surface can
+/// re-upload its still-owned pixels if it needs to draw again.
+fn prune_cold_images<T>(
+    images: &mut HashMap<u64, (T, usize, Instant)>,
+    order: &mut VecDeque<u64>,
+    bytes: &mut usize,
+    now: Instant,
+    age: Duration,
+) {
+    images.retain(|_, (_, size, used)| {
+        let keep = now.saturating_duration_since(*used) < age;
+        if !keep { *bytes = bytes.saturating_sub(*size); }
+        keep
+    });
+    order.retain(|key| images.contains_key(key));
+}
+
+// The app's ordinary rest happens after 12 seconds; only uploads unused
+// for most of that interval are cold. Active animations stay cached.
+const IMAGE_IDLE_AGE: Duration = Duration::from_secs(10);
 
 /// How much picture memory the cache keeps on the GPU: past it, the
 /// pictures uploaded longest ago go (they are uploaded again if drawn).
@@ -1004,7 +1039,9 @@ impl<'a> Painter<'a> {
 
     fn bitmap(&self, key: u64, image: &IconImage) -> Option<ID2D1Bitmap1> {
         with_cache(|cache| {
-            if let Some((bitmap, _)) = cache.images.get(&key) {
+            let now = cache.frame_at;
+            if let Some((bitmap, _, used)) = cache.images.get_mut(&key) {
+                *used = now;
                 return Some(bitmap.clone());
             }
             if image.width == 0 || image.height == 0 {
@@ -1033,7 +1070,7 @@ impl<'a> Painter<'a> {
             }
             .ok()?;
             let bytes = image.width as usize * image.height as usize * 4;
-            cache.images.insert(key, (bitmap.clone(), bytes));
+            cache.images.insert(key, (bitmap.clone(), bytes, now));
             cache.image_order.push_back(key);
             cache.image_bytes += bytes;
             // The oldest go first; the one just made always stays.
@@ -1101,8 +1138,12 @@ impl<'a> Painter<'a> {
         full: Rect,
         rect: Rect,
     ) {
-        let bitmap = with_cache(|cache| cache.images.get(&key).map(|(b, _)| b.clone()))
-            .or_else(|| self.bitmap(key, &make()?));
+        let bitmap = with_cache(|cache| {
+            let now = cache.frame_at;
+            let (bitmap, _, used) = cache.images.get_mut(&key)?;
+            *used = now;
+            Some(bitmap.clone())
+        }).or_else(|| self.bitmap(key, &make()?));
         if let Some(bitmap) = bitmap {
             self.window(&bitmap, size, full, rect, 0.0);
         }
@@ -2254,14 +2295,15 @@ mod performance_cache_tests {
 
     #[test]
     fn forgotten_images_leave_no_stale_eviction_entries() {
-        let mut images = HashMap::from([(1, ((), 40)), (2, ((), 60))]);
+        let now = Instant::now();
+        let mut images = HashMap::from([(1, ((), 40, now)), (2, ((), 60, now))]);
         let mut order = VecDeque::from([1, 2, 1]);
         let mut bytes = 100;
         forget_cached_image(&mut images, &mut order, &mut bytes, 1);
         assert_eq!(bytes, 60);
         assert_eq!(order, VecDeque::from([2]));
         assert!(!images.contains_key(&1));
-        images.insert(1, ((), 30));
+        images.insert(1, ((), 30, now));
         order.push_back(1);
         bytes += 30;
         evict_cached_images(&mut images, &mut order, &mut bytes, 1, 65);
@@ -2271,8 +2313,25 @@ mod performance_cache_tests {
     }
 
     #[test]
+    fn idle_retirement_keeps_recent_uploads_and_reconciles_bytes() {
+        let old = Instant::now();
+        let now = old + Duration::from_secs(20);
+        let mut images = HashMap::from([(1, ((), 40, old)), (2, ((), 60, now)), (3, ((), 30, old))]);
+        let mut order = VecDeque::from([1, 2, 3]);
+        let mut bytes = 130;
+        prune_cold_images(&mut images, &mut order, &mut bytes, now, IMAGE_IDLE_AGE);
+        assert_eq!(bytes, 60);
+        assert_eq!(order, VecDeque::from([2]));
+        assert_eq!(images.len(), 1);
+        assert!(images.contains_key(&2));
+        prune_cold_images(&mut images, &mut order, &mut bytes, now, IMAGE_IDLE_AGE);
+        assert_eq!(bytes, 60);
+    }
+
+    #[test]
     fn an_oversized_newest_image_never_stalls_eviction() {
-        let mut images = HashMap::from([(1, ((), 10)), (2, ((), 200))]);
+        let now = Instant::now();
+        let mut images = HashMap::from([(1, ((), 10, now)), (2, ((), 200, now))]);
         let mut order = VecDeque::from([2, 1, 2, 2]);
         let mut bytes = 210;
         evict_cached_images(&mut images, &mut order, &mut bytes, 2, 100);

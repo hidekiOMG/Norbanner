@@ -340,6 +340,15 @@ impl Gpu {
         })
     }
 
+    /// Retire an obsolete cover from both drawing pipelines, even when the
+    /// music widgets are hidden and won't draw another frame yet.
+    pub fn forget_media_cover(&self, key: u64) {
+        paint::forget_image(key);
+        if let Some(Some(gel)) = self.gel.get() {
+            gel.forget_cover(key);
+        }
+    }
+
     /// Once a live wallpaper is gone, its sharp texture and formerly uploaded
     /// pictures are disposable. The renderer recreates just what is visible.
     pub fn retire_wallpaper_resources(&self) {

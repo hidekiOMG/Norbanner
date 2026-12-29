@@ -912,11 +912,7 @@ fn media_card(ui: &mut Ui, rect: Rect) {
     let cover_rect = Rect::new(cx - cover / 2.0, cy - cover / 2.0, cover, cover);
     match track.as_ref().and_then(|track| track.artwork.clone()) {
         Some(art) => {
-            let key = state::image_key(&format!(
-                "cover:{}:{}",
-                track.as_ref().map_or("", |t| &t.title),
-                art.width
-            ));
+            let key = crate::media::artwork_key(std::sync::Arc::as_ptr(&art) as usize);
             ui.p.image(key, &art, cover_rect, cover / 2.0);
         }
         None => {

@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Visual polish - smooth settings and adaptive logo
+name: Mewon's 0.2.10 - Memory and visual polish
 on:
   push:
     branches: [mewons-settings-polish-0.2.10]
@@ -37,8 +37,24 @@ jobs:
           ./scripts/Test-MewonsVisualPolishInstaller.ps1
       - name: Test original settings backend
         run: cargo test --locked --release -p norbanner-settings
-      - name: Test adaptive logo and existing colour modes
-        run: cargo test --locked --release -p norbanner bar_logo_color
+      - name: Test adaptive logo, image eviction and media artwork identity
+        run: |
+          cargo test --locked --release -p norbanner bar_logo_color
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner performance_cache_tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner media_artwork_cache
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner editing_grid_is_released
+      - name: Verify media, widget layout and lifecycle regressions
+        run: |
+          cargo test --locked --release -p norbanner media_session_lifecycle
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner modules::widgets::tests::layouts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner modules::overlay::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner live_wallpaper::tests
       - name: Compile matching shell and Settings
         run: cargo build --locked --release -p norbanner -p norbanner-settings
       - name: Package checksummed shell and Settings
@@ -58,13 +74,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Visual-Polish-Verification
+          name: Mewons-Memory-Polish-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Visual-Polish
+          name: Mewons-0.2.10-Memory-Polish
           path: portable/
           if-no-files-found: error
           retention-days: 14

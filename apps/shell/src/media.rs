@@ -156,6 +156,22 @@ pub struct Track {
     pub app: String,
 }
 
+/// One texture identity for the same artwork on the bar, dashboard and
+/// widgets, independent of track title. The UI retires it before discarding
+/// the cover, so a subsequently reused allocation cannot show stale pixels.
+pub(crate) fn artwork_key(id: usize) -> u64 {
+    crate::state::image_key(&format!("media-artwork:{id}"))
+}
+
+#[test]
+fn media_artwork_cache_identity_is_shared_and_not_title_based() {
+    let first = Arc::new(IconImage { width: 1, height: 1, bgra: vec![1, 2, 3, 255] });
+    let clone = Arc::clone(&first);
+    let other = Arc::new(IconImage { width: 1, height: 1, bgra: vec![4, 5, 6, 255] });
+    assert_eq!(artwork_key(Arc::as_ptr(&first) as usize), artwork_key(Arc::as_ptr(&clone) as usize));
+    assert_ne!(artwork_key(Arc::as_ptr(&first) as usize), artwork_key(Arc::as_ptr(&other) as usize));
+}
+
 fn read_artwork(thumbnail: IRandomAccessStreamReference) -> Option<Arc<IconImage>> {
     let stream =
         complete_with_timeout(thumbnail.OpenReadAsync().ok()?, Duration::from_millis(400))?;

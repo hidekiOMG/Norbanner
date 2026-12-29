@@ -174,6 +174,13 @@ impl Pipeline {
         })
     }
 
+    pub(super) fn forget_cover(&self, key: u64) {
+        let mut kept = self.cover.borrow_mut();
+        if kept.as_ref().is_some_and(|(made, _)| *made == key) {
+            *kept = None;
+        }
+    }
+
     /// The cover on the graphics card, uploaded again when it changes.
     fn cover(
         &self,
@@ -182,7 +189,10 @@ impl Pipeline {
         cover: Option<(u64, &norbanner_shell::icons::IconImage)>,
     ) -> Option<ID3D11ShaderResourceView> {
         let mut kept = self.cover.borrow_mut();
-        let (key, image) = cover?;
+        let Some((key, image)) = cover else {
+            *kept = None;
+            return None;
+        };
         if let Some((made, view)) = kept.as_ref()
             && *made == key
         {
