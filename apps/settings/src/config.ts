@@ -215,6 +215,11 @@ export const listFonts = () => invoke<string[]>("list_fonts");
 export const logoPreview = (path: string) => invoke<string | null>("logo_preview", { path });
 export const getAutostart = () => invoke<boolean>("get_autostart");
 export const setAutostart = (enabled: boolean) => invoke<void>("set_autostart", { enabled });
+/** Local appearance preference; does not modify the desktop configuration. */
+export interface CornerPreference { enabled: boolean; systemManaged: boolean }
+export const getSettingsCorners = () => invoke<CornerPreference>("get_settings_corners");
+export const setSettingsCorners = (enabled: boolean) => invoke<CornerPreference>("set_settings_corners", { enabled });
+
 export type ShellState = "running" | "stopped" | "busy" | "other";
 export const getShellState = () => invoke<ShellState>("get_shell_state");
 export const setShellRunning = (running: boolean) => invoke<ShellState>("set_shell_running", { running });

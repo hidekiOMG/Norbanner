@@ -260,3 +260,16 @@ test("Spanish menu names describe the actual controls, and the configuration key
   assert.equal((app.match(/onChange=\{\(wallpaper\) => change\(\{ desktop: \{ wallpaper \} \}\)\}/g) ?? []).length, 1);
   assert.equal((app.match(/onChange=\{\(sampleScreen\) => change\(\{ desktop: \{ sampleScreen \} \}\)\}/g) ?? []).length, 1);
 });
+
+
+test("Settings corners are a separate reversible preference in visual effects", () => {
+  const app = readFileSync(path.join(source, "App.tsx"), "utf8");
+  const css = readFileSync(path.join(source, "styles.css"), "utf8");
+  const config = readFileSync(path.join(source, "config.ts"), "utf8");
+  assert.match(app, /section: "look", label: t.settingsCorners,.*target: "settings-window-corners"/);
+  assert.match(app, /<Card id="settings-window-corners">[\s\S]*?disabled=\{!corners \|\| cornerBusy \|\| corners.systemManaged\}/);
+  assert.match(app, /onChange=\{changeCorners\}/);
+  assert.match(app, /corners\?\.systemManaged \? t.settingsCornersNative/);
+  assert.match(config, /invoke<CornerPreference>\("set_settings_corners", \{ enabled \}\)/);
+  assert.match(css, /\.nav-title\s*\{[^}]*translateY\(2px\)/);
+});

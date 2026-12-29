@@ -8,6 +8,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod corners;
 mod fonts;
 mod plugins;
 mod wallpapers;
@@ -828,10 +829,9 @@ fn show_window(app: &AppHandle) {
         config.min_width = Some(460.0f64.min(config.width));
         config.min_height = Some(340.0f64.min(config.height));
     }
-    if let Err(error) =
-        WebviewWindowBuilder::from_config(app, &config).and_then(|window| window.build())
-    {
-        eprintln!("norbanner-settings: {error}");
+    match WebviewWindowBuilder::from_config(app, &config).and_then(|window| window.build()) {
+        Ok(window) => corners::attach(&window, app.state::<corners::SettingsCorners>().inner().clone()),
+        Err(error) => eprintln!("norbanner-settings: {error}"),
     }
 }
 
@@ -869,6 +869,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(PendingUpdate::default())
+        .manage(corners::SettingsCorners::new())
         .setup(move |app| {
             if install {
                 tauri::async_runtime::spawn(install_now(app.handle().clone()));
@@ -881,6 +882,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
+            corners::get_settings_corners,
+            corners::set_settings_corners,
             get_shell_state,
             set_shell_running,
             default_config,

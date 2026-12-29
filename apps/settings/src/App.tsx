@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   checkUpdate, updatesAvailable, defaultConfig, forgetWallpaperPreview, getAutostart, installUpdate, loadConfig, loadWallpaperPreview, listFonts, logoPreview, merge,
   editDesktop, openReleaseNotes, openRepository, pickLogo, saveConfig, schemePreview, setAutostart, getShellState, setShellRunning, type ShellState,
+  getSettingsCorners, setSettingsCorners, type CornerPreference,
   DESKTOP_ICON_SIZES, HOVER_EFFECTS, LYRICS_ANIMATIONS, VARIANTS, type Config, type DesktopIconSize, type HoverEffect, type LyricsAnimation, type Palette, type Patch, type UpdateInfo,
 } from "./config";
 import { Card, ColourInput, ListEditor, Row, Segmented, Select, Slider, Stepper, SubRow, Toggle, VisualChoices } from "./controls";
@@ -151,6 +152,8 @@ export function App() {
   const shellBusyRef = useRef(false);
   const shellPollGeneration = useRef(0);
   const [error, setError] = useState<string | null>(null);
+  const [corners, setCorners] = useState<CornerPreference | null>(null);
+  const [cornerBusy, setCornerBusy] = useState(false);
   const [wallpaper, setWallpaper] = useState<string | null>(null);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [canUpdate, setCanUpdate] = useState(false);
@@ -176,6 +179,19 @@ export function App() {
     () => textsFor(resolveLanguage(config?.general.language ?? "system", navigator.language)),
     [config?.general.language],
   );
+
+  useEffect(() => {
+    let active = true;
+    getSettingsCorners().then(value => { if (active) setCorners(value); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  const changeCorners = (enabled: boolean) => {
+    setCornerBusy(true);
+    setSettingsCorners(enabled)
+      .then(setCorners)
+      .catch(error => setError(String(error)))
+      .finally(() => setCornerBusy(false));
+  };
 
   useEffect(() => {
     loadConfig().then(setConfigState).catch((e) => setError(String(e)));
@@ -548,6 +564,7 @@ export function App() {
     { section: "style", label: t.desktopSampleScreen, available: config.desktop?.enabled ?? true, target: "theme-colour", keywords: "sample screen colours colores pantalla" },
     { section: "wallpaper", label: t.desktopWallpaper, available: config.desktop?.enabled ?? true, target: "desktop-wallpaper", keywords: "desktop wallpaper fondo escritorio mostrar ocultar" },
     { section: "desktop", label: t.hoverEffect, available: iconsAvailable, target: "desktop", keywords: "hover effect efecto pasar raton" },
+    { section: "look", label: t.settingsCorners, hint: t.settingsCornersHint, target: "settings-window-corners", keywords: "rounded corners round bordes esquinas ventana ajustes" },
     { section: "look", label: t.border, target: "border", keywords: "border frame marco borde ventana" },
     { section: "look", label: t.borderThickness, target: "border", keywords: "border thickness grosor marco" },
     { section: "look", label: t.borderRounding, target: "border", keywords: "border rounding redondeo marco" },
@@ -794,6 +811,12 @@ export function App() {
       </Card>
     </>,
     look: <>
+      <Card id="settings-window-corners">
+        <Row label={t.settingsCorners} hint={corners?.systemManaged ? t.settingsCornersNative : t.settingsCornersHint}>
+          <Toggle label={t.settingsCorners} checked={corners?.enabled ?? false}
+            disabled={!corners || cornerBusy || corners.systemManaged} onChange={changeCorners} />
+        </Row>
+      </Card>
       <Card id="border" title={t.border}>
         <Row label={t.borderThickness}>
           <Slider label={t.borderThickness} unit="px" min={0} max={40} value={config.border.thickness}
