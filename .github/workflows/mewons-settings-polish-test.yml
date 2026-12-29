@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Memory and visual polish
+name: Mewon's 0.2.10 - Window peek and memory polish
 on:
   push:
     branches: [mewons-settings-polish-0.2.10]
@@ -46,6 +46,11 @@ jobs:
           cargo test --locked --release -p norbanner media_artwork_cache
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner editing_grid_is_released
+      - name: Test maximized window peek and idle launcher cache
+        run: |
+          cargo test --locked --release -p norbanner window_peek
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner launcher_idle_cache
       - name: Verify media, widget layout and lifecycle regressions
         run: |
           cargo test --locked --release -p norbanner media_session_lifecycle
@@ -74,13 +79,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Memory-Polish-Verification
+          name: Mewons-Peek-Memory-Polish-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Memory-Polish
+          name: Mewons-0.2.10-Peek-Memory-Polish
           path: portable/
           if-no-files-found: error
           retention-days: 14

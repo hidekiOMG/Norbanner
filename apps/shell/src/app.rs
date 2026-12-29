@@ -1602,6 +1602,9 @@ pub struct App {
     lyrics: Option<crate::lyrics::Fetcher>,
     /// Numbers the window pictures, for their image cache keys.
     preview_counter: u64,
+    // At most one expensive PrintWindow worker and the latest pending group.
+    preview_busy: bool,
+    preview_pending: Option<Vec<isize>>,
     peek: crate::previews::Peek,
     /// Whether the wave timer runs (an island shows a playing song).
     wave_running: bool,
@@ -1866,6 +1869,8 @@ impl App {
             player_launch: None,
             browser_player_busy: false,
             preview_counter: 0,
+            preview_busy: false,
+            preview_pending: None,
             peek: Default::default(),
             wave_running: false,
             desktops_watch: RegistryWatch::new(
@@ -2887,10 +2892,21 @@ impl App {
     }
 
     /// Takes pictures of `windows` for the windows panel, off the UI thread.
-    fn request_previews(&self, windows: Vec<isize>) {
+    fn preview_wanted(&self, hwnd: isize) -> bool {
+        self.screens.iter().any(|s| s.windows.wanted
+            && s.window_app.as_ref().is_some_and(|(_, app)| app.windows.contains(&hwnd)))
+    }
+
+    fn request_previews(&mut self, mut windows: Vec<isize>) {
+        windows.retain(|hwnd| self.preview_wanted(*hwnd));
+        if windows.is_empty() { return; }
+        if self.preview_busy {
+            self.preview_pending = Some(windows);
+            return;
+        }
         let tx = self.work_tx.clone();
         let control = self.control.0 as isize;
-        let _ = thread::Builder::new()
+        self.preview_busy = thread::Builder::new()
             .name("previews".into())
             .spawn(move || {
                 let pictures = windows
@@ -2907,7 +2923,7 @@ impl App {
                         LPARAM(0),
                     );
                 }
-            });
+            }).is_ok();
     }
 
     /// Recompute the desktop/dock decision on window events and on the
@@ -7522,6 +7538,7 @@ impl App {
             }
             crate::state::WM_ICONS => {
                 if self.state.icons.receive() {
+                    self.rest_at = Some(Instant::now() + REST_AFTER);
                     self.mark_all_dirty();
                 }
             }
@@ -7724,11 +7741,15 @@ impl App {
                 }
                 Work::Backdrop(generation, image) => self.accept_backdrop(generation, image),
                 Work::Previews(pictures) => {
-                    // A capture can complete after the bubble has closed.
-                    // Schedule its eventual release even in that case.
+                    self.preview_busy = false;
                     self.rest_at = Some(now + REST_AFTER);
+                    // A closed or replaced bubble must not acquire new cached
+                    // pictures from a worker that finished late.
+                    let mut accepted = false;
                     for (hwnd, picture) in pictures {
+                        if !self.preview_wanted(hwnd) { continue; }
                         let Some(picture) = picture else { continue };
+                        accepted = true;
                         self.preview_counter += 1;
                         let key = crate::state::image_key(&format!(
                             "preview:{hwnd}:{}",
@@ -7740,7 +7761,12 @@ impl App {
                             paint::forget_image(old);
                         }
                     }
-                    self.mark_all_dirty();
+                    if accepted {
+                        self.mark_all_dirty();
+                    }
+                    if let Some(windows) = self.preview_pending.take() {
+                        self.request_previews(windows);
+                    }
                 }
                 Work::Wifi(mut report) => {
                     let view = &mut self.state.wifi;
@@ -7990,11 +8016,29 @@ impl App {
             for (_, (key, _)) in self.state.previews.drain() {
                 paint::forget_image(key);
             }
+            let icons = self.state.icons.reclaim_launcher_idle(now);
+            if icons != 0 { norbanner_shell::log::line(&format!("launcher idle cache: released {} KiB", icons / 1024)); }
             // Reclaim caches only without an active GPU video decoder.
             if self.live.as_ref().is_none_or(crate::live_wallpaper::Live::safe_to_trim) {
                 self.gpu.rest();
             }
             norbanner_shell::power::release_heap();
+            // Observe real process usage after reclamation, not an artificial
+            // working-set flush. A single line at the existing idle deadline.
+            use windows::Win32::System::{
+                ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+                Threading::GetCurrentProcess,
+            };
+            let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+            counters.cb = std::mem::size_of_val(&counters) as u32;
+            let size = counters.cb;
+            // SAFETY: local output structure, own process only.
+            if unsafe { GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), size) }.is_ok() {
+                norbanner_shell::log::line(&format!(
+                    "idle memory: working_set={} MiB, private={} MiB",
+                    counters.WorkingSetSize / (1024 * 1024), counters.PrivateUsage / (1024 * 1024)
+                ));
+            }
         }
     }
 
@@ -8740,7 +8784,7 @@ impl App {
                     right: (s.rect.left + (area.right() * s.scale).round() as i32).min(s.rect.right),
                     bottom: (s.rect.top + (area.bottom() * s.scale).round() as i32).min(s.rect.bottom),
                 };
-                Some(crate::previews::PeekRequest { source: *hwnd, shell: s.hwnd, work })
+                Some(crate::previews::PeekRequest { source: *hwnd, shell: s.hwnd, work, screen: s.rect })
             })
         };
         let wait = self.peek.update(wanted, now).or_else(|| {

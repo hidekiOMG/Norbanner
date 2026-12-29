@@ -850,15 +850,14 @@ fn cached_logo(source: Arc<IconImage>, colour: Option<u32>) -> (Arc<IconImage>, 
     })
 }
 
-fn logo_colour(mode: BarLogoColorMode, custom: &str, playing: bool, cover: Option<Color>, primary: Color) -> Option<u32> {
+fn logo_colour(mode: BarLogoColorMode, custom: &str, playing: bool, cover: Option<Color>) -> Option<u32> {
     let rgb = |c: Color| {
         let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
         (channel(c.r) << 16) | (channel(c.g) << 8) | channel(c.b)
     };
     match mode {
-        // Match the theme's primary when idle or when no cover colour exists.
-        // White is a separate, explicitly selectable mode.
-        BarLogoColorMode::Adaptive => Some(rgb(if playing { cover.unwrap_or(primary) } else { primary })),
+        // The original adaptive behaviour: white at rest, music colour only while playing.
+        BarLogoColorMode::Adaptive => Some(if playing { cover.map_or(0xffffff, rgb) } else { 0xffffff }),
         BarLogoColorMode::White => Some(0xffffff),
         BarLogoColorMode::Custom => Some(norbanner_config::parse_hex(custom).unwrap_or(0xffffff)),
         BarLogoColorMode::Original => None,
@@ -878,7 +877,6 @@ fn logo(ui: &mut Ui, rect: Rect) {
         &ui.config.bar.logo_color,
         ui.state.media.as_ref().is_some_and(|track| track.playing),
         ui.state.music_accent(ui.pal.primary),
-        ui.pal.primary,
     );
     if let Some(logo) = ui.state.logo.clone() {
         let (logo, key) = cached_logo(logo, colour);
@@ -1913,13 +1911,12 @@ mod tests {
         assert_eq!(tinted_logo(&original, 0xffcf24).bgra, vec![0, 0, 0, 0, 18, 104, 128, 128]);
         let opaque = IconImage { width: 1, height: 1, bgra: vec![12, 34, 56, 255] };
         assert_eq!(tinted_logo(&opaque, 0xffffff), opaque);
-        let primary = Color::from_u32(0xe5b824);
-        assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", true, Some(Color::from_u32(0x123456)), primary), Some(0x123456));
-        assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", false, Some(Color::from_u32(0x123456)), primary), Some(0xe5b824));
-        assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", true, None, primary), Some(0xe5b824));
-        assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", false, None, primary), Some(0xe5b824));
-        assert_eq!(logo_colour(BarLogoColorMode::White, "", true, None, primary), Some(0xffffff));
-        assert_eq!(logo_colour(BarLogoColorMode::Original, "", true, None, primary), None);
+        assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", true, Some(Color::from_u32(0x123456))), Some(0x123456));
+        assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", false, Some(Color::from_u32(0x123456))), Some(0xffffff));
+        assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", true, None), Some(0xffffff));
+        assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", false, None), Some(0xffffff));
+        assert_eq!(logo_colour(BarLogoColorMode::White, "", true, None), Some(0xffffff));
+        assert_eq!(logo_colour(BarLogoColorMode::Original, "", true, None), None);
     }
 
     #[test]
@@ -1944,11 +1941,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(state.music_accent(primary), Some(primary));
-        assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", true, state.music_accent(primary), primary), Some(0xff8291));
-        assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", false, state.music_accent(primary), primary), Some(0xff8291));
+        assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", true, state.music_accent(primary)), Some(0xff8291));
+        assert_eq!(logo_colour(BarLogoColorMode::Adaptive, "", false, state.music_accent(primary)), Some(0xffffff));
         state.music_palette_active = false;
         assert_eq!(state.music_accent(primary), Some(cover));
-        assert_eq!(logo_colour(BarLogoColorMode::Custom, "#123456", true, state.music_accent(primary), primary), Some(0x123456));
+        assert_eq!(logo_colour(BarLogoColorMode::Custom, "#123456", true, state.music_accent(primary)), Some(0x123456));
     }
 
     #[test]

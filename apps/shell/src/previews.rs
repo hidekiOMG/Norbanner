@@ -33,7 +33,8 @@ pub fn capture(hwnd: isize) -> Option<IconImage> {
         let mut rect = RECT::default();
         GetWindowRect(window, &raw mut rect).ok()?;
         let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-        if w < 8 || h < 8 || w > 16_384 || h > 16_384 {
+        // Bound the temporary full-sized GDI surface (including 8K monitors).
+        if w < 8 || h < 8 || w > 16_384 || h > 16_384 || i64::from(w) * i64::from(h) > 36_000_000 {
             return None;
         }
         let scale = (MAX_W as f32 / w as f32)
@@ -45,6 +46,7 @@ pub fn capture(hwnd: isize) -> Option<IconImage> {
         );
 
         let screen = GetDC(None);
+        if screen.is_invalid() { return None; }
         let full_dc = CreateCompatibleDC(Some(screen));
         let full = CreateCompatibleBitmap(screen, w, h);
         let small_dc = CreateCompatibleDC(Some(screen));
@@ -69,11 +71,12 @@ pub fn capture(hwnd: isize) -> Option<IconImage> {
             &raw mut bits,
             None,
             0,
-        );
+        ).ok();
 
         let mut image = None;
-        if let Ok(small) = small
+        if let Some(small) = small
             && !full.is_invalid()
+            && !full_dc.is_invalid() && !small_dc.is_invalid()
             && !bits.is_null()
         {
             let old_full = SelectObject(full_dc, HGDIOBJ(full.0));
@@ -105,8 +108,9 @@ pub fn capture(hwnd: isize) -> Option<IconImage> {
             }
             SelectObject(full_dc, old_full);
             SelectObject(small_dc, old_small);
-            let _ = DeleteObject(HGDIOBJ(small.0));
         }
+        // Even if the other allocation failed, release the DIB we did get.
+        if let Some(small) = small { let _ = DeleteObject(HGDIOBJ(small.0)); }
         if !full.is_invalid() {
             let _ = DeleteObject(HGDIOBJ(full.0));
         }
@@ -130,17 +134,17 @@ use windows::{
         Foundation::{LPARAM, LRESULT, SIZE, WPARAM},
         Graphics::Dwm::{
             DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION,
-            DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmQueryThumbnailSourceSize,
+            DWM_TNP_RECTSOURCE, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmQueryThumbnailSourceSize,
             DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindow, IsWindowVisible,
-            GetWindow, GetWindowLongPtrW, GWL_EXSTYLE, GW_HWNDPREV, HWND_TOPMOST,
+            GetWindow, GetWindowLongPtrW, GetWindowPlacement, GWL_EXSTYLE, GW_HWNDPREV, HWND_TOPMOST,
             MA_NOACTIVATE, RegisterClassW, SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE,
             SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW,
             WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-            WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+            WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
         },
     },
     core::{BOOL, w},
@@ -162,6 +166,8 @@ pub struct PeekRequest {
     pub shell: HWND,
     /// Available area in virtual-screen physical pixels.
     pub work: RECT,
+    /// Full monitor bounds, independent of Mewon’s visual inset.
+    pub screen: RECT,
 }
 
 impl PeekRequest {
@@ -294,6 +300,51 @@ fn peek_rect(source: RECT, size: SIZE, work: RECT) -> Option<RECT> {
     Some(RECT { left: x, top: y, right: x + w, bottom: y + h })
 }
 
+/// A maximized window occupies its actual visible desktop rectangle, not
+/// the shell's inset layout. If DWM includes the invisible resize frame,
+/// crop that part of the source rather than shrinking the entire window.
+fn maximized_peek_geometry(whole: RECT, visible: RECT, size: SIZE, screen: RECT, work: RECT)
+    -> Option<(RECT, RECT)>
+{
+    let (vw, vh) = (visible.right.checked_sub(visible.left)?, visible.bottom.checked_sub(visible.top)?);
+    let (ww, wh) = (whole.right.checked_sub(whole.left)?, whole.bottom.checked_sub(whole.top)?);
+    if [vw, vh, ww, wh, size.cx, size.cy].into_iter().any(|v| v <= 0) {
+        return None;
+    }
+    let mut crop = RECT { left: 0, top: 0, right: size.cx, bottom: size.cy };
+    if size.cx == ww && size.cy == wh && visible.left >= whole.left
+        && visible.top >= whole.top && visible.right <= whole.right && visible.bottom <= whole.bottom {
+        crop = RECT {
+            left: visible.left - whole.left, top: visible.top - whole.top,
+            right: visible.right - whole.left, bottom: visible.bottom - whole.top,
+        };
+    }
+    // Allow a DWM fallback rect to extend slightly past the physical screen,
+    // but don't enlarge a window from a different monitor.
+    let clipped = RECT {
+        left: visible.left.max(screen.left), top: visible.top.max(screen.top),
+        right: visible.right.min(screen.right), bottom: visible.bottom.min(screen.bottom),
+    };
+    if clipped.right > clipped.left && clipped.bottom > clipped.top
+        && vw - (clipped.right - clipped.left) <= 32 && vh - (clipped.bottom - clipped.top) <= 32 {
+        // Match clipping at the edge of this monitor, including a fallback
+        // to GetWindowRect if the compositor's extended bounds failed.
+        let cw = crop.right - crop.left;
+        let ch = crop.bottom - crop.top;
+        crop = RECT {
+            left: crop.left + ((clipped.left - visible.left) as f64 * cw as f64 / vw as f64).round() as i32,
+            top: crop.top + ((clipped.top - visible.top) as f64 * ch as f64 / vh as f64).round() as i32,
+            right: crop.right - ((visible.right - clipped.right) as f64 * cw as f64 / vw as f64).round() as i32,
+            bottom: crop.bottom - ((visible.bottom - clipped.bottom) as f64 * ch as f64 / vh as f64).round() as i32,
+        };
+        if crop.right <= crop.left || crop.bottom <= crop.top { return None; }
+        Some((clipped, crop))
+    } else {
+        let cropped_size = SIZE { cx: crop.right - crop.left, cy: crop.bottom - crop.top };
+        Some((peek_rect(visible, cropped_size, work)?, crop))
+    }
+}
+
 unsafe extern "system" fn peek_proc(
     hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM,
 ) -> LRESULT {
@@ -311,6 +362,7 @@ struct LivePeek {
     foreground: isize,
     shell: HWND,
     work: RECT,
+    screen: RECT,
     rect: RECT,
 }
 
@@ -401,7 +453,7 @@ impl LivePeek {
             return false;
         }
         if request.shell != self.shell || request.source != self.source.0 as isize
-            || !same_bounds(request.work, self.work) {
+            || !same_bounds(request.work, self.work) || !same_bounds(request.screen, self.screen) {
             return false;
         }
         // SAFETY: Read-only window lifetime checks. Relative stacking is
@@ -427,10 +479,24 @@ impl LivePeek {
         // rcNormalPosition records the *unmaximized* position, even after
         // minimizing a maximized window. Use the same restore-to-maximized
         // geometry as the window transition code instead.
+        let screen_rect = tracker::screen_rect(request.source);
         let visible = tracker::visible_rect(request.source);
-        let original = visible
-            .or_else(|| tracker::rect_before_minimize(request.source, None).map(|(_, shown)| shown))
+        let saved = if visible.is_none() { tracker::rect_before_minimize(request.source, None) } else { None };
+        let original = visible.or_else(|| saved.map(|(_, shown)| shown))
             .or_else(|| tracker::normal_rect(request.source))?;
+        // A minimized maximized window still has the restore-to-maximized flag.
+        let maximized = if let Some((_, maximized)) = screen_rect {
+            maximized
+        } else {
+            let mut placement = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default()
+            };
+            // SAFETY: Read-only placement query into an initialized structure.
+            unsafe { GetWindowPlacement(source, &mut placement) }.is_ok()
+                && placement.flags.0 & WPF_RESTORETOMAXIMIZED.0 != 0
+        };
+        let whole = screen_rect.map(|(whole, _)| whole)
+            .or_else(|| saved.map(|(whole, _)| whole)).unwrap_or(original);
         // SAFETY: Create a private, nonactivating top-level tool window on
         // the shell's UI thread. No source window mutations are involved.
         unsafe {
@@ -463,6 +529,7 @@ impl LivePeek {
                 foreground: tracker::foreground_window(),
                 shell: request.shell,
                 work: request.work,
+                screen: request.screen,
                 rect: request.work,
             };
             let thumb = DwmRegisterThumbnail(host, source).ok()?;
@@ -473,11 +540,17 @@ impl LivePeek {
             } else {
                 original
             };
-            let rect = peek_rect(original, size, request.work)?;
+            let (rect, source_crop) = if maximized {
+                let shown = visible.or_else(|| saved.map(|(_, shown)| shown)).unwrap_or(original);
+                let (rect, crop) = maximized_peek_geometry(whole, shown, size, request.screen, request.work)?;
+                (rect, Some(crop))
+            } else {
+                (peek_rect(original, size, request.work)?, None)
+            };
             let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
             live.rect = rect;
             if !place_peek(host, request.shell, rect, false) { return None; }
-            DwmUpdateThumbnailProperties(thumb, &DWM_THUMBNAIL_PROPERTIES {
+            let mut properties = DWM_THUMBNAIL_PROPERTIES {
                 dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY
                     | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
                 rcDestination: RECT { left: 0, top: 0, right: w, bottom: h },
@@ -485,7 +558,12 @@ impl LivePeek {
                 fVisible: BOOL(1),
                 fSourceClientAreaOnly: BOOL(0),
                 ..Default::default()
-            }).ok()?;
+            };
+            if let Some(crop) = source_crop {
+                properties.dwFlags |= DWM_TNP_RECTSOURCE;
+                properties.rcSource = crop;
+            }
+            DwmUpdateThumbnailProperties(thumb, &properties).ok()?;
             if !place_peek(host, request.shell, rect, true) { return None; }
             (live.valid(Some(request)) && live.keep_above_foreground()).then_some(live)
         }
@@ -601,6 +679,31 @@ mod window_peek_tests {
         let r = peek_rect(small, size, work).unwrap();
         assert_eq!((r.left, r.top, r.right, r.bottom), (-900, 50, -500, 275));
         assert!(peek_rect(small, SIZE { cx: 0, cy: 1080 }, work).is_none());
+    }
+
+    #[test]
+    fn window_peek_maximized_ignores_visual_inset_and_crops_frame() {
+        let screen = RECT { left: 0, top: 0, right: 1366, bottom: 768 };
+        let visible = RECT { bottom: 710, ..screen };
+        let whole = RECT { left: -8, top: -8, right: 1374, bottom: 718 };
+        let inner = RECT { left: 8, top: 8, right: 1358, bottom: 702 };
+        let (r, crop) = maximized_peek_geometry(whole, visible, SIZE { cx: 1382, cy: 726 }, screen, inner).unwrap();
+        assert!(same_bounds(r, visible));
+        assert!(same_bounds(crop, RECT { left: 8, top: 8, right: 1374, bottom: 718 }));
+        // Some composition paths already return the visible frame.
+        let (r, crop) = maximized_peek_geometry(whole, visible, SIZE { cx: 1366, cy: 710 }, screen, inner).unwrap();
+        assert!(same_bounds(r, visible));
+        assert!(same_bounds(crop, visible));
+        // A different monitor still uses fitted geometry, not stretched.
+        let other = RECT { left: -1280, top: 0, right: 0, bottom: 720 };
+        let (r, _) = maximized_peek_geometry(whole, visible, SIZE { cx: 1366, cy: 710 }, other, other).unwrap();
+        assert!(r.left >= other.left && r.right <= other.right && r.bottom <= other.bottom);
+        assert_eq!(r.right - r.left, 1280);
+        // Negative virtual-screen coordinates are valid local positions.
+        let old = RECT { left: -1288, top: -8, right: 8, bottom: 698 };
+        let shown = RECT { bottom: 690, ..other };
+        let (r, _) = maximized_peek_geometry(old, shown, SIZE { cx: 1296, cy: 706 }, other, other).unwrap();
+        assert!(same_bounds(r, shown));
     }
 
     #[test]

@@ -501,6 +501,7 @@ pub struct Icons {
     names: RefCell<HashMap<String, String>>,
     requested: RefCell<HashSet<String>>,
     launcher_loaded: RefCell<HashMap<String, Option<Arc<IconImage>>>>,
+    launcher_used: RefCell<HashMap<String, Instant>>,
     launcher_requested: RefCell<HashSet<String>>,
     tx: Option<Sender<IconRequest>>,
     rx: Option<Receiver<Loaded>>,
@@ -581,6 +582,12 @@ impl Icons {
             return Some((original, false));
         }
         if let Some(result) = self.launcher_loaded.borrow().get(app_id) {
+            if result.is_some() {
+                let mut used = self.launcher_used.borrow_mut();
+                let now = Instant::now();
+                if let Some(at) = used.get_mut(app_id) { *at = now; }
+                else { used.insert(app_id.to_string(), now); }
+            }
             return Some(match result {
                 Some(icon) => (icon.clone(), true),
                 None => (original, false),
@@ -616,11 +623,36 @@ impl Icons {
                 Loaded::Original(_, None) => {}
                 Loaded::Launcher(id, icon) => {
                     any |= icon.is_some();
+                    if icon.is_some() { self.launcher_used.borrow_mut().insert(id.clone(), Instant::now()); }
                     self.launcher_loaded.borrow_mut().insert(id, icon.map(Arc::new));
                 }
             }
         }
         any
+    }
+
+    /// Launcher-only enhanced pixels are expendable at idle. Leave standard
+    /// icons and negative lookups intact, keeping a warm set of recent variants
+    /// and the on-disk originals. Evicted variants can be requested again.
+    pub fn reclaim_launcher_idle(&self, now: Instant) -> usize {
+        let mut used = self.launcher_used.borrow_mut();
+        let mut loaded = self.launcher_loaded.borrow_mut();
+        let mut requested = self.launcher_requested.borrow_mut();
+        let mut candidates: Vec<_> = used.iter().filter_map(|(id, at)| {
+            loaded.get(id).and_then(|image| image.as_ref()).map(|_| (id.clone(), *at))
+        }).collect();
+        candidates.sort_unstable_by_key(|(_, at)| std::cmp::Reverse(*at));
+        let mut released = 0;
+        for (id, at) in candidates.into_iter().skip(24) {
+            if now.saturating_duration_since(at) < Duration::from_secs(10) { continue; }
+            if let Some(Some(image)) = loaded.remove(&id) {
+                released += image.bgra.len();
+                requested.remove(&id);
+                used.remove(&id);
+                crate::render::paint::forget_image(image_key(&format!("launcher-smart:{id}")));
+            }
+        }
+        released
     }
 }
 
@@ -702,6 +734,29 @@ mod tests {
         assert!(Arc::ptr_eq(&normal, &original));
         assert!(!changed);
         assert!(Arc::ptr_eq(&icons.get("app").unwrap(), &original));
+    }
+
+    #[test]
+    fn launcher_idle_cache_preserves_warm_variants_and_originals() {
+        let icons = Icons::default();
+        let now = Instant::now();
+        let old = now - Duration::from_secs(20);
+        let image = Arc::new(IconImage { width: 1, height: 1, bgra: vec![0, 0, 0, 255] });
+        for n in 0..30 {
+            let id = format!("app{n}");
+            icons.loaded.borrow_mut().insert(id.clone(), image.clone());
+            icons.launcher_loaded.borrow_mut().insert(id.clone(), Some(image.clone()));
+            icons.launcher_requested.borrow_mut().insert(id.clone());
+            icons.launcher_used.borrow_mut().insert(id, if n < 5 { now } else { old });
+        }
+        assert_eq!(icons.reclaim_launcher_idle(now), 6 * 4);
+        assert_eq!(icons.loaded.borrow().len(), 30);
+        assert_eq!(icons.launcher_loaded.borrow().len(), 24);
+        assert_eq!(icons.launcher_requested.borrow().len(), 24);
+        assert_eq!(icons.launcher_used.borrow().len(), 24);
+        for n in 0..5 {
+            assert!(icons.launcher_loaded.borrow().contains_key(&format!("app{n}")));
+        }
     }
 
     #[test]
