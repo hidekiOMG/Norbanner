@@ -225,8 +225,12 @@ fn run(recovered: Option<u32>) -> Result<()> {
     let console_handler: PHANDLER_ROUTINE = Some(console_control);
     let handler_registered = unsafe { SetConsoleCtrlHandler(console_handler, true) }.is_ok();
     let mut app = app::App::new(recovered.is_some())?;
-    // Present the lifecycle before a backlog of startup messages can age it.
-    if app.has_lifecycle_overlay() { app.render(); }
+    // Present the ordinary desktop (or the one-time welcome) before the
+    // queued service notifications can delay the first visible frame.
+    if app.has_lifecycle_overlay() || app.startup_pending() {
+        app.render();
+        app.advance_startup();
+    }
     loop {
         // During a lifecycle transition, render even if startup services
         // are flooding the message queue. Normal input handling is unchanged.
@@ -249,6 +253,9 @@ fn run(recovered: Option<u32>) -> Result<()> {
         // do not run window enumeration, COM service refreshes or decoding
         // callbacks on this thread during the one-second routine mascot.
         // The event queue is retained and processed after the reveal.
+        if app.has_habitual_intro() && events::startup_interaction_pending() {
+            app.cancel_habitual_intro();
+        }
         if !app.has_habitual_intro() {
             while let Some(event) = events::pop() {
                 app.handle(event);
@@ -270,6 +277,11 @@ fn run(recovered: Option<u32>) -> Result<()> {
         if app.wants_frame() {
             app.render();
             app.advance_startup();
+            if app.waiting_for_startup_visibility() {
+                // Briefly yield while Windows is still on the sign-in desktop.
+                // No fixed startup delay; when visible it immediately advances.
+                std::thread::sleep(Duration::from_millis(16));
+            }
         } else {
             // SAFETY: Blocks until a message arrives.
             unsafe {

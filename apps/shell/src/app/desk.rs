@@ -133,7 +133,9 @@ impl App {
             self.load_backdrop(self.wallpaper_generation);
         }
         // Norbanner's icons in place of Windows' ones, never both.
-        crate::desktop::hide_windows_icons(!self.desks.is_empty() && self.config.desktop.icons);
+        if !self.startup_defers_takeover() {
+            crate::desktop::hide_windows_icons(!self.desks.is_empty() && self.config.desktop.icons);
+        }
         self.request_desk_items();
     }
 

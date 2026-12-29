@@ -40,6 +40,7 @@ pub fn mark_welcome_seen(config: &Path) {
 }
 
 const HABITUAL_DURATION: f32 = 1.05;
+const FAREWELL_DURATION: f32 = 1.25;
 
 impl Overlay {
     /// First-run welcome preserves its expressive beats; routine startup and
@@ -70,7 +71,11 @@ impl Overlay {
     }
     fn timeline(self, now: Instant) -> f32 {
         let t = self.elapsed(now);
-        if matches!(self, Self::Habitual(_)) { t * (2.30 / HABITUAL_DURATION) } else { t }
+        match self {
+            Self::Habitual(_) => t * (2.30 / HABITUAL_DURATION),
+            Self::Bye(_) => t * (1.68 / FAREWELL_DURATION),
+            _ => t,
+        }
     }
     pub fn waiting(self, now: Instant) -> bool {
         match self {
@@ -104,7 +109,8 @@ impl Overlay {
         match self {
             Self::Greeting(_) | Self::Wake(_) => 0.0,
             Self::Landing(..) => ramp(t, 0.98, 1.43),
-            Self::Habitual(_) => ramp(t, 1.68, 2.12),
+            // Routine mascot is decorative over an already-presented desktop.
+            Self::Habitual(_) => 1.0,
             Self::Bye(_) => 1.0 - ramp(t, 0.0, 0.50),
         }
     }
@@ -367,9 +373,12 @@ pub fn draw(ui:&mut Ui,r:Rect,overlay:Overlay,now:Instant,logo:Option<Rect>) {
             mascot(ui.p,(x,y),p,u);
         }
     }
-    // While an overlay is active none of the desktop controls can be hit.
-    ui.hits.clear();
-    if overlay.waiting(now) {ui.click(r,Action::StarPlay);}
+    // The routine pop is decorative. Keep the underlying desktop hit targets;
+    // first-run welcome and the intentional exit remain modal.
+    if !matches!(overlay, Overlay::Habitual(_)) {
+        ui.hits.clear();
+        if overlay.waiting(now) {ui.click(r,Action::StarPlay);}
+    }
 }
 
 #[cfg(test)]
@@ -411,7 +420,10 @@ mod tests {
     fn habitual_and_manual_exit_are_finite() {
         let start=Instant::now();
         let fast=start+Duration::from_millis(1100);
-        let exit=start+Duration::from_millis(1700);
+        let exit=start+Duration::from_millis(1260);
+        assert!(!Overlay::Bye(start).done(start+Duration::from_millis(1200)));
+        assert_eq!(Overlay::Habitual(start).shell_visibility(start),1.0);
+        assert_eq!(Overlay::Habitual(start).shell_visibility(start+Duration::from_millis(500)),1.0);
         assert!(!Overlay::Habitual(start).done(start+Duration::from_millis(700)));
         assert!(Overlay::Habitual(start).done(fast));
         assert!(Overlay::Bye(start).done(exit));

@@ -116,3 +116,14 @@ pub fn push(event: Event) {
 pub fn pop() -> Option<Event> {
     QUEUE.with(|q| q.borrow_mut().pop_front())
 }
+
+// A routine startup animation is decorative, not a new lock screen.
+// Any deliberate interaction can remove it immediately. Leave service
+// notifications queued so they cannot hitch an un-interrupted animation.
+pub fn startup_interaction_pending() -> bool {
+    QUEUE.with(|q| q.borrow().iter().any(|event| matches!(event,
+        Event::MouseDown { .. } | Event::PointerPressed { .. } | Event::Key { .. }
+        | Event::SuperTap | Event::Workspace(_) | Event::AppKey { .. } | Event::WinKey(true)
+        | Event::Command(_) | Event::Quit | Event::Wheel { .. }
+    )))
+}

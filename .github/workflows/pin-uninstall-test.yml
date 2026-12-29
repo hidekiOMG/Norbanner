@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Instant startup and smooth return
+name: Mewon's 0.2.10 - Desktop-first mascot and quick farewell
 
 on:
   push:
@@ -215,13 +215,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Instant-Startup-Security-Verification
+          name: Mewons-0.2.10-Desktop-First-Security-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Instant-Startup-Test
+          name: Mewons-0.2.10-Desktop-First-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

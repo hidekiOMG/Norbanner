@@ -1468,30 +1468,65 @@ fn copy_to_clipboard(owner: HWND, text: &str) {
     }
 }
 
-/// Routine startup must publish a fully drawn desktop before slow services
-/// and desktop enumeration are allowed to run. Each remaining stage is
-/// separated by a turn of the native message loop.
+/// Routine startup presents a usable Mewon's desktop before the mascot clock
+/// begins. Explorer's UI remains available until a replacement frame exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StartupPhase {
     WaitingForDesktop,
+    WaitingForVisible(Instant),
+    Intro,
     Refresh,
     Workers,
     Finish,
 }
 
 impl StartupPhase {
-    fn desktop_presented(self, overlay: bool) -> Self {
-        if self == Self::WaitingForDesktop && !overlay { Self::Refresh } else { self }
+    fn desktop_presented(self, presented: bool, now: Instant) -> Self {
+        if self == Self::WaitingForDesktop && presented {
+            Self::WaitingForVisible(now)
+        } else { self }
+    }
+
+    fn defers_takeover(self) -> bool {
+        matches!(self, Self::WaitingForDesktop | Self::WaitingForVisible(_))
     }
 
     fn next(self) -> Option<Self> {
         match self {
-            Self::WaitingForDesktop => Some(Self::WaitingForDesktop),
+            Self::WaitingForDesktop | Self::WaitingForVisible(_) => Some(self),
+            Self::Intro => Some(Self::Refresh),
             Self::Refresh => Some(Self::Workers),
             Self::Workers => Some(Self::Finish),
             Self::Finish => None,
         }
     }
+}
+
+/// Check the desktop assigned to this thread, not Winlogon's secure desktop.
+/// The API only reads the local desktop's input state and opens no new handles.
+fn startup_input_desktop_visible() -> bool {
+    use windows::Win32::System::StationsAndDesktops::{
+        GetThreadDesktop, GetUserObjectInformationW, UOI_IO,
+    };
+    // SAFETY: The returned desktop is borrowed; this writes only to our BOOL.
+    unsafe {
+        let Ok(desktop) = GetThreadDesktop(GetCurrentThreadId()) else { return false; };
+        let mut receiving: i32 = 0;
+        GetUserObjectInformationW(HANDLE(desktop.0), UOI_IO,
+            Some((&mut receiving as *mut i32).cast()), std::mem::size_of::<i32>() as u32,
+            None).is_ok() && receiving != 0
+    }
+}
+
+const INTRO_VISIBLE_STABILITY: Duration = Duration::from_millis(100);
+const INTRO_VISIBILITY_TIMEOUT: Duration = Duration::from_secs(20);
+
+fn startup_visible_stably(since: &mut Option<Instant>, ready: bool, now: Instant) -> bool {
+    if !ready {
+        *since = None;
+        return false;
+    }
+    now.saturating_duration_since(*since.get_or_insert(now)) >= INTRO_VISIBLE_STABILITY
 }
 
 pub struct App {
@@ -1688,6 +1723,7 @@ pub struct App {
     lifecycle_last_frame: Option<Instant>,
     startup_phase: Option<StartupPhase>,
     startup_began: Instant,
+    startup_visible_since: Option<Instant>,
     /// The app folder the launcher's `>folder` renames, when asked from
     /// its menu; a new folder otherwise.
     renaming_folder: Option<usize>,
@@ -1814,7 +1850,7 @@ impl App {
             drag_out: None,
             state: SystemState {
                 shelf: crate::shelf::Shelf::load(),
-                overlay: startup_overlay,
+                overlay: startup_overlay.filter(|o| !matches!(o, Overlay::Habitual(_))),
                 ..Default::default()
             },
             launcher: LauncherState::default(),
@@ -1901,6 +1937,7 @@ impl App {
             startup_phase: matches!(startup_overlay, Some(Overlay::Habitual(_)))
                 .then_some(StartupPhase::WaitingForDesktop),
             startup_began,
+            startup_visible_since: None,
             renaming_folder: None,
             live: None,
             live_proxy: wallpaper_proxy::ProxyState::default(),
@@ -1930,9 +1967,9 @@ impl App {
                 taskbar::take_over();
                 app.tray_host = crate::tray_host::TrayHost::start();
             }
-        } else {
-            // The previous sign-out may have left Explorer's taskbar ghosted.
-            // Restore the real classic desktop before placing the mascot on it.
+        } else if app.startup_phase.is_none() {
+            // The one-time welcome still appears over the classic desktop.
+            // Routine startup does not flash Explorer's taskbar back on.
             workarea::restore_all();
             if app.config.general.replace_taskbar {
                 taskbar::give_back();
@@ -1941,9 +1978,8 @@ impl App {
         }
         app.sync_screens()?;
         if app.startup_phase.is_some() {
-            // Set up native surfaces and the taskbar exactly once BEFORE
-            // starting the mascot clock. The previous code painted one frame
-            // and then blocked inside activate_desktop/refresh_all.
+            // Prepare native surfaces now; defer hiding or reserving
+            // Explorer's UI until the first replacement frame is drawn.
             app.activate_desktop();
             app.state.clock = Clock::now();
             app.state.battery = system::battery();
@@ -1953,10 +1989,7 @@ impl App {
             listen_to_mouse(control);
             norbanner_shell::log::line(&format!("startup timing: core desktop prepared {} ms",
                 startup_began.elapsed().as_millis()));
-            // No synchronous service work after this presentation. The next
-            // frame is rendered by the message loop; secondary startup waits
-            // until the final desktop has actually been presented.
-            app.present_habitual_first_frame();
+            // Main presents the ordinary desktop before processing the intro.
             app.mark_all_dirty();
         } else {
             // First-run welcome and reduced-motion/recovery keep their
@@ -1995,8 +2028,24 @@ impl App {
     }
 
     pub fn has_habitual_intro(&self) -> bool {
-        self.startup_phase.is_some()
-            && matches!(self.state.overlay, Some(crate::modules::overlay::Overlay::Habitual(_)))
+        matches!(self.state.overlay, Some(crate::modules::overlay::Overlay::Habitual(_)))
+    }
+
+    fn startup_defers_takeover(&self) -> bool {
+        self.startup_phase.is_some_and(StartupPhase::defers_takeover)
+    }
+
+    /// The native pump can remain responsive during logon without a busy loop.
+    pub fn waiting_for_startup_visibility(&self) -> bool {
+        self.startup_defers_takeover()
+    }
+
+    pub fn cancel_habitual_intro(&mut self) {
+        if !self.has_habitual_intro() { return; }
+        self.state.overlay = None;
+        self.lifecycle_last_frame = None;
+        for screen in &mut self.screens { screen.covered = false; }
+        self.mark_all_dirty();
     }
 
     /// One stage per message-loop turn, and only after a complete desktop frame.
@@ -2005,7 +2054,41 @@ impl App {
         let Some(phase) = self.startup_phase else { return; };
         let started = Instant::now();
         match phase {
-            StartupPhase::WaitingForDesktop => return,
+            StartupPhase::WaitingForDesktop => {
+                // If presentation never succeeds, leave Windows usable;
+                // the startup must not hide Explorer behind a failed surface.
+                if self.startup_began.elapsed() >= INTRO_VISIBILITY_TIMEOUT {
+                    norbanner_shell::log::line("startup: desktop presentation timed out; returning to Windows");
+                    self.quit = true;
+                }
+                return;
+            }
+            StartupPhase::WaitingForVisible(since) => {
+                self.refresh_fullscreen_state(started);
+                let input_ready = startup_input_desktop_visible();
+                let explorer_ready = taskbar::explorer_tray().is_some();
+                let drawable = self.screens.iter().any(|s| !s.is_fullscreen);
+                let ready = input_ready && explorer_ready && drawable;
+                let stable = startup_visible_stably(&mut self.startup_visible_since, ready, started);
+                // Do not replay an intro on top of a game or long after logon.
+                let elapsed = started.saturating_duration_since(since);
+                let timed_out = elapsed >= INTRO_VISIBILITY_TIMEOUT
+                    || (input_ready && explorer_ready && !drawable && elapsed >= Duration::from_secs(2));
+                if !stable && !timed_out { return; }
+                self.startup_phase = Some(if stable { StartupPhase::Intro } else { StartupPhase::Refresh });
+                // The desktop and bar have already presented successfully.
+                // Only now is it safe to replace the native controls.
+                self.finish_startup_takeover();
+                if stable {
+                    self.begin_habitual_intro();
+                } else {
+                    norbanner_shell::log::line(&format!(
+                        "startup: intro skipped after visibility timeout (input={input_ready}, explorer={explorer_ready}, drawable={drawable})"));
+                }
+                self.mark_all_dirty();
+                return;
+            }
+            StartupPhase::Intro => {}
             StartupPhase::Refresh => {
                 self.refresh_all();
                 self.update_language_key();
@@ -2442,7 +2525,7 @@ impl App {
     /// Reserves the bar and frame along every monitor's edges (its work area), or
     /// releases them when `general.reserveSpace` is off.
     fn reserve_space_with(&mut self, force: bool) {
-        if !self.desktop_active { return; }
+        if !self.desktop_active || self.startup_defers_takeover() { return; }
         let enabled = self.config.general.reserve_space;
         let border = self.config.border.thickness;
         for screen in &mut self.screens {
@@ -3059,7 +3142,8 @@ impl App {
     /// any visual bar setting. Never hide the native bar when the user has
     /// explicitly chosen to keep it.
     fn repair_taskbar_visibility(&self) {
-        if self.desktop_active && self.config.general.replace_taskbar && taskbar::needs_visibility_repair() {
+        if self.desktop_active && !self.startup_defers_takeover()
+            && self.config.general.replace_taskbar && taskbar::needs_visibility_repair() {
             taskbar::take_over();
         }
     }
@@ -7230,8 +7314,11 @@ impl App {
                 self.repair_taskbar_visibility();
             }
             Event::TaskbarCreated => {
-                if self.desktop_active && self.config.general.replace_taskbar {
+                if self.desktop_active && !self.startup_defers_takeover() && self.config.general.replace_taskbar {
                     taskbar::take_over();
+                    if self.tray_host.is_none() {
+                        self.tray_host = crate::tray_host::TrayHost::start();
+                    }
                 }
                 // Explorer restarted and forgot every AppBar.
                 self.reserve_space_with(true);
@@ -8696,33 +8783,27 @@ impl App {
         }
     }
 
-    // Present a useful first frame before synchronously preparing the desktop.
-    // The fast clock continues on wall time rather than replaying startup delays.
-    fn present_habitual_first_frame(&mut self) {
+    // The approved pop uses the same keyframes, but is composited over the
+    // already-visible Mewon's desktop. Its clock starts with the next paint.
+    fn begin_habitual_intro(&mut self) {
         use crate::modules::overlay::Overlay;
-        self.refresh_fullscreen_state(Instant::now());
-        if self.screens.iter().all(|s| s.is_fullscreen) {
-            self.state.overlay = None;
-            return;
-        }
-        let now = Instant::now();
-        let start = now.checked_sub(Duration::from_millis(40)).unwrap_or(now);
-        self.state.overlay = Some(Overlay::Habitual(start));
-        self.lifecycle_last_frame = Some(now);
-        for screen in &mut self.screens {
-            if screen.is_fullscreen { continue; }
-            screen.raise_lifecycle();
-            screen.covered = true;
-            screen.dirty = true;
-            let tokens = Tokens::for_viewport(&self.config, screen.scale, screen.logical_size());
-            if let Err(error) = screen.draw(
-                &self.gpu, &self.config, &tokens, &self.theme.palette,
-                &self.state, &self.launcher, &self.session, now,
-            ) {
-                norbanner_shell::log::line(&format!("could not draw startup frame: {error:#}"));
+        self.state.overlay = Some(Overlay::Habitual(Instant::now()));
+        self.lifecycle_last_frame = None;
+        norbanner_shell::log::line(&format!("lifecycle: routine startup ready to animate ({} ms)",
+            self.startup_began.elapsed().as_millis()));
+    }
+
+    fn finish_startup_takeover(&mut self) {
+        if self.config.general.replace_taskbar && taskbar::explorer_tray().is_some() {
+            taskbar::take_over();
+            if self.tray_host.is_none() {
+                self.tray_host = crate::tray_host::TrayHost::start();
             }
         }
-        norbanner_shell::log::line(&format!("lifecycle: routine startup first frame ({} ms)",
+        crate::desktop::hide_windows_icons(!self.desks.is_empty() && self.config.desktop.icons);
+        self.reserve_space();
+        self.refresh_desktop_dock();
+        norbanner_shell::log::line(&format!("startup timing: safe desktop takeover {} ms",
             self.startup_began.elapsed().as_millis()));
     }
 
@@ -8730,13 +8811,15 @@ impl App {
     fn activate_desktop(&mut self) {
         if self.desktop_active { return; }
         self.desktop_active = true;
-        if self.config.general.replace_taskbar {
+        if !self.startup_defers_takeover() && self.config.general.replace_taskbar {
             taskbar::take_over();
             self.tray_host = crate::tray_host::TrayHost::start();
         }
         self.sync_desks();
-        self.reserve_space();
-        self.refresh_desktop_dock();
+        if !self.startup_defers_takeover() {
+            self.reserve_space();
+            self.refresh_desktop_dock();
+        }
         self.mark_all_dirty();
     }
 
@@ -8785,6 +8868,10 @@ impl App {
         if let Some(overlay) = self.state.overlay {
             if self.lifecycle_last_frame.is_none() {
                 for screen in &self.screens { screen.raise_lifecycle(); }
+                if matches!(overlay, Overlay::Habitual(_)) {
+                    norbanner_shell::log::line(&format!("lifecycle: routine startup first frame ({} ms)",
+                        self.startup_began.elapsed().as_millis()));
+                }
             }
             let overlay = overlay.frame_clock(self.lifecycle_last_frame, now);
             self.lifecycle_last_frame = Some(now);
@@ -8815,7 +8902,7 @@ impl App {
                 }
             }
             for screen in &mut self.screens {
-                screen.covered = self.state.overlay.is_some();
+                screen.covered = self.state.overlay.is_some_and(|o| !matches!(o, Overlay::Habitual(_)));
                 screen.dirty = true;
             }
             let visibility = overlay.shell_visibility(now);
@@ -8823,27 +8910,6 @@ impl App {
                 self.mark_desks_dirty();
             }
             crate::hotkeys::set_star_play(self.state.overlay.is_some_and(|o| o.waiting(now)));
-        }
-        // Until the reveal starts, only the mascot surface can be visible.
-        // Drawing widgets, refreshing panels or uploading their textures here
-        // would compete for the same GPU/UI thread during the pop.
-        if self.has_habitual_intro()
-            && self.state.overlay.is_some_and(|o| o.shell_visibility(now) <= 0.001)
-        {
-            let mut lost = false;
-            for screen in &mut self.screens {
-                if screen.is_fullscreen { continue; }
-                let tokens = Tokens::for_viewport(&self.config, screen.scale, screen.logical_size());
-                if let Err(error) = screen.draw(
-                    &self.gpu, &self.config, &tokens, &self.theme.palette,
-                    &self.state, &self.launcher, &self.session, now,
-                ) {
-                    norbanner_shell::log::line(&format!("could not draw startup frame: {error:#}"));
-                    lost |= self.gpu.is_lost();
-                }
-            }
-            if lost { self.check_gpu(); }
-            return true;
         }
         let media_dashboard_visible = self.screens.iter().any(|s| {
             s.dashboard.wanted
@@ -8895,13 +8961,15 @@ impl App {
         self.keep_desk_animating(now);
         let mut animating = false;
         let mut lost = false;
+        let mut desktop_presented = false;
+        let mut desktop_frame_failed = false;
         for screen in &mut self.screens {
             let moving = screen.animating(now);
             if !(screen.dirty || screen.tick || moving) {
                 continue;
             }
             let tokens = Tokens::for_viewport(&self.config, screen.scale, screen.logical_size());
-            if let Err(error) = screen.draw(
+            match screen.draw(
                 &self.gpu,
                 &self.config,
                 &tokens,
@@ -8911,8 +8979,15 @@ impl App {
                 &self.session,
                 now,
             ) {
-                norbanner_shell::log::line(&format!("could not draw: {error:#}"));
-                lost |= self.gpu.is_lost();
+                Ok(()) => desktop_presented |= !screen.is_fullscreen && self.state.overlay.is_none(),
+                Err(error) => {
+                    norbanner_shell::log::line(&format!("could not draw: {error:#}"));
+                    desktop_frame_failed = true;
+                    lost |= self.gpu.is_lost();
+                    if self.startup_phase == Some(StartupPhase::WaitingForDesktop) {
+                        screen.dirty = true;
+                    }
+                }
             }
             animating |= screen.animating(now);
         }
@@ -8923,7 +8998,7 @@ impl App {
         if !lost && !self.quit
             && let Some(phase) = self.startup_phase
         {
-            let next = phase.desktop_presented(self.state.overlay.is_some());
+            let next = phase.desktop_presented(desktop_presented && !desktop_frame_failed, now);
             if next != phase {
                 self.startup_phase = Some(next);
                 norbanner_shell::log::line(&format!("startup timing: interactive desktop presented {} ms",
@@ -9052,14 +9127,35 @@ impl App {
 
 #[cfg(test)]
 mod startup_tests {
-    use super::StartupPhase;
+    use super::{StartupPhase, startup_visible_stably};
+
+    #[test]
+    fn routine_startup_waits_for_desktop_visibility_before_arming_clock() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let mut since = None;
+        assert!(!startup_visible_stably(&mut since, false, start));
+        let unlocked = start + Duration::from_secs(15);
+        assert!(!startup_visible_stably(&mut since, true, unlocked));
+        assert!(!startup_visible_stably(&mut since, true, unlocked + Duration::from_millis(90)));
+        assert!(startup_visible_stably(&mut since, true, unlocked + Duration::from_millis(120)));
+        assert!(!startup_visible_stably(&mut since, false, unlocked + Duration::from_secs(1)));
+        assert!(!startup_visible_stably(&mut since, true, unlocked + Duration::from_secs(2)));
+    }
 
     #[test]
     fn routine_startup_waits_for_desktop_before_running_services() {
+        let now = std::time::Instant::now();
         let waiting = StartupPhase::WaitingForDesktop;
-        assert_eq!(waiting.desktop_presented(true), waiting);
+        assert_eq!(waiting.desktop_presented(false, now), waiting);
+        assert!(waiting.defers_takeover());
         assert_eq!(waiting.next(), Some(waiting));
-        let refresh = waiting.desktop_presented(false);
+        let visible = waiting.desktop_presented(true, now);
+        assert_eq!(visible, StartupPhase::WaitingForVisible(now));
+        assert!(visible.defers_takeover());
+        assert_eq!(visible.next(), Some(visible));
+        assert!(!StartupPhase::Intro.defers_takeover());
+        let refresh = StartupPhase::Intro.next().unwrap();
         assert_eq!(refresh, StartupPhase::Refresh);
         assert_eq!(refresh.next(), Some(StartupPhase::Workers));
         assert_eq!(StartupPhase::Workers.next(), Some(StartupPhase::Finish));
