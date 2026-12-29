@@ -43,7 +43,8 @@ test("every language has exactly the English keys", () => {
 
 test("the search leads to cards that exist, in the section that has them", () => {
   const app = readFileSync(path.join(source, "App.tsx"), "utf8");
-  const pages = app.slice(app.indexOf("const pages: Record<Section"));
+  const pageStart = app.indexOf("const pages: Record<Section");
+  const pages = app.slice(pageStart, app.indexOf("\n  };", pageStart));
   const starts = [...pages.matchAll(/^ {4}(\w+): (?:<>|<Plugins)/gm)];
   const ids = new Map();
   starts.forEach((start, i) => {
@@ -56,7 +57,12 @@ test("the search leads to cards that exist, in the section that has them", () =>
   }
   const entries = [...app.matchAll(/section: "(\w+)"(?: as Section)?, label.*?target: "([\w-]+)"/g)];
   assert.ok(entries.length > 60);
-  for (const [, section, target] of entries) assert.equal(ids.get(target), section, target);
+  for (const [, section, target] of entries) {
+    if (target === "shell-lifecycle") {
+      assert.match(app, /<button id="shell-lifecycle"/);
+      assert.equal(ids.has(target), false, "global action is not buried in a page");
+    } else assert.equal(ids.get(target), section, target);
+  }
 });
 
 test("patches merge into nested objects and replace lists", async () => {
@@ -223,4 +229,34 @@ test("live glass uses physical move coordinates, including negative monitor orig
   const app = readFileSync(path.join(source, "App.tsx"), "utf8");
   assert.doesNotMatch(app, /className="nav-subtitle"/);
   assert.match(app, /className="nav-title"/);
+});
+
+
+test("lifecycle action stays outside the independently scrolling navigation", () => {
+  const app = readFileSync(path.join(source, "App.tsx"), "utf8");
+  const css = readFileSync(path.join(source, "styles.css"), "utf8");
+  const navStart = app.indexOf('<nav className="nav"');
+  const nav = app.slice(navStart, app.indexOf("</nav>", navStart));
+  assert.equal((app.match(/id="shell-lifecycle"/g) ?? []).length, 1);
+  assert.match(nav, /className="nav-links"[\s\S]*?<\/div>\s*<button id="shell-lifecycle"/);
+  assert.match(nav, /onClick=\{\(\) => void changeShell\(shellState === "stopped"\)\}/);
+  assert.match(nav, /disabled=\{!shellActionEnabled\}/);
+  assert.match(app, /shellActionEnabled = !shellBusy && \(shellState === "running" \|\| shellState === "stopped"\)/);
+  assert.match(app, /shellState === "running" \? t\.shellStop : t\.shellStart/);
+  assert.match(app, /if \(target === "shell-lifecycle"\)[\s\S]*?\.focus\(\)/);
+  assert.doesNotMatch(app, /const SECTIONS:[^\n]*"about"/);
+  assert.match(css, /\.nav-links\s*\{[^}]*overflow:\s*hidden auto/);
+  assert.match(css, /\.nav-action\.tonal-button\s*\{[^}]*flex:\s*none/);
+});
+
+test("Spanish menu names describe the actual controls, and the configuration keys stay intact", () => {
+  const app = readFileSync(path.join(source, "App.tsx"), "utf8");
+  const es = JSON.parse(readFileSync(path.join(source, "i18n", "es.json"), "utf8"));
+  assert.equal(es.barLogo, "Botón de inicio");
+  assert.equal(es.barLogoIcon, "Icono del botón de inicio");
+  assert.equal(es.navDesktop, "Escritorio y widgets");
+  assert.equal(es.navBar, "Barra de tareas");
+  assert.equal(es.launcher, "Menú de inicio");
+  assert.equal((app.match(/onChange=\{\(wallpaper\) => change\(\{ desktop: \{ wallpaper \} \}\)\}/g) ?? []).length, 1);
+  assert.equal((app.match(/onChange=\{\(sampleScreen\) => change\(\{ desktop: \{ sampleScreen \} \}\)\}/g) ?? []).length, 1);
 });

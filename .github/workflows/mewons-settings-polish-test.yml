@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Original Settings live glass and update preparation
+name: Mewon's 0.2.10 - Settings organization
 on:
   push:
     branches: [mewons-settings-polish-0.2.10]
@@ -52,13 +52,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Settings-Polish-Verification
+          name: Mewons-Settings-Organization-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Original-Settings-Polish
+          name: Mewons-0.2.10-Settings-Organization
           path: portable/
           if-no-files-found: error
           retention-days: 14

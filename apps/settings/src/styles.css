@@ -988,3 +988,25 @@ page::before {
   .content-header { padding-top: 6px; }
   .page { padding-top: 6px; }
 }
+
+/* Keep the shell action visible at the foot of the existing navigation pane.
+   Only the category list scrolls on short windows; no second glass surface. */
+.nav { overflow: hidden; min-height: 0; }
+.nav-header { flex: none; }
+.nav-links {
+  display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0;
+  gap: inherit; overflow: hidden auto; scrollbar-width: none;
+}
+.nav-links::-webkit-scrollbar { display: none; }
+.nav-action.tonal-button {
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  flex: none; height: 36px; padding: 0 7px; margin-top: 3px;
+  font-size: 12.5px; white-space: nowrap;
+}
+.nav-action .glyph { flex: none; }
+.nav-action > span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.nav-action:focus-visible { outline: 2px solid var(--m3-primary); outline-offset: -2px; }
+@media (max-width: 680px) {
+  .nav-action.tonal-button { padding: 0; }
+  .nav-action > span { display: none; }
+}

@@ -22,13 +22,13 @@ import { startLens, type Lens, type Look } from "./lens";
 import mewonLogo from "./assets/mewon-logo.png";
 import windowsLogo from "./assets/windows-start.png";
 
-export type Section = "wallpaper" | "style" | "look" | "desktop" | "bar" | "panels" | "sound" | "shortcuts" | "performance" | "plugins" | "general" | "about";
+export type Section = "wallpaper" | "style" | "look" | "desktop" | "bar" | "panels" | "sound" | "shortcuts" | "performance" | "plugins" | "general";
 /** Quick choices for the system's main colour (`theme.sourceColor`). */
 const MAIN_COLOURS = ["#d32f2f", "#f57c00", "#fbc02d", "#388e3c", "#00897b", "#1e88e5", "#5e35b1", "#d81b60"];
 
-const SECTIONS: readonly Section[] = ["wallpaper", "style", "look", "desktop", "bar", "panels", "sound", "shortcuts", "performance", "plugins", "general", "about"];
+const SECTIONS: readonly Section[] = ["wallpaper", "style", "look", "desktop", "bar", "panels", "sound", "shortcuts", "performance", "plugins", "general"];
 
-type GlyphName = "search" | "moon" | "sun" | "bolt" | "sparkles" | "speed" | "balance" | "eye";
+type GlyphName = "search" | "moon" | "sun" | "bolt" | "sparkles" | "speed" | "balance" | "eye" | "power";
 
 function Glyph({ name, size = 18 }: { name: GlyphName; size?: number }) {
   const paths: Record<GlyphName, ReactNode> = {
@@ -39,6 +39,7 @@ function Glyph({ name, size = 18 }: { name: GlyphName; size?: number }) {
     sparkles: <><path d="m12 3 1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3Z" /><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z" /></>,
     speed: <><path d="M4 17a8 8 0 1 1 16 0" /><path d="m12 13 4-4" /><circle cx="12" cy="13" r="1.5" /></>,
     balance: <><path d="M12 3v18" /><path d="M5 7h14" /><path d="m5 7-3 6h6L5 7Zm14 0-3 6h6l-3-6Z" /></>,
+    power: <><path d="M12 3v9M6.1 5.9a8.4 8.4 0 1 0 11.8 0" /></>,
     eye: <><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /></>,
   };
   return <svg className="glyph" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
@@ -95,16 +96,15 @@ function NavIcon({ section }: { section: Section }) {
     performance: <><path d="M4 17a8 8 0 1 1 16 0" /><path d="m12 13 4-4" /><circle cx="12" cy="13" r="1.5" /></>,
     plugins: <><path d="M9 4.5v4M15 4.5v4M6.5 8.5h11v3.5a5.5 5.5 0 0 1-11 0z" /><path d="M12 17.5v3" /></>,
     general: <><circle cx="12" cy="12" r="3" /><path d="M12 3.5v2.5M12 18v2.5M3.5 12H6M18 12h2.5M6 6l1.8 1.8M16.2 16.2 18 18M6 18l1.8-1.8M16.2 7.8 18 6" /></>,
-    about: <><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5.5" /><circle cx="12" cy="8" r=".8" /></>,
   };
   return <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[section]}</svg>;
 }
 
 function sectionLabel(t: Texts, section: Section): string {
   return {
-    style: t.navStyle, look: t.navLook, desktop: t.desktop, wallpaper: t.navWallpaper, shortcuts: t.navShortcuts, bar: t.navBar, panels: t.navPanels,
+    style: t.navStyle, look: t.navLook, desktop: t.navDesktop, wallpaper: t.navWallpaper, shortcuts: t.navShortcuts, bar: t.navBar, panels: t.navPanels,
     sound: t.navSound, performance: t.performance,
-    plugins: t.navPlugins, general: t.navGeneral, about: t.navAbout,
+    plugins: t.navPlugins, general: t.navGeneral,
   }[section];
 }
 
@@ -185,11 +185,10 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (section !== "general") return;
     let active = true;
     let polling = false;
     const poll = async () => {
-      if (polling || shellBusyRef.current) return;
+      if (document.hidden || polling || shellBusyRef.current) return;
       polling = true;
       const generation = shellPollGeneration.current;
       try {
@@ -202,9 +201,16 @@ export function App() {
       }
     };
     void poll();
-    const interval = window.setInterval(poll, 2000);
-    return () => { active = false; window.clearInterval(interval); };
-  }, [section]);
+    const interval = window.setInterval(poll, 5000);
+    window.addEventListener("focus", poll);
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", poll);
+      document.removeEventListener("visibilitychange", poll);
+    };
+  }, []);
 
   // Back in Settings after changing the wallpaper elsewhere: show the new one
   // and the colours made from it.
@@ -427,6 +433,12 @@ export function App() {
     setSearchOpen(false);
     setSearch("");
     setSearchIndex(0);
+    // The lifecycle action is global, not a page: leave the current page open.
+    if (target === "shell-lifecycle") {
+      setJump(null);
+      requestAnimationFrame(() => document.getElementById("shell-lifecycle")?.focus());
+      return;
+    }
     setJump({ section: next, target });
     setSection(next);
   }, []);
@@ -466,6 +478,10 @@ export function App() {
   const hotkeyLabel = (value: string) =>
     value === "super" ? t.hotkeySuper : value === "none" ? t.hotkeyNone : showShortcut(value);
 
+  const shellStatusText = shellBusy || shellState === "busy" ? t.shellBusy : shellState === "running" ? t.shellRunning : shellState === "stopped" ? t.shellStopped : shellState === "other" ? t.shellOther : t.shellUnknown;
+  const shellActionEnabled = !shellBusy && (shellState === "running" || shellState === "stopped");
+  const shellActionText = shellActionEnabled ? (shellState === "running" ? t.shellStop : t.shellStart) : shellStatusText;
+
   // Everything the search can jump to. Keywords carry both English and
   // Spanish names so a query still finds the setting in either language.
   const searchEntries: SearchEntry[] = [
@@ -485,7 +501,8 @@ export function App() {
     { section: "bar", label: t.barSide, target: "bar-position", keywords: "bar side position izquierda derecha arriba abajo" },
     { section: "bar", label: t.barCentered, target: "bar-position", keywords: "bar centered centrada" },
     { section: "bar", label: t.barFloatingDesktop, hint: t.barFloatingDesktopHint, target: "bar-position", keywords: "desktop floating rounded dock escritorio flotante redondeada circular" },
-    { section: "bar", label: t.barLogo, target: "bar-logo", keywords: "logo icon imagen" },
+    { section: "bar", label: t.barLogo, target: "bar-logo", keywords: "logo icon imagen boton inicio start button" },
+    { section: "bar", label: t.barLogoIcon, target: "bar-logo", keywords: "logo icon imagen personalizar" },
     { section: "bar", label: t.barLogoColor, target: "bar-logo", keywords: "start button color colour neon inicio color música" },
     { section: "bar", label: t.barLogoSize, target: "bar-logo", keywords: "start button size inicio tamaño" },
     { section: "bar", label: t.barEntries, target: "bar-elements", keywords: "bar items elementos iconos" },
@@ -528,7 +545,8 @@ export function App() {
     { section: "desktop", label: t.iconSize, available: iconsAvailable, target: "desktop", keywords: "desktop icon size tamaño iconos escritorio" },
     { section: "desktop", label: t.folderStyle, available: iconsAvailable, target: "desktop", keywords: "themed glass folders carpetas tema cristal vidrio transparentes" },
     { section: "desktop", label: t.desktopIcons, target: "desktop", keywords: "desktop icons iconos escritorio ocultar hide show" },
-    { section: "desktop", label: t.desktopSampleScreen, target: "desktop", keywords: "sample screen colours colores pantalla" },
+    { section: "style", label: t.desktopSampleScreen, available: config.desktop?.enabled ?? true, target: "theme-colour", keywords: "sample screen colours colores pantalla" },
+    { section: "wallpaper", label: t.desktopWallpaper, available: config.desktop?.enabled ?? true, target: "desktop-wallpaper", keywords: "desktop wallpaper fondo escritorio mostrar ocultar" },
     { section: "desktop", label: t.hoverEffect, available: iconsAvailable, target: "desktop", keywords: "hover effect efecto pasar raton" },
     { section: "look", label: t.border, target: "border", keywords: "border frame marco borde ventana" },
     { section: "look", label: t.borderThickness, target: "border", keywords: "border thickness grosor marco" },
@@ -553,12 +571,13 @@ export function App() {
     { section: "performance", label: t.performanceMax, target: "performance-profile", keywords: "maximum max maximo rendimiento" },
     { section: "performance", label: t.performanceBalanced, target: "performance-profile", keywords: "balanced equilibrado" },
     { section: "performance", label: t.performanceVisual, target: "performance-profile", keywords: "visual visual" },
-    { section: "look", label: t.animations, target: "animations", keywords: "animations animaciones animacion" },
+    { section: "look", label: t.animationsTitle, target: "animations", keywords: "animations animaciones animacion" },
+    { section: "look", label: t.animations, target: "animations", keywords: "animation speed velocidad animacion" },
     { section: "look", label: t.startupAnimation, target: "animations", keywords: "startup inicio animacion" },
     { section: "look", label: t.shutdownAnimation, target: "animations", keywords: "exit salida despedida animacion" },
     { section: "plugins", label: t.pluginsAdd, hint: t.pluginsHint, target: "plugins-add", keywords: "plugins github repository repositorio aplicacion extension" },
     { section: "plugins", label: t.pluginsMine, target: "plugins-list", keywords: "plugins installed instalados" },
-    { section: "general", label: t.shellControl, hint: t.shellControlHint, target: "shell-lifecycle", keywords: "start stop exit iniciar salir volver windows norbanner" },
+    { section: "general", label: shellActionEnabled ? shellActionText : t.shellControl, hint: t.shellControlHint, target: "shell-lifecycle", keywords: `${t.shellStart} ${t.shellStop} start stop exit iniciar salir volver abrir windows norbanner` },
     { section: "general", label: t.language, target: "general", keywords: "language idioma idiomas" },
     { section: "general", label: t.autostart, target: "general", keywords: "autostart inicio windows" },
     { section: "bar", label: t.replaceTaskbar, target: "bar-position", keywords: "taskbar barra tareas windows" },
@@ -578,9 +597,9 @@ export function App() {
     { section: "general", label: t.checkUpdates, target: "updates", keywords: "check updates buscar actualizaciones" },
     { section: "general", label: t.autoUpdate, target: "updates", keywords: "auto update actualizar automatico" },
     { section: "general", label: t.reset, target: "reset", keywords: "reset restore restablecer restaurar" },
-    { section: "about", label: t.navAbout, target: "about", keywords: "about version github repository" },
+    { section: "general", label: t.navAbout, target: "about", keywords: "about version github repository" },
     { section: "general", label: t.checkNow, target: "updates", keywords: "check now buscar actualizacion" },
-    { section: "about", label: t.repository, target: "about", keywords: "github repository repositorio" },
+    { section: "general", label: t.repository, target: "about", keywords: "github repository repositorio" },
     ...Object.entries(t.entryNames as Record<string, string>).filter(([id]) => id !== "power" || config.session.enabled).map(([id, label]) => ({
       section: "bar" as Section, label, target: "bar-elements", keywords: `bar item ${id}`,
     })),
@@ -626,6 +645,12 @@ export function App() {
       </div>
       <AnimatedWallpaper t={t} config={config} change={change} />
       <WallpaperFolderCard t={t} config={config} change={change} />
+      {(config.desktop?.enabled ?? true) && <Card id="desktop-wallpaper">
+        <Row label={t.desktopWallpaper}>
+          <Toggle label={t.desktopWallpaper} checked={config.desktop?.wallpaper ?? true}
+            onChange={(wallpaper) => change({ desktop: { wallpaper } })} />
+        </Row>
+      </Card>}
       <Card id="wallpaper-gallery" title={t.galleryStyle}>
         <Row label={t.galleryStyle}>
           <Segmented label={t.galleryStyle} value={config.launcher.galleryStyle}
@@ -653,6 +678,10 @@ export function App() {
             ]}
             onChange={(source) => change({ theme: { source } })} />
         </Row>
+        <SubRow open={config.desktop?.enabled ?? true} label={t.desktopSampleScreen}>
+          <Toggle label={t.desktopSampleScreen} checked={config.desktop?.sampleScreen ?? true}
+            onChange={(sampleScreen) => change({ desktop: { sampleScreen } })} />
+        </SubRow>
         <Row label={t.musicPalette} hint={t.musicPaletteHint}>
           <Toggle label={t.musicPalette} checked={config.theme.musicPalette ?? false}
             onChange={(musicPalette) => change({ theme: { musicPalette } })} />
@@ -812,7 +841,7 @@ export function App() {
           </Row>
         </> : null}
       </Card>
-      <Card id="animations" title={t.animations} hint={t.animationsHint}>
+      <Card id="animations" title={t.animationsTitle} hint={t.animationsHint}>
         <Row label={t.animations}>
           <Slider label={t.animations} min={0} max={300} value={Math.round(config.appearance.animScale * 100)}
             format={(v) => (v === 0 ? "—" : `${(v / 100).toFixed(1)}×`)}
@@ -868,14 +897,6 @@ export function App() {
             ]}
             onChange={(style) => change({ desktop: { themedFolders: style !== "windows", glassFolders: style === "glass" } })} />
         </SubRow>
-        <SubRow open={config.desktop?.enabled ?? true} label={t.desktopWallpaper}>
-          <Toggle label={t.desktopWallpaper} checked={config.desktop?.wallpaper ?? true}
-            onChange={(wallpaper) => change({ desktop: { wallpaper } })} />
-        </SubRow>
-        <SubRow open={config.desktop?.enabled ?? true} label={t.desktopSampleScreen}>
-          <Toggle label={t.desktopSampleScreen} checked={config.desktop?.sampleScreen ?? true}
-            onChange={(sampleScreen) => change({ desktop: { sampleScreen } })} />
-        </SubRow>
         <SubRow open={iconsAvailable} label={t.hoverEffect}>
           <Select label={t.hoverEffect} value={config.desktop?.hoverEffect ?? "lift"}
             options={HOVER_EFFECTS.map((value) => ({ value, label: hoverLabel(t, value) }))}
@@ -923,57 +944,9 @@ export function App() {
             onChange={(reserveSpace) => change({ general: { reserveSpace } })} />
         </Row>
       </Card>
-      <Card id="bar-elements" title={t.barEntries}>
-        <ListEditor items={barItems} names={entryNames} upLabel={t.moveUp} downLabel={t.moveDown}
-          onChange={(entries) => change({ bar: { entries: mergeVisibleBarEntries(config.bar.entries, entries, showPowerPosition) } })} />
-        {config.session.enabled && statusEnabled ? (
-          <Row label={entryNames.power} hint={t.groupedControlCentre}>
-            <Toggle label={entryNames.power} checked={powerEnabled}
-              onChange={(enabled) => change({ bar: {
-                entries: config.bar.entries.map((entry) => entry.id === "power" ? { ...entry, enabled } : entry),
-              } })} />
-          </Row>
-        ) : null}
-      </Card>
-      {statusEnabled ? <Card id="bar-status" title={t.statusIcons} hint={t.keyboardLanguageHint}>
-        <ListEditor items={config.bar.statusIcons} names={statusNames} upLabel={t.moveUp} downLabel={t.moveDown}
-          onChange={(statusIcons) => change({ bar: { statusIcons } })} />
-      </Card> : null}
-      {hasBarEntry("workspaces") ? <Card id="bar-workspaces" title={t.workspaces}>
-        <Row label={t.workspacesShowWindows}>
-          <Toggle label={t.workspacesShowWindows} checked={config.bar.workspaces.showWindows}
-            onChange={(showWindows) => change({ bar: { workspaces: { showWindows } } })} />
-        </Row>
-        <SubRow open={config.bar.workspaces.showWindows} label={t.workspacesApps}>
-          <Stepper label={t.workspacesApps} min={1} max={20} value={config.bar.workspaces.maxWindowIcons}
-            onChange={(maxWindowIcons) => change({ bar: { workspaces: { maxWindowIcons } } })} />
-        </SubRow>
-        <SubRow open={config.bar.workspaces.showWindows} label={t.workspacesPerMonitor}>
-          <Toggle label={t.workspacesPerMonitor} checked={config.bar.workspaces.perMonitor}
-            onChange={(perMonitor) => change({ bar: { workspaces: { perMonitor } } })} />
-        </SubRow>
-      </Card> : null}
-      <Card id="bar-clock" title={t.clock}>
-        <SubRow open={hasBarEntry("clock")} label={t.clockIcon}>
-          <Toggle label={t.clockIcon} checked={config.bar.clock.showIcon}
-            onChange={(showIcon) => change({ bar: { clock: { showIcon } } })} />
-        </SubRow>
-        <SubRow open={hasBarEntry("clock")} label={t.clockDate}>
-          <Toggle label={t.clockDate} checked={config.bar.clock.showDate}
-            onChange={(showDate) => change({ bar: { clock: { showDate } } })} />
-        </SubRow>
-        <SubRow open={hasBarEntry("clock")} label={t.clockSeconds}>
-          <Toggle label={t.clockSeconds} checked={config.bar.clock.showSeconds}
-            onChange={(showSeconds) => change({ bar: { clock: { showSeconds } } })} />
-        </SubRow>
-        <Row label={t.clock12}>
-          <Toggle label={t.clock12} checked={config.services.useTwelveHourClock}
-            onChange={(useTwelveHourClock) => change({ services: { useTwelveHourClock } })} />
-        </Row>
-      </Card>
       <Card id="bar-logo" title={t.barLogo}>
-        <Row label={t.barLogo} stacked>
-          <Segmented<"mewon" | "windows" | "custom"> label={t.barLogo} value={logoKind}
+        <Row label={t.barLogoIcon} stacked>
+          <Segmented<"mewon" | "windows" | "custom"> label={t.barLogoIcon} value={logoKind}
             options={[
               { value: "mewon", label: "Mewon's" },
               { value: "windows", label: "Windows" },
@@ -1027,6 +1000,54 @@ export function App() {
           </div>
         </div>
       </Card>
+      <Card id="bar-elements" title={t.barEntries}>
+        <ListEditor items={barItems} names={entryNames} upLabel={t.moveUp} downLabel={t.moveDown}
+          onChange={(entries) => change({ bar: { entries: mergeVisibleBarEntries(config.bar.entries, entries, showPowerPosition) } })} />
+        {config.session.enabled && statusEnabled ? (
+          <Row label={entryNames.power} hint={t.groupedControlCentre}>
+            <Toggle label={entryNames.power} checked={powerEnabled}
+              onChange={(enabled) => change({ bar: {
+                entries: config.bar.entries.map((entry) => entry.id === "power" ? { ...entry, enabled } : entry),
+              } })} />
+          </Row>
+        ) : null}
+      </Card>
+      {statusEnabled ? <Card id="bar-status" title={t.statusIcons} hint={t.keyboardLanguageHint}>
+        <ListEditor items={config.bar.statusIcons} names={statusNames} upLabel={t.moveUp} downLabel={t.moveDown}
+          onChange={(statusIcons) => change({ bar: { statusIcons } })} />
+      </Card> : null}
+      {hasBarEntry("workspaces") ? <Card id="bar-workspaces" title={t.workspaces}>
+        <Row label={t.workspacesShowWindows}>
+          <Toggle label={t.workspacesShowWindows} checked={config.bar.workspaces.showWindows}
+            onChange={(showWindows) => change({ bar: { workspaces: { showWindows } } })} />
+        </Row>
+        <SubRow open={config.bar.workspaces.showWindows} label={t.workspacesApps}>
+          <Stepper label={t.workspacesApps} min={1} max={20} value={config.bar.workspaces.maxWindowIcons}
+            onChange={(maxWindowIcons) => change({ bar: { workspaces: { maxWindowIcons } } })} />
+        </SubRow>
+        <SubRow open={config.bar.workspaces.showWindows} label={t.workspacesPerMonitor}>
+          <Toggle label={t.workspacesPerMonitor} checked={config.bar.workspaces.perMonitor}
+            onChange={(perMonitor) => change({ bar: { workspaces: { perMonitor } } })} />
+        </SubRow>
+      </Card> : null}
+      <Card id="bar-clock" title={t.clock}>
+        <SubRow open={hasBarEntry("clock")} label={t.clockIcon}>
+          <Toggle label={t.clockIcon} checked={config.bar.clock.showIcon}
+            onChange={(showIcon) => change({ bar: { clock: { showIcon } } })} />
+        </SubRow>
+        <SubRow open={hasBarEntry("clock")} label={t.clockDate}>
+          <Toggle label={t.clockDate} checked={config.bar.clock.showDate}
+            onChange={(showDate) => change({ bar: { clock: { showDate } } })} />
+        </SubRow>
+        <SubRow open={hasBarEntry("clock")} label={t.clockSeconds}>
+          <Toggle label={t.clockSeconds} checked={config.bar.clock.showSeconds}
+            onChange={(showSeconds) => change({ bar: { clock: { showSeconds } } })} />
+        </SubRow>
+        <Row label={t.clock12}>
+          <Toggle label={t.clock12} checked={config.services.useTwelveHourClock}
+            onChange={(useTwelveHourClock) => change({ services: { useTwelveHourClock } })} />
+        </Row>
+      </Card>
       <Card id="bar-scroll" title={t.scroll}>
         <Row label={t.scrollWorkspaces}>
           <Toggle label={t.scrollWorkspaces} checked={config.bar.scrollActions.workspaces}
@@ -1043,6 +1064,30 @@ export function App() {
       </Card>
     </>,
     panels: <>
+      <Card id="launcher" title={t.launcher}>
+        <Row label={t.enabled} hint={t.launcherHint}>
+          <Toggle label={t.launcher} checked={config.launcher.enabled}
+            onChange={(enabled) => change({ launcher: { enabled } })} />
+        </Row>
+        <SubRow open={config.launcher.enabled} label={t.side}>
+          <Segmented label={t.side} value={config.launcher.side}
+            options={[
+              { value: "bottom", label: t.barSideBottom },
+              { value: "top", label: t.barSideTop },
+              { value: "left", label: t.barSideLeft },
+              { value: "right", label: t.barSideRight },
+            ]}
+            onChange={(side) => change({ launcher: { side } })} />
+        </SubRow>
+        <SubRow open={config.launcher.enabled} label={t.smartLauncherIcons} hint={t.smartLauncherIconsHint}>
+          <Toggle label={t.smartLauncherIcons} checked={config.launcher.smartIcons ?? false}
+            onChange={(smartIcons) => change({ launcher: { smartIcons } })} />
+        </SubRow>
+        <SubRow open={config.launcher.enabled} label={t.calculator}>
+          <Toggle label={t.calculator} checked={config.launcher.enableCalculator}
+            onChange={(enableCalculator) => change({ launcher: { enableCalculator } })} />
+        </SubRow>
+      </Card>
       <Card id="session" title={t.session}>
         <Row label={t.enabled} hint={t.sessionHint}>
           <Toggle label={t.session} checked={config.session.enabled}
@@ -1057,7 +1102,7 @@ export function App() {
         <SubRow open={config.dashboard.enabled} label={t.dashboardSections} stacked>
           <div className="dashboard-sections">
             {([
-              ["dashboard", t.dashboard], ["media", t.dashboardMedia], ["performance", t.dashboardPerformance],
+              ["dashboard", t.dashboardOverview], ["media", t.dashboardMedia], ["performance", t.dashboardPerformance],
               ["weather", t.dashboardWeather], ["workspaces", t.dashboardWorkspaces], ["terminal", t.dashboardTerminal],
             ] as const).map(([id, label]) => {
               const enabledSections = config.dashboard.sections ?? ["dashboard", "media", "performance", "weather", "workspaces"];
@@ -1123,30 +1168,6 @@ export function App() {
               { value: "classic", label: t.mediaClassic },
             ]}
             onChange={(mediaStyle) => change({ dashboard: { mediaStyle: mediaStyle as "front" | "classic" } })} />
-        </SubRow>
-      </Card>
-      <Card id="launcher" title={t.launcher}>
-        <Row label={t.enabled} hint={t.launcherHint}>
-          <Toggle label={t.launcher} checked={config.launcher.enabled}
-            onChange={(enabled) => change({ launcher: { enabled } })} />
-        </Row>
-        <SubRow open={config.launcher.enabled} label={t.side}>
-          <Segmented label={t.side} value={config.launcher.side}
-            options={[
-              { value: "bottom", label: t.barSideBottom },
-              { value: "top", label: t.barSideTop },
-              { value: "left", label: t.barSideLeft },
-              { value: "right", label: t.barSideRight },
-            ]}
-            onChange={(side) => change({ launcher: { side } })} />
-        </SubRow>
-        <SubRow open={config.launcher.enabled} label={t.smartLauncherIcons} hint={t.smartLauncherIconsHint}>
-          <Toggle label={t.smartLauncherIcons} checked={config.launcher.smartIcons ?? false}
-            onChange={(smartIcons) => change({ launcher: { smartIcons } })} />
-        </SubRow>
-        <SubRow open={config.launcher.enabled} label={t.calculator}>
-          <Toggle label={t.calculator} checked={config.launcher.enableCalculator}
-            onChange={(enableCalculator) => change({ launcher: { enableCalculator } })} />
         </SubRow>
       </Card>
     </>,
@@ -1233,15 +1254,6 @@ export function App() {
       </Card>
     </>,
     general: <>
-      <Card id="shell-lifecycle" title={t.shellControl} hint={t.shellControlHint}>
-        <Row label={shellBusy || shellState === "busy" ? t.shellBusy : shellState === "running" ? t.shellRunning : shellState === "stopped" ? t.shellStopped : shellState === "other" ? t.shellOther : t.shellUnknown}>
-          <button type="button" className="tonal-button"
-            disabled={shellBusy || (shellState !== "running" && shellState !== "stopped")}
-            onClick={() => void changeShell(shellState === "stopped")}>
-            {shellState === "running" ? t.shellStop : t.shellStart}
-          </button>
-        </Row>
-      </Card>
       <Card id="general">
         <Row label={t.language}>
           <Select label={t.language} value={config.general.language}
@@ -1269,13 +1281,7 @@ export function App() {
           <button type="button" className="tonal-button" disabled={!canUpdate || checking === "checking" || installing} onClick={checkForUpdate}>{t.checkNow}</button>
         </Row>
       </Card>
-      <div id="reset" className="danger-zone">
-        <button type="button" className="text-button" onClick={reset}>{t.reset}</button>
-      </div>
-    </>,
-    plugins: <Plugins t={t} />,
-    about: <>
-      <Card id="about">
+      <Card id="about" title={t.navAbout}>
         <div className="about">
           <img className="about-logo" src={mewonLogo} alt="" />
           <div>
@@ -1289,7 +1295,11 @@ export function App() {
           <button type="button" className="tonal-button" onClick={() => void openRepository()}>GitHub</button>
         </Row>
       </Card>
+      <div id="reset" className="danger-zone">
+        <button type="button" className="text-button" onClick={reset}>{t.reset}</button>
+      </div>
     </>,
+    plugins: <Plugins t={t} />,
   };
 
   return (
@@ -1304,23 +1314,28 @@ export function App() {
             <span className="nav-title">{t.title}</span>
           </span>
         </div>
-        {SECTIONS.map((id) => (
-          <button key={id} type="button" className="nav-item" aria-current={section === id ? "page" : undefined}
-            aria-label={sectionLabel(t, id)} title={sectionLabel(t, id)}
-            onClick={() => { setSection(id); setSearchOpen(false); setSearch(""); setJump(null); }}>
-            <NavIcon section={id} />
-            <span>{sectionLabel(t, id)}</span>
-          </button>
-        ))}
-        <div className="nav-foot" data-tauri-drag-region>
-          <span className="nav-foot-dot" />
-          <span>Mewon's{version ? ` v${version}` : ""}</span>
+        <div className="nav-links">
+          {SECTIONS.map((id) => (
+            <button key={id} type="button" className="nav-item" aria-current={section === id ? "page" : undefined}
+              aria-label={sectionLabel(t, id)} title={sectionLabel(t, id)}
+              onClick={() => { setSection(id); setSearchOpen(false); setSearch(""); setJump(null); }}>
+              <NavIcon section={id} />
+              <span>{sectionLabel(t, id)}</span>
+            </button>
+          ))}
         </div>
+        <button id="shell-lifecycle" type="button" className="tonal-button nav-action"
+          aria-label={shellActionText} aria-busy={shellBusy || shellState === "busy"}
+          title={`${shellActionText} · ${shellStatusText}\n${t.shellControlHint}`}
+          disabled={!shellActionEnabled} onClick={() => void changeShell(shellState === "stopped")}>
+          <Glyph name="power" size={17} />
+          <span>{shellActionText}</span>
+        </button>
       </nav>
       <main className="content">
         <header className="content-header" data-tauri-drag-region>
           <div className="header-title" data-tauri-drag-region>
-            <h1 data-tauri-drag-region>{sectionLabel(t, section)}</h1>
+            <h1 data-tauri-drag-region title={sectionLabel(t, section)}>{sectionLabel(t, section)}</h1>
           </div>
           <div className="header-search" ref={searchWrap}>
             <div className={searchOpen ? "search-box is-open" : "search-box"}>
