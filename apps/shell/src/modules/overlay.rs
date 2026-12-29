@@ -336,11 +336,18 @@ pub fn draw(ui:&mut Ui,r:Rect,overlay:Overlay,now:Instant,logo:Option<Rect>) {
             mascot(ui.p,(cx,r.y+p.y/900.0*r.h),p,u);
         }
         Overlay::Habitual(_) => {
-            // No wallpaper texture upload or sampled backdrop during the quick intro.
-            // The actual desktop remains visible under a lightweight live glass veil.
+            // Only the small, pre-blurred wallpaper texture (never the full
+            // wallpaper). No capture, decoding or blur on the animation thread.
+            // For moving wallpapers or an unavailable texture keep the live veil.
             let alpha=habitual_glass_alpha(t);
+            let texture_alpha = ui.state.backdrop_received_at.map_or(1.0, |ready| {
+                ramp(now.saturating_duration_since(ready).as_secs_f32(), 0.0, 0.15)
+            });
             if alpha>0.003 {
                 ui.p.faded(alpha, |p| {
+                    if let Some((key, image)) = glass.blurred {
+                        p.faded(0.86 * texture_alpha, |p| p.image_window(key, image, r, r, 0.0));
+                    }
                     p.rect(r,0.0,glass.tint);
                     p.rect_vgradient(r,0.0,white(0.045),rgba(0.0,0.0,0.0,0.09));
                 });

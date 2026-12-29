@@ -311,7 +311,7 @@ export function App() {
       .catch(() => setChecking("failed"));
   }, []);
 
-  // Portable releases are updated manually until Mewon has a signed channel.
+  // Portable releases are updated manually until Mewon's has a signed channel.
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -963,7 +963,7 @@ export function App() {
         <Row label={t.barLogo} stacked>
           <Segmented<"mewon" | "windows" | "custom"> label={t.barLogo} value={logoKind}
             options={[
-              { value: "mewon", label: "Mewon" },
+              { value: "mewon", label: "Mewon's" },
               { value: "windows", label: "Windows" },
               { value: "custom", label: t.logoCustom },
             ]}
@@ -1267,7 +1267,7 @@ export function App() {
         <div className="about">
           <img className="about-logo" src={mewonLogo} alt="" />
           <div>
-            <h2 className="about-title">Mewon</h2>
+            <h2 className="about-title">Mewon's</h2>
             <p className="about-body">{t.aboutBody}</p>
             <p className="about-version">{t.version} {version}</p>
             <p className="about-body">Norbanner · Caelestia · Muelle</p>
@@ -1303,7 +1303,7 @@ export function App() {
         ))}
         <div className="nav-foot" data-tauri-drag-region>
           <span className="nav-foot-dot" />
-          <span>Mewon{version ? ` v${version}` : ""}</span>
+          <span>Mewon's{version ? ` v${version}` : ""}</span>
         </div>
       </nav>
       <main className="content">

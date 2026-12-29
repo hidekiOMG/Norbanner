@@ -311,6 +311,8 @@ pub struct SystemState {
     /// The wallpaper, small and blurred, for frosted panels; the number
     /// changes with each new one (the image cache key).
     pub backdrop: Option<(u32, Arc<IconImage>)>,
+    /// For a brief fade when the startup texture arrives mid-animation.
+    pub backdrop_received_at: Option<Instant>,
     /// The wallpaper at the screen's size, for Norbanner's own desktop; the
     /// number changes with each new one.
     pub wallpaper: Option<(u32, Arc<IconImage>)>,

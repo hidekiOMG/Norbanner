@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Desktop-first mascot and quick farewell
+name: Mewon's 0.2.10 - Startup glass and smooth settings
 
 on:
   push:
@@ -188,11 +188,11 @@ jobs:
         run: cargo test --locked --release -p norbanner fullscreen_snap
       - name: Build portable experimental shell and settings (no installer)
         run: cargo build --locked --release -p norbanner -p norbanner-settings
-      - name: Verify Mewon brand resources
+      - name: Verify Mewon's brand resources
         shell: pwsh
         run: |
           $shell = Get-Item target/release/norbanner.exe
-          if ($shell.VersionInfo.ProductName -ne 'Mewon') { throw 'Incorrect shell product name' }
+          if ($shell.VersionInfo.ProductName -ne "Mewon's") { throw 'Incorrect shell product name' }
           Add-Type -AssemblyName System.Drawing
           $logo = [System.Drawing.Bitmap]::new((Resolve-Path assets/brand/mewon-1024.png).Path)
           try {
@@ -215,13 +215,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Desktop-First-Security-Verification
+          name: Mewons-0.2.10-Glass-Polish-Security-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Desktop-First-Test
+          name: Mewons-0.2.10-Glass-Polish-Test
           path: portable/
           if-no-files-found: error
           retention-days: 14

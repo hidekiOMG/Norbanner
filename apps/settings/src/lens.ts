@@ -109,6 +109,51 @@ export function coverage(x: number, y: number, w: number, h: number, imageW: num
   return [sx, sy, 0.5 + (x - w / 2) * sx, 0.5 + (y - h / 2) * sy] as const;
 }
 
+/**
+ * Window move events can arrive faster than native IPC replies. Freeze draws
+ * during the gesture, issue only one position request at a time once quiet,
+ * and discard any result superseded by a newer move.
+ */
+export function settleWindowMoves(
+  update: (current: () => boolean) => Promise<void>,
+  suspend: () => void,
+  delay = 120,
+) {
+  let revision = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let busy = false;
+  let pending = false;
+  let stopped = false;
+  const flush = async () => {
+    if (stopped || busy || timer !== undefined || !pending) return;
+    pending = false;
+    busy = true;
+    const started = revision;
+    try {
+      await update(() => !stopped && started === revision);
+    } catch { /* A closed window or monitor change can reject the query. */ }
+    finally {
+      busy = false;
+      if (pending) void flush();
+    }
+  };
+  return {
+    moved() {
+      if (stopped) return;
+      ++revision;
+      pending = true;
+      suspend();
+      clearTimeout(timer);
+      timer = setTimeout(() => { timer = undefined; void flush(); }, delay);
+    },
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
+      pending = false;
+    },
+  };
+}
+
 function program(gl: WebGL2RenderingContext) {
   const made = gl.createProgram();
   for (const [kind, source] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, FRAGMENT]] as const) {
@@ -154,6 +199,8 @@ export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, fir
   const place = { x: 0, y: 0, w: screen.width * devicePixelRatio, h: screen.height * devicePixelRatio };
   let frame = 0;
   let until = 0;
+  let stopped = false;
+  let windowMoving = false;
 
   const draw = () => {
     const scale = devicePixelRatio;
@@ -187,30 +234,42 @@ export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, fir
   };
   const step = (now: number) => {
     frame = 0;
+    if (stopped || windowMoving) return;
     draw();
     if (now < until) frame = requestAnimationFrame(step);
   };
   /** Draws now, and while what has just changed may still be moving. */
   const wake = (milliseconds = 0) => {
+    if (stopped || windowMoving) return;
     until = Math.max(until, performance.now() + milliseconds);
     if (!frame) frame = requestAnimationFrame(step);
   };
 
   const view = getCurrentWindow();
-  const locate = async () => {
-    const [position, monitor] = await Promise.all([view.innerPosition(), currentMonitor()]);
-    if (!monitor) return;
-    Object.assign(place, {
-      x: position.x - monitor.position.x, y: position.y - monitor.position.y,
-      w: monitor.size.width, h: monitor.size.height,
-    });
-    wake();
+  const locate = async (current: () => boolean) => {
+    try {
+      const [position, monitor] = await Promise.all([view.innerPosition(), currentMonitor()]);
+      if (current() && monitor) Object.assign(place, {
+        x: position.x - monitor.position.x, y: position.y - monitor.position.y,
+        w: monitor.size.width, h: monitor.size.height,
+      });
+    } finally {
+      if (current()) {
+        windowMoving = false;
+        wake();
+      }
+    }
   };
+  const moves = settleWindowMoves(locate, () => {
+    windowMoving = true;
+    cancelAnimationFrame(frame);
+    frame = 0;
+    until = 0;
+  });
   const moving = () => wake(450);
   const scrolled = () => wake(120);
-  const placed = () => { void locate().catch(() => {}); };
-  await locate().catch(() => {});
-  const unmoved = await view.onMoved(placed).catch(() => () => {});
+  await locate(() => !stopped).catch(() => {});
+  const unmoved = await view.onMoved(() => moves.moved()).catch(() => () => {});
   const changes = new MutationObserver(moving);
   changes.observe(app, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "data-open"] });
   addEventListener("resize", moving);
@@ -220,6 +279,8 @@ export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, fir
   return {
     look(next) { look = next; wake(); },
     stop() {
+      stopped = true;
+      moves.stop();
       cancelAnimationFrame(frame);
       unmoved();
       changes.disconnect();

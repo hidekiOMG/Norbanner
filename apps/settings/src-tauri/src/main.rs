@@ -94,18 +94,18 @@ async fn set_shell_running(running: bool) -> Result<ShellState, String> {
                 let same = shell_link::window_executable(hwnd)
                     .is_some_and(|path| belongs_to(&shell, &path));
                 if !same {
-                    return Err("Could not request a graceful exit from this copy of Mewon.".into());
+                    return Err("Could not request a graceful exit from this copy of Mewon's.".into());
                 }
                 // The verified guard can finish an intentional exit even if
                 // the UI was too busy to acknowledge the close message.
                 if shell_link::send_to(hwnd, "exit") != Some(1)
                     && !shell_link::signal_window_farewell(hwnd)
                 {
-                    return Err("Could not request a graceful exit from this copy of Mewon.".into());
+                    return Err("Could not request a graceful exit from this copy of Mewon's.".into());
                 }
             }
-            (_, ShellState::Other) => return Err("Another copy of Mewon is running.".into()),
-            _ => return Err("Mewon is starting or closing. Try again in a moment.".into()),
+            (_, ShellState::Other) => return Err("Another copy of Mewon's is running.".into()),
+            _ => return Err("Mewon's is starting or closing. Try again in a moment.".into()),
         }
         let until = Instant::now() + Duration::from_secs(12);
         loop {
@@ -114,7 +114,7 @@ async fn set_shell_running(running: bool) -> Result<ShellState, String> {
                 return Ok(state);
             }
             if state == ShellState::Other || Instant::now() >= until {
-                return Err("Mewon did not reach the requested state. Check again.".into());
+                return Err("Mewon's did not reach the requested state. Check again.".into());
             }
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -341,7 +341,7 @@ fn open_release_notes(url: String) -> Result<(), String> {
 fn edit_desktop() -> Result<(), String> {
     match shell_link::send("desktop edit on") {
         Some(1) => Ok(()),
-        _ => Err("Mewon is not running".into()),
+        _ => Err("Mewon's is not running".into()),
     }
 }
 
@@ -760,6 +760,14 @@ fn show_window(app: &AppHandle) {
     // small monitor its initial size and minimum must both fit the work
     // area; otherwise Windows can open the frameless window off-screen.
     let mut config = config.clone();
+    // Acrylic on Windows 10 has a known native move/resize latency bug.
+    // The WebGL wallpaper lenses still provide the same detailed glass;
+    // the lightweight native blur is the fallback behind transparent panes.
+    if !norbanner_shell::system::is_windows_11()
+        && let Some(effects) = config.window_effects.as_mut()
+    {
+        effects.effects = vec![tauri::window::Effect::Blur];
+    }
     if let Ok(Some(monitor)) = app.primary_monitor() {
         let scale = monitor.scale_factor().max(0.1);
         let work = monitor.work_area();

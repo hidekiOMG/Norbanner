@@ -156,7 +156,7 @@ fn main() -> Result<()> {
             return match shell_link::send(&command) {
                 Some(1) => Ok(()),
                 Some(_) => bail!("the shell does not know `{command}`"),
-                None => bail!("Mewon is not running"),
+                None => bail!("Mewon's is not running"),
             };
         }
         Some(RECOVERED_FLAG) => {
@@ -256,7 +256,9 @@ fn run(recovered: Option<u32>) -> Result<()> {
         if app.has_habitual_intro() && events::startup_interaction_pending() {
             app.cancel_habitual_intro();
         }
-        if !app.has_habitual_intro() {
+        if app.has_habitual_intro() {
+            app.receive_startup_glass();
+        } else {
             while let Some(event) = events::pop() {
                 app.handle(event);
                 if app.quit || ((app.has_lifecycle_overlay() || app.startup_pending())

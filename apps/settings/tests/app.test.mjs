@@ -31,6 +31,9 @@ test("every language has exactly the English keys", () => {
   for (const file of readdirSync(dir)) {
     const texts = JSON.parse(readFileSync(path.join(dir, file), "utf8"));
     assert.deepEqual(Object.keys(texts).sort(), keys, file);
+    assert.equal(texts.title, "Mewon's", file);
+    assert.equal(texts.shellControl, "Mewon's", file);
+    assert.doesNotMatch(JSON.stringify(texts), /\bMewon\b(?!['’]s)/, file);
     assert.equal(texts.variantNames.length, english.variantNames.length, file);
     assert.deepEqual(Object.keys(texts.entryNames).sort(), Object.keys(english.entryNames).sort(), file);
     assert.deepEqual(Object.keys(texts.statusNames).sort(), Object.keys(english.statusNames).sort(), file);
@@ -171,4 +174,41 @@ test("the glass lines the wallpaper up with the window's place on the screen", a
   const [tx, ty, left, top] = coverage(0, 0, 1920, 1080, 1000, 1000);
   assert.ok(Math.abs(left) < 1e-9 && top > 0.2 && Math.abs(tx - ty) < 1e-9);
   assert.deepEqual(channels("#ff0080"), [1, 0, 128 / 255]);
+});
+
+test("glass drag coalesces native queries and rejects obsolete positions", async () => {
+  const { settleWindowMoves } = await load("lens.ts", {
+    ...tauri, "@tauri-apps/api/window": {},
+  });
+  const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+  const requests = [];
+  let pauses = 0;
+  const moves = settleWindowMoves(current => new Promise(resolve => {
+    requests.push({current, resolve});
+  }), () => { pauses++; }, 15);
+  try {
+    for (let i = 0; i < 30; i++) moves.moved();
+    assert.equal(pauses, 30);
+    assert.equal(requests.length, 0);
+    await sleep(40);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].current(), true);
+    moves.moved();
+    await sleep(40);
+    assert.equal(requests.length, 1, "no concurrent position queries");
+    assert.equal(requests[0].current(), false, "reject stale position");
+    requests[0].resolve();
+    await sleep(40);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].current(), true);
+    moves.stop();
+    assert.equal(requests[1].current(), false);
+    requests[1].resolve();
+    moves.moved();
+    await sleep(40);
+    assert.equal(requests.length, 2);
+  } finally {
+    moves.stop();
+    for (const request of requests) request.resolve();
+  }
 });

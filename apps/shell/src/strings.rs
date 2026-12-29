@@ -132,7 +132,7 @@ const EN: Strings = Strings {
     action_shutdown_desc: "Turn the computer off",
     action_reboot_desc: "Restart the computer",
     action_settings_desc: "Configure the shell",
-    action_quit_desc: "Close Mewon and bring back the taskbar",
+    action_quit_desc: "Close Mewon's and bring back the taskbar",
     nothing_playing: "Nothing playing",
     os_build: "Build",
     tray_close: "Close",
@@ -210,7 +210,7 @@ const ES: Strings = Strings {
     action_shutdown_desc: "Apaga el equipo",
     action_reboot_desc: "Reinicia el equipo",
     action_settings_desc: "Configura la shell",
-    action_quit_desc: "Cierra Mewon y devuelve la barra de tareas",
+    action_quit_desc: "Cierra Mewon's y devuelve la barra de tareas",
     nothing_playing: "No se reproduce nada",
     os_build: "Compilación",
     tray_close: "Cerrar",
@@ -288,7 +288,7 @@ const FR: Strings = Strings {
     action_shutdown_desc: "Éteindre l'ordinateur",
     action_reboot_desc: "Redémarrer l'ordinateur",
     action_settings_desc: "Configurer le shell",
-    action_quit_desc: "Fermer Mewon et rendre la barre des tâches",
+    action_quit_desc: "Fermer Mewon's et rendre la barre des tâches",
     nothing_playing: "Aucune lecture",
     os_build: "Build",
     tray_close: "Fermer",
@@ -366,7 +366,7 @@ const PT: Strings = Strings {
     action_shutdown_desc: "Desligue o computador",
     action_reboot_desc: "Reinicie o computador",
     action_settings_desc: "Configure a shell",
-    action_quit_desc: "Feche o Mewon e devolva a barra de tarefas",
+    action_quit_desc: "Feche o Mewon's e devolva a barra de tarefas",
     nothing_playing: "Nada tocando",
     os_build: "Build",
     tray_close: "Fechar",
@@ -668,9 +668,9 @@ const WORDS: &[(&str, [&str; 4])] = &[
         "wall_needs_desktop",
         [
             "Videos need Mewon's desktop on",
-            "Los vídeos necesitan el escritorio de Mewon activado",
-            "Les vidéos demandent le bureau de Mewon",
-            "Vídeos precisam da área de trabalho do Mewon",
+            "Los vídeos necesitan el escritorio de Mewon's activado",
+            "Les vidéos demandent le bureau de Mewon's",
+            "Vídeos precisam da área de trabalho do Mewon's",
         ],
     ),
     (
@@ -1097,10 +1097,10 @@ const WORDS: &[(&str, [&str; 4])] = &[
     (
         "return_windows_desc",
         [
-            "Close Mewon and bring Windows' taskbar back",
-            "Cierra Mewon y devuelve la barra de tareas de Windows",
-            "Ferme Mewon et rend la barre des tâches de Windows",
-            "Fecha o Mewon e devolve a barra de tarefas do Windows",
+            "Close Mewon's and bring Windows' taskbar back",
+            "Cierra Mewon's y devuelve la barra de tareas de Windows",
+            "Ferme Mewon's et rend la barre des tâches de Windows",
+            "Fecha o Mewon's e devolve a barra de tarefas do Windows",
         ],
     ),
     (
@@ -1115,10 +1115,10 @@ const WORDS: &[(&str, [&str; 4])] = &[
     (
         "return_windows_body",
         [
-            "Mewon will close, Windows' taskbar will come back and File Explorer will restart.\n\nYou can open Mewon again from the Start menu whenever you like. Continue?",
-            "Mewon se cerrará, volverá la barra de tareas de Windows y se reiniciará el Explorador de archivos.\n\nPuedes volver a abrir Mewon desde el menú Inicio cuando quieras. ¿Continuar?",
-            "Mewon va se fermer, la barre des tâches de Windows va revenir et l'Explorateur de fichiers va redémarrer.\n\nVous pourrez rouvrir Mewon depuis le menu Démarrer quand vous voudrez. Continuer ?",
-            "O Mewon vai fechar, a barra de tarefas do Windows vai voltar e o Explorador de Arquivos vai reiniciar.\n\nVocê pode abrir o Mewon de novo pelo menu Iniciar quando quiser. Continuar?",
+            "Mewon's will close, Windows' taskbar will come back and File Explorer will restart.\n\nYou can open Mewon's again from the Start menu whenever you like. Continue?",
+            "Mewon's se cerrará, volverá la barra de tareas de Windows y se reiniciará el Explorador de archivos.\n\nPuedes volver a abrir Mewon's desde el menú Inicio cuando quieras. ¿Continuar?",
+            "Mewon's va se fermer, la barre des tâches de Windows va revenir et l'Explorateur de fichiers va redémarrer.\n\nVous pourrez rouvrir Mewon's depuis le menu Démarrer quand vous voudrez. Continuer ?",
+            "O Mewon's vai fechar, a barra de tarefas do Windows vai voltar e o Explorador de Arquivos vai reiniciar.\n\nVocê pode abrir o Mewon's de novo pelo menu Iniciar quando quiser. Continuar?",
         ],
     ),
     (
@@ -2112,9 +2112,9 @@ const WORDS: &[(&str, [&str; 4])] = &[
         "liquid_glass_desc",
         [
             "The whole shell as clear glass, in the light or dark mode",
-            "Todo Mewon como un cristal transparente, en modo claro u oscuro",
-            "Tout Mewon en verre transparent, en mode clair ou sombre",
-            "Todo o Mewon como vidro transparente, no modo claro ou escuro",
+            "Todo Mewon's como un cristal transparente, en modo claro u oscuro",
+            "Tout Mewon's en verre transparent, en mode clair ou sombre",
+            "Todo o Mewon's como vidro transparente, no modo claro ou escuro",
         ],
     ),
     (
@@ -2333,10 +2333,10 @@ const WORDS: &[(&str, [&str; 4])] = &[
     (
         "norbanner_settings",
         [
-            "Mewon settings",
-            "Ajustes de Mewon",
-            "Paramètres de Mewon",
-            "Configurações do Mewon",
+            "Mewon's settings",
+            "Ajustes de Mewon's",
+            "Paramètres de Mewon's",
+            "Configurações do Mewon's",
         ],
     ),
     (

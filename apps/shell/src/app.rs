@@ -3,7 +3,7 @@
 //! everything the user can do.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -1651,6 +1651,7 @@ pub struct App {
     win_hooks: Vec<HWINEVENTHOOK>,
     work_tx: Sender<Work>,
     work_rx: Receiver<Work>,
+    deferred_work: VecDeque<Work>,
     catalogue: CatalogueRefresh,
     catalogue_pending: Option<CatalogueSnapshot>,
     missing_pins: MissingPins,
@@ -1899,6 +1900,7 @@ impl App {
             win_hooks: Vec::new(),
             work_tx,
             work_rx,
+            deferred_work: VecDeque::new(),
             catalogue: CatalogueRefresh::default(),
             catalogue_pending: None,
             missing_pins: MissingPins::default(),
@@ -2392,25 +2394,22 @@ impl App {
                         None => wallpaper::thumbnail(path, 360),
                     })
                 };
-                let glass = sharp.map(|sharp| {
-                    let small = crate::backdrop::shrink(&sharp, 360);
-                    let colours = crate::backdrop::shrink(&small, 128);
-                    let pixels = wallpaper::pixels_of(&colours);
-                    if let Some(source) = norbanner_theme::source_from_pixels(&pixels) {
-                        let _ = tx.send(Work::Theme(generation, source));
-                    }
-                    if from_screen || full_side.is_some() {
-                        let _ = tx.send(Work::Wallpaper(generation, sharp));
-                    }
-                    wake(control);
-                    small
-                });
-                let Some(mut image) = glass else {
-                    return;
-                };
-                let radius = (image.width.max(image.height) / 30).max(2) as usize;
-                crate::backdrop::blur(&mut image, radius);
-                let _ = tx.send(Work::Backdrop(generation, image));
+                let Some(sharp) = sharp else { return; };
+                let mut small = crate::backdrop::shrink(&sharp, 360);
+                let colours = crate::backdrop::shrink(&small, 128);
+                // Prioritize the small glass texture. Colour detection and
+                // the full-sized wallpaper must not hold up the mascot.
+                let radius = (small.width.max(small.height) / 30).max(2) as usize;
+                crate::backdrop::blur(&mut small, radius);
+                let _ = tx.send(Work::Backdrop(generation, small));
+                wake(control);
+                let pixels = wallpaper::pixels_of(&colours);
+                if let Some(source) = norbanner_theme::source_from_pixels(&pixels) {
+                    let _ = tx.send(Work::Theme(generation, source));
+                }
+                if from_screen || full_side.is_some() {
+                    let _ = tx.send(Work::Wallpaper(generation, sharp));
+                }
                 wake(control);
             });
     }
@@ -7540,9 +7539,40 @@ impl App {
         }
     }
 
+    fn accept_backdrop(&mut self, generation: u64, image: IconImage) {
+        if !wallpaper_result_is_current(self.wallpaper_generation, generation) {
+            return;
+        }
+        let next = self.state.backdrop.as_ref().map_or(0, |(n, _)| n + 1);
+        if let Some((old, _)) = &self.state.backdrop {
+            paint::forget_image(crate::state::image_key(&format!("desk-glass:{old}")));
+        }
+        self.state.backdrop = Some((next, Arc::new(image)));
+        self.state.backdrop_received_at = Some(Instant::now());
+        self.mark_all_dirty();
+    }
+
+    /// The tiny cached glass image is the only startup worker result allowed
+    /// to reach the animation. Keep other results in order for normal refresh.
+    pub fn receive_startup_glass(&mut self) {
+        if self.state.backdrop.is_some() || !crate::ui::still_wallpaper(&self.config, &self.state) {
+            return;
+        }
+        for _ in 0..8 {
+            match self.work_rx.try_recv() {
+                Ok(Work::Backdrop(generation, image)) => {
+                    self.accept_backdrop(generation, image);
+                    if self.state.backdrop.is_some() { break; }
+                }
+                Ok(work) => self.deferred_work.push_back(work),
+                Err(_) => break,
+            }
+        }
+    }
+
     fn receive_work(&mut self) {
         let now = Instant::now();
-        while let Ok(work) = self.work_rx.try_recv() {
+        while let Some(work) = self.deferred_work.pop_front().or_else(|| self.work_rx.try_recv().ok()) {
             match work {
                 Work::BrowserPlayer { source, windows, front, toggle, tab } => {
                     self.browser_player_busy = false;
@@ -7692,17 +7722,7 @@ impl App {
                         }
                     }
                 }
-                Work::Backdrop(generation, image) => {
-                    if !wallpaper_result_is_current(self.wallpaper_generation, generation) {
-                        continue;
-                    }
-                    let next = self.state.backdrop.as_ref().map_or(0, |(n, _)| n + 1);
-                    if let Some((old, _)) = &self.state.backdrop {
-                        paint::forget_image(crate::state::image_key(&format!("desk-glass:{old}")));
-                    }
-                    self.state.backdrop = Some((next, Arc::new(image)));
-                    self.mark_all_dirty();
-                }
+                Work::Backdrop(generation, image) => self.accept_backdrop(generation, image),
                 Work::Previews(pictures) => {
                     // A capture can complete after the bubble has closed.
                     // Schedule its eventual release even in that case.
