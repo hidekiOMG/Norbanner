@@ -238,7 +238,17 @@ fn rows(
             open = Some(r);
         }
     };
-    if styles(&widget.kind).len() > 1 {
+    let locked = widget.layout_locked(ui.config.desktop.layout_locked);
+    let label_key = if widget.locked { "unlock_widget" } else { "lock_widget" };
+    chip(ui, Rect::new(x, y, INNER, ROW), word(label_key), widget.locked,
+        Action::Desk(Desk::LockWidget(index)));
+    y += STEP;
+    if ui.config.desktop.layout_locked {
+        ui.p.text(word("locked_by_layout"), Rect::new(x, y, INNER, ROW),
+            TextStyle::new(12.0).weight(600.0), ui.pal.on_surface_variant);
+        y += STEP;
+    }
+    if styles(&widget.kind).len() > 1 && !locked {
         select_row(ui, y, word("menu_style"), DeskList::Style);
         y += STEP;
     }
@@ -261,7 +271,7 @@ fn rows(
             );
             y += 32.0;
         }
-        if widget.shows("date") {
+        if widget.shows("date") && !locked {
             let action = Action::Desk(Desk::ToggleDate(index));
             switch(ui, x, y, word("date_free"), widget.date_free, action);
             y += STEP;
@@ -321,7 +331,7 @@ fn rows(
         }
         y += STEP;
     }
-    (ends(ui, x, y + 3.0, index), open)
+    (ends(ui, x, y + 3.0, index, locked), open)
 }
 
 fn label(ui: &mut Ui, x: f32, y: f32, name: &str) {
@@ -444,14 +454,14 @@ fn chip(ui: &mut Ui, r: Rect, name: &str, chosen: bool, action: Action) {
 }
 
 /// The designed size again, and removing the widget. Returns the y below.
-fn ends(ui: &mut Ui, x: f32, y: f32, index: usize) -> f32 {
+fn ends(ui: &mut Ui, x: f32, y: f32, index: usize, locked: bool) -> f32 {
     let p = *ui.pal;
     let style = TextStyle::new(12.0).weight(600.0);
     let remove = text().desk_remove;
     let remove_w = ui.p.measure(remove, style).0 + 24.0;
     let size = Rect::new(x, y, INNER - remove_w - 6.0, 30.0);
     let action = Action::Desk(Desk::ResetSize(index));
-    chip(ui, size, word("reset_size"), false, action);
+    if !locked { chip(ui, size, word("reset_size"), false, action); }
     let r = Rect::new(x + INNER - remove_w, y, remove_w, 30.0);
     ui.p.rect(r, 10.0, p.error.with_alpha(0.9));
     ui.button(r, 10.0, p.on_error, Action::Desk(Desk::Remove(index)));

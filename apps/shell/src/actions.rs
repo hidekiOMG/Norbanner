@@ -224,6 +224,10 @@ pub enum Action {
 pub enum Desk {
     /// Starts or ends editing the desktop.
     Edit(bool),
+    /// Toggle the geometry lock without changing individual preferences.
+    LockLayout,
+    /// Toggle the geometry lock of a single widget.
+    LockWidget(usize),
     /// Adds a widget of this kind on this screen (0 = main).
     Add(String, u32),
     Remove(usize),

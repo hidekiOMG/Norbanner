@@ -612,6 +612,8 @@ section!(
         /// Size in logical pixels.
         width: f32 = 300.0,
         height: f32 = 160.0,
+        /// Prevent accidental movement and resizing independently of the desktop.
+        locked: bool = false,
         /// The text of a `notes` widget.
         text: String = String::new(),
         /// Which kept note a `notes` widget shows (the shell keeps every
@@ -801,6 +803,11 @@ fn widget_material_respects_explicit_choice_in_all_styles() {
 }
 
 impl Widget {
+    /// The global lock never changes this widget's own preference.
+    pub fn layout_locked(&self, desktop_locked: bool) -> bool {
+        desktop_locked || self.locked
+    }
+
     /// Displayed choice, including the legacy theme-following behavior.
     pub fn background_choice(&self) -> &str {
         if self.background == "glass" && self.background_follows_theme {
@@ -1049,6 +1056,8 @@ section!(
         sample_screen: bool = true,
         /// Show the Desktop folder's files and shortcuts.
         icons: bool = true,
+        /// Prevent rearranging widgets, categories and desktop icons.
+        layout_locked: bool = false,
         /// Desktop icon size preset: `small`, `medium`, `large` or `custom`.
         icon_size: String = "medium".into(),
         /// Custom desktop icon size, in logical pixels (16–64).
@@ -1104,6 +1113,14 @@ impl FenceSetting {
 }
 
 impl Desktop {
+    pub fn widget_locked(&self, index: usize) -> bool {
+        self.widgets.get(index).is_some_and(|w| w.layout_locked(self.layout_locked))
+    }
+
+    pub fn fence_locked(&self, key: &str) -> bool {
+        self.layout_locked || self.fences.get(key).is_some_and(|f| f.locked)
+    }
+
     /// The desktop icon image size selected by the user, in logical pixels.
     #[must_use]
     pub fn icon_size_px(&self) -> u32 {
@@ -1440,6 +1457,7 @@ pub fn apply_shell_shared_preferences(saved: &mut Config, before: &Config, edite
     changed!(dashboard, lyrics);
     changed!(appearance, neon_frame);
     changed!(desktop, icons);
+    changed!(desktop, layout_locked);
     changed!(desktop, arrange);
     changed!(desktop, live_wallpaper);
     changed!(bar, entries);
@@ -1528,6 +1546,28 @@ pub fn parse_hex(text: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn desktop_layout_lock_round_trip_and_independence() {
+        let mut config: Config = serde_json::from_str(r#"{"desktop":{"widgets":[{},{}],"fences":{"games":{"locked":true},"other":{}}}}"#).unwrap();
+        assert!(!config.desktop.layout_locked);
+        assert!(!config.desktop.widget_locked(0));
+        config.desktop.widgets[0].locked = true;
+        let before = config.clone();
+        config.desktop.layout_locked = true;
+        let mut saved = before.clone();
+        apply_shell_shared_preferences(&mut saved, &before, &config);
+        assert!(saved.desktop.widget_locked(0) && saved.desktop.widget_locked(1));
+        assert!(saved.desktop.fence_locked("other"));
+        let json = serde_json::to_value(saved).unwrap();
+        assert_eq!(json["desktop"]["layoutLocked"], true);
+        let mut restored: Config = serde_json::from_value(json).unwrap();
+        restored.desktop.layout_locked = false;
+        assert!(restored.desktop.widget_locked(0));
+        assert!(!restored.desktop.widget_locked(1));
+        assert!(restored.desktop.fence_locked("games"));
+        assert!(!restored.desktop.fence_locked("other"));
+    }
+
     #[test]
     fn global_material_migrates_and_preserves_widget_overrides() {
         let mut config = serde_json::from_str::<Config>(r#"{"theme":{"liquidGlass":true,"glassTint":0.0,"glassFrame":"clear"}}"#).unwrap().sanitized();

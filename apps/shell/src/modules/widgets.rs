@@ -488,18 +488,19 @@ pub fn draw(
             ui.p.unclip();
         }
         let date = draw_one(ui, widget, i, r, bounds, view, extras.palettes);
+        let locked = widget.layout_locked(ui.config.desktop.layout_locked);
         if view.editing {
             ui.hits
                 .retain(|h| !matches!(&h.kind, crate::ui::HitKind::Click(Action::OpenPlayer)));
         }
         if view.editing {
-            handles(ui, r, view.focus == Some(i));
+            handles(ui, r, view.focus == Some(i), locked);
         }
         // A clock's date apart from it is the same widget, elsewhere.
         if let Some(date) = date {
             placed.push((i, date));
             if view.editing {
-                handles(ui, date, view.focus == Some(i));
+                handles(ui, date, view.focus == Some(i), locked);
             }
         }
     }
@@ -4489,7 +4490,7 @@ pub fn grip(r: Rect) -> Rect {
     Rect::new(r.right() - 22.0, r.bottom() - 22.0, 22.0, 22.0)
 }
 
-fn handles(ui: &mut Ui, r: Rect, focused: bool) {
+fn handles(ui: &mut Ui, r: Rect, focused: bool, locked: bool) {
     let p = *ui.pal;
     let radius = ui.t.rounding.extra_large;
     if focused {
@@ -4499,6 +4500,10 @@ fn handles(ui: &mut Ui, r: Rect, focused: bool) {
         let g = grip(r);
         let (cx, cy) = (g.right() - 6.0, g.bottom() - 6.0);
         ui.p.circle(cx, cy, 9.0, p.primary);
+        if locked {
+            ui.p.icon(icons::LOCK, cx, cy, 12.0, 1.0, p.on_primary);
+            return;
+        }
         ui.p.line(
             (cx - 3.5, cy + 1.5),
             (cx + 1.5, cy - 3.5),

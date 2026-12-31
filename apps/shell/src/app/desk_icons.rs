@@ -53,8 +53,32 @@ pub struct IconDrag {
     pub from: (f32, f32),
     /// It has moved far enough to be a drag rather than a click.
     pub moved: bool,
+    /// A drag gesture while locked cancels the click, without any drop preview.
+    pub cancelled: bool,
     /// When it became a drag (the drop places fade in from then).
     pub since: Option<Instant>,
+}
+
+impl IconDrag {
+    /// Cancel a locked drag but keep small pointer movements as ordinary clicks.
+    pub(super) fn locked_motion(&mut self, at: (f32, f32)) {
+        let (dx, dy) = (at.0 - self.from.0, at.1 - self.from.1);
+        self.cancelled |= dx * dx + dy * dy > 36.0;
+    }
+}
+
+#[test]
+fn desktop_layout_lock_icon_gesture_keeps_clicks_but_cancels_drag() {
+    let mut drag = IconDrag {
+        anchor: "file".into(), ids: vec!["file".into()], layer: 0,
+        from: (10.0, 10.0), moved: false, cancelled: false, since: None,
+    };
+    drag.locked_motion((12.0, 11.0));
+    assert!(!drag.cancelled && !drag.moved);
+    drag.locked_motion((25.0, 10.0));
+    assert!(drag.cancelled && !drag.moved && drag.since.is_none());
+    drag.locked_motion((10.0, 10.0));
+    assert!(drag.cancelled && !drag.moved);
 }
 
 /// The transient edit belongs to one desktop layer and one category.
@@ -506,7 +530,7 @@ impl App {
                 // rolled up shows the "expand" chevron too.
                 collapsed: rolled,
                 background: g.setting.background.clone(),
-                locked: g.setting.locked,
+                locked: g.setting.locked || self.config.desktop.layout_locked,
                 auto_hide: g.setting.auto_hide,
                 rename: self.fence_rename.as_ref().filter(|edit| edit.hwnd == desk.id() && edit.key == g.group.key())
                     .map(|edit| edit.editor.clone()),
@@ -525,8 +549,8 @@ impl App {
             .rev()
             .find_map(|(key, rect)| {
                 let setting = self.config.desktop.fences.get(key);
-                let locked = setting.is_some_and(|f| f.locked);
-                let can_resize = !setting.is_some_and(|f| f.locked || f.collapsed || f.auto_hide);
+                let locked = self.config.desktop.fence_locked(key);
+                let can_resize = !locked && !setting.is_some_and(|f| f.collapsed || f.auto_hide);
                 let press = fence_press(*rect, at, size, can_resize)?;
                 Some((key.clone(), *rect, press, locked))
             })
@@ -559,7 +583,7 @@ impl App {
             return true;
         }
         drag.moved = true;
-        if drag.locked {
+        if drag.locked || self.config.desktop.layout_locked {
             return true;
         }
         let drag = drag.clone();
@@ -742,6 +766,7 @@ impl App {
     /// and where they will (the cells under them), or the category box
     /// under the pointer when grouped.
     pub(super) fn drop_places(&self, i: usize) -> (Vec<Rect>, Vec<Rect>, Option<String>, f32) {
+        if self.config.desktop.layout_locked { return (Vec::new(), Vec::new(), None, 0.0); }
         let Some(drag) = self
             .desk_icon_drag
             .as_ref()
@@ -820,6 +845,7 @@ impl App {
             .get(key)
             .cloned()
             .unwrap_or_default();
+        let locked = self.config.desktop.fence_locked(key);
         let columns: Vec<Entry> = (0..=5)
             .map(|n| {
                 let label = if n == 0 {
@@ -831,7 +857,9 @@ impl App {
             })
             .collect();
         let mut entries = vec![
-            Entry::SubIcon(word("columns").into(), crate::icons::APPS, columns),
+            if locked { Entry::DisabledIcon(word("columns").into(), crate::icons::APPS) } else {
+                Entry::SubIcon(word("columns").into(), crate::icons::APPS, columns)
+            },
             Entry::SubIcon(
                 word("background").into(),
                 crate::icons::APPS,
@@ -857,11 +885,9 @@ impl App {
                 .into(),
                 crate::icons::EXPAND_LESS,
             ),
-            Entry::Icon(
-                911,
-                word("place_automatically").into(),
-                crate::icons::CACHED,
-            ),
+            if locked { Entry::DisabledIcon(word("place_automatically").into(), crate::icons::CACHED) } else {
+                Entry::Icon(911, word("place_automatically").into(), crate::icons::CACHED)
+            },
             Entry::Icon(
                 912,
                 word(if setting.locked { "unlock" } else { "lock" }).into(),
@@ -890,9 +916,9 @@ impl App {
             return;
         };
         match chosen {
-            n @ 900..=905 => self.edit_fence(key, |f| f.columns = n - 900),
+            n @ 900..=905 if !locked => self.edit_fence(key, |f| f.columns = n - 900),
             910 => self.edit_fence(key, |f| f.collapsed = !f.collapsed),
-            911 => self.edit_fence(key, |f| {
+            911 if !locked => self.edit_fence(key, |f| {
                 f.x = -1.0;
                 f.y = -1.0;
             }),
@@ -933,6 +959,7 @@ impl App {
                 layer: i,
                 from: at,
                 moved: false,
+                cancelled: false,
                 since: None,
             });
         }
@@ -1083,6 +1110,7 @@ impl App {
     /// Drops the dragged items: in a folder, they go into it; in a category box, they take its category;
     /// placed freely, they keep their arrangement around the item grabbed.
     pub(super) fn drop_icons(&mut self, i: usize, drag: &IconDrag, at: (f32, f32)) {
+        if self.config.desktop.layout_locked { return; }
         if self.recycle_under(i, &drag.ids, at).is_some() {
             return self.put_in_recycle_bin(i, &drag.ids);
         }
@@ -1177,6 +1205,7 @@ impl App {
 
     /// Gives items a category (`None`: back to the guessed one).
     fn set_category(&mut self, ids: &[String], key: Option<&str>) {
+        if self.config.desktop.layout_locked { return; }
         for id in ids {
             let lower = id.to_lowercase();
             match key {
@@ -1245,6 +1274,9 @@ impl App {
 
     /// The "Organize" submenu of the desktop's menu (ids 700…).
     pub(super) fn organize_entry(&self) -> Entry {
+        if self.config.desktop.layout_locked {
+            return Entry::DisabledIcon(word("organize").into(), crate::icons::SORT_BY_ALPHA);
+        }
         Entry::SubIcon(
             word("organize").into(),
             crate::icons::SORT_BY_ALPHA,
@@ -1260,6 +1292,7 @@ impl App {
 
     /// Runs a choice of the "Organize" submenu; `false` if it was not one.
     pub(super) fn organize(&mut self, chosen: u32) -> bool {
+        if self.config.desktop.layout_locked { return (700..=703).contains(&chosen); }
         match chosen {
             700 => self.set_arrange("free"),
             701 => self.set_arrange("categories"),
@@ -1331,7 +1364,7 @@ impl App {
         if physical {
             ours.push(Entry::Icon(RECYCLE, word("delete").into(), crate::icons::DELETE));
         }
-        if self.grouped() {
+        if self.grouped() && !self.config.desktop.layout_locked {
             let mut groups: Vec<Entry> = DESK_GROUPS
                 .iter()
                 .enumerate()

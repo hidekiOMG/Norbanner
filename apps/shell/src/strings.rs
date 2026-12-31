@@ -974,6 +974,11 @@ const WORDS: &[(&str, [&str; 4])] = &[
     ),
     ("columns", ["Columns", "Columnas", "Colonnes", "Colunas"]),
     ("lock", ["Lock", "Bloquear", "Verrouiller", "Bloquear"]),
+    ("lock_widget", ["Lock widget", "Bloquear widget", "Verrouiller le widget", "Bloquear widget"]),
+    ("unlock_widget", ["Unlock widget", "Desbloquear widget", "Déverrouiller le widget", "Desbloquear widget"]),
+    ("lock_desktop_layout", ["Lock desktop layout", "Bloquear diseño del escritorio", "Verrouiller la disposition du bureau", "Bloquear layout da área de trabalho"]),
+    ("unlock_desktop_layout", ["Unlock desktop layout", "Desbloquear diseño del escritorio", "Déverrouiller la disposition du bureau", "Desbloquear layout da área de trabalho"]),
+    ("locked_by_layout", ["Locked by desktop layout", "Bloqueado por el diseño", "Verrouillé par le bureau", "Bloqueado pelo layout"]),
     (
         "unlock",
         ["Unlock", "Desbloquear", "Déverrouiller", "Desbloquear"],

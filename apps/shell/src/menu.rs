@@ -39,6 +39,10 @@ pub enum Entry {
     Icon(u32, String, char),
     /// An item with a check mark when `true`.
     Check(u32, String, bool),
+    /// A toggle with its own icon as well as the check mark.
+    CheckIcon(u32, String, bool, char),
+    /// An unavailable command, visually present but not selectable.
+    DisabledIcon(String, char),
     Separator,
     /// A submenu with an icon.
     SubIcon(String, char, Vec<Entry>),
@@ -101,6 +105,16 @@ fn nodes(entries: &[Entry], offset: u32) -> Vec<Node> {
             Entry::Check(id, label, on) => Node {
                 checked: *on,
                 ..Node::item(id + offset, label.clone())
+            },
+            Entry::CheckIcon(id, label, on, glyph) => Node {
+                checked: *on,
+                glyph: Some(*glyph),
+                ..Node::item(id + offset, label.clone())
+            },
+            Entry::DisabledIcon(label, glyph) => Node {
+                disabled: true,
+                glyph: Some(*glyph),
+                ..Node::item(0, label.clone())
             },
             Entry::Separator => Node::separator(),
             Entry::SubIcon(label, glyph, children) => Node {
@@ -211,6 +225,18 @@ pub fn show_shell(
             let _ = shell.QueryContextMenu(menu, 0, 1, OURS - 1, flags);
             ACTIVE.with(|active| *active.borrow_mut() = shell.cast::<IContextMenu2>().ok());
             let mut theirs = read(menu);
+            // Keep native artwork; only add glyphs for known Windows verbs
+            // when Windows did not supply an image.
+            for node in &mut theirs {
+                if node.image.is_none() && node.glyph.is_none() && !node.separator {
+                    if node.lazy.is_some() && is_new_label(&node.label) {
+                        node.glyph = Some(crate::icons::ADD);
+                    } else if node.id > 0 && node.id < OURS && node.lazy.is_none() {
+                        node.glyph = command_verb(shell, (node.id - 1) as usize)
+                            .as_deref().and_then(native_verb_icon);
+                    }
+                }
+            }
             if matches!(target, ShellTarget::Background) {
                 new_submenu = theirs.iter().find(|node| node.lazy.is_some() &&
                     is_new_label(&node.label)).and_then(|node| node.lazy);
@@ -301,6 +327,20 @@ unsafe fn several(ids: &[String]) -> Option<IContextMenu> {
 fn is_new_label(label: &str) -> bool {
     matches!(label.trim().to_lowercase().as_str(),
         "new" | "nuevo" | "nouveau" | "novo" | "neu" | "nuovo" | "新建" | "جديد" | "新規作成" | "नया" | "নতুন")
+}
+
+fn native_verb_icon(verb: &str) -> Option<char> {
+    use crate::icons;
+    Some(match verb {
+        "open" => icons::OPEN_IN_NEW,
+        "rename" => icons::EDIT,
+        "paste" => icons::CONTENT_PASTE,
+        "delete" => icons::DELETE,
+        "properties" => icons::SETTINGS,
+        "refresh" => icons::CACHED,
+        "link" => icons::OPEN_IN_NEW,
+        _ => return None,
+    })
 }
 
 unsafe fn command_verb(shell: &IContextMenu, command: usize) -> Option<String> {
@@ -410,6 +450,21 @@ fn clean(label: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn desktop_layout_lock_menu_icons_and_checks() {
+        let list = nodes(&[
+            Entry::CheckIcon(5, "Icons".into(), true, crate::icons::APPS),
+            Entry::CheckIcon(11, "Neon".into(), false, crate::icons::SCREENSHOT_REGION),
+            Entry::DisabledIcon("Organize".into(), crate::icons::SORT_BY_ALPHA),
+        ], 100);
+        assert_eq!(list[0].id, 105);
+        assert!(list[0].checked && list[0].glyph == Some(crate::icons::APPS));
+        assert!(!list[1].checked && list[1].glyph.is_some());
+        assert!(list[2].disabled && list[2].glyph.is_some());
+        assert!(is_new_label("Nuevo"));
+        assert_eq!(native_verb_icon("rename"), Some(crate::icons::EDIT));
+        assert_eq!(native_verb_icon("unknown_extension"), None);
+    }
     #[test]
     fn labels_lose_their_keys_and_shortcuts() {
         assert_eq!(clean("&Abrir"), "Abrir");

@@ -197,6 +197,7 @@ impl App {
 
     /// Copies this arrangement's widgets, fitted, to every other one saved.
     fn sync_layouts(&mut self) {
+        if self.config.desktop.layout_locked { return; }
         let key = self.config.desktop.layout_key.clone();
         let from = widgets::key_sizes(&key);
         let current = self.config.desktop.widgets.clone();
@@ -850,7 +851,7 @@ impl App {
             .desk_hover_left
             .as_ref()
             .map(|(id, since)| (id.clone(), 1.0 - fade(since)));
-        let dragged_icon = self.desk_icon_drag.clone().filter(|d| d.moved);
+        let dragged_icon = self.desk_icon_drag.clone().filter(|d| d.moved && !self.config.desktop.layout_locked);
         let live = self.live.as_ref();
         let visibility = self.state.overlay.map_or(1.0, |o| o.shell_visibility(now));
         let allow_recycle_drop = !self.desk_editing && self.config.desktop.icons
@@ -1187,6 +1188,12 @@ impl App {
             && drag.layer == i
         {
             let (dx, dy) = (lx - drag.from.0, ly - drag.from.1);
+            if self.config.desktop.layout_locked {
+                // Still distinguish a deliberate drag from a click. No ghost
+                // or drop is created; ordinary selection/opening still works.
+                drag.locked_motion((lx, ly));
+                return;
+            }
             if drag.moved || dx * dx + dy * dy > 36.0 {
                 if !drag.moved {
                     drag.since = Some(Instant::now());
@@ -1222,6 +1229,7 @@ impl App {
         if matches!(drag.grab, Grab::Wheel(_) | Grab::Shade(..)) {
             return self.pick_colour(i, drag, (lx, ly));
         }
+        if self.config.desktop.widget_locked(drag.widget) { return; }
         if !drag.moved {
             let (dx, dy) = (lx - drag.from.0, ly - drag.from.1);
             if dx * dx + dy * dy < 25.0 {
@@ -1350,6 +1358,7 @@ impl App {
                     .find(|(_, r)| r.contains(lx, ly))
                     .copied()
             {
+                if self.config.desktop.widget_locked(widget) { return; }
                 let grab = self.grab_at(i, widget, r, (lx, ly));
                 self.desks[i].drag = Some(Drag {
                     widget,
@@ -1370,6 +1379,10 @@ impl App {
                 .find(|(_, r)| r.contains(lx, ly))
                 .copied()
             {
+                if self.config.desktop.widget_locked(widget) {
+                    if self.desk_note.is_some() { self.finish_note(); }
+                    return;
+                }
                 let grab = self.grab_at(i, widget, r, (lx, ly));
                 self.desks[i].drag = Some(Drag {
                     widget,
@@ -1396,6 +1409,8 @@ impl App {
         }
         if let Some((widget, r)) = under {
             self.focus_widget(Some(widget));
+            self.desks[i].dirty = true;
+            if self.config.desktop.widget_locked(widget) { return; }
             let grab = self.grab_at(i, widget, r, (lx, ly));
             self.desks[i].drag = Some(Drag {
                 widget,
@@ -1492,6 +1507,10 @@ impl App {
                 if screen.bar_drop.take().is_some() | screen.desk_ghost.take().is_some() {
                     screen.dirty = true;
                 }
+            }
+            if drag.cancelled || (drag.moved && self.config.desktop.layout_locked) {
+                self.mark_desks_dirty();
+                return;
             }
             // Let go over the bar: pinned (or put in the folder under the
             // pointer), not moved on the desktop.
@@ -1609,8 +1628,9 @@ impl App {
             .iter()
             .find(|(k, _)| *k == widget.kind)
             .map_or(&[], |(_, parts)| parts);
+        let locked = widget.layout_locked(self.config.desktop.layout_locked);
         let mut entries = Vec::new();
-        if styles.len() > 1 {
+        if styles.len() > 1 && !locked {
             entries.push(Entry::SubIcon(
                 word("menu_style").into(),
                 crate::icons::BRUSH,
@@ -1624,9 +1644,9 @@ impl App {
             ));
         }
         if widget.kind == "clock" {
-            entries.push(Entry::Check(5, word("depth").into(), widget.depth));
-            if widget.shows("date") {
-                entries.push(Entry::Check(6, word("date_free").into(), widget.date_free));
+            entries.push(Entry::CheckIcon(5, word("depth").into(), widget.depth, crate::icons::WALLPAPER));
+            if widget.shows("date") && !locked {
+                entries.push(Entry::CheckIcon(6, word("date_free").into(), widget.date_free, crate::icons::SCHEDULE));
             }
         }
         if !parts.is_empty() {
@@ -1749,6 +1769,12 @@ impl App {
         ));
         entries.push(Entry::Separator);
         entries.push(Entry::Icon(
+            7, word(if widget.locked { "unlock_widget" } else { "lock_widget" }).into(), crate::icons::LOCK,
+        ));
+        if self.config.desktop.layout_locked {
+            entries.push(Entry::DisabledIcon(word("locked_by_layout").into(), crate::icons::LOCK));
+        }
+        entries.push(Entry::Icon(
             1,
             (if self.desk_editing {
                 s.desk_done
@@ -1775,6 +1801,7 @@ impl App {
             4 => self.perform(Action::Desk(Desk::NotesFolder)),
             5 => self.perform(Action::Desk(Desk::ToggleDepth(index))),
             6 => self.perform(Action::Desk(Desk::ToggleDate(index))),
+            7 => self.perform(Action::Desk(Desk::LockWidget(index))),
             n if n >= super::LYRICS_MENU => {
                 if let Some(song) = playing {
                     self.lyrics_chosen(&song, n);
@@ -1786,7 +1813,7 @@ impl App {
                 };
                 let k = (n % 100) as usize;
                 match n / 100 {
-                    1 => {
+                    1 if !locked => {
                         if let Some(style) = styles.get(k) {
                             w.style = (*style).to_string();
                             // Each style has its own designed size.
@@ -1882,11 +1909,15 @@ impl App {
                 .into(),
                 crate::icons::BRUSH,
             ),
-            Entry::Check(5, word("show_icons").into(), self.config.desktop.icons),
-            Entry::Check(
+            Entry::Icon(12, word(if self.config.desktop.layout_locked {
+                "unlock_desktop_layout"
+            } else { "lock_desktop_layout" }).into(), crate::icons::LOCK),
+            Entry::CheckIcon(5, word("show_icons").into(), self.config.desktop.icons, crate::icons::APPS),
+            Entry::CheckIcon(
                 11,
                 word("neon_frame").into(),
                 self.config.appearance.neon(),
+                crate::icons::SCREENSHOT_REGION,
             ),
             Entry::SubIcon(
                 word("system_material").into(), crate::icons::BRUSH,
@@ -1910,9 +1941,9 @@ impl App {
         // Settings also disables this effect in maximum-performance mode.
         // Keep its stored preference, rather than advertising an inactive effect.
         if !self.config.appearance.glass() {
-            entries.retain(|entry| !matches!(entry, Entry::Check(11, _, _)));
+            entries.retain(|entry| !matches!(entry, Entry::CheckIcon(11, _, _, _)));
         }
-        if self
+        if !self.config.desktop.layout_locked && self
             .config
             .desktop
             .layouts
@@ -1975,6 +2006,7 @@ impl App {
             8 => self.perform(Action::OpenSettings),
             9 => self.sync_layouts(),
             11 => self.perform(Action::ToggleNeon),
+            12 => self.perform(Action::Desk(Desk::LockLayout)),
             810 => self.perform(Action::SetMaterial(norbanner_config::SystemMaterial::Solid)),
             811 => self.perform(Action::SetMaterial(norbanner_config::SystemMaterial::Glass)),
             812 => self.perform(Action::SetMaterial(norbanner_config::SystemMaterial::Liquid)),
@@ -2017,6 +2049,7 @@ impl App {
     /// After a move or resize: a widget that ended up on another moves to
     /// the nearest free place (or, resized, goes back to its size).
     fn settle_widget(&mut self, i: usize, drag: Drag) {
+        if self.config.desktop.widget_locked(drag.widget) { return; }
         let (bounds, safe) = self.widget_space(&self.desks[i]);
         let number = self.desk_number(i);
         let others: Vec<Rect> = self
@@ -2088,7 +2121,16 @@ impl App {
             }
             // Regions, not orders: see `desk_wheel`.
             Desk::CloseList | Desk::ScrollPanel(_) | Desk::ScrollList(_) => {}
+            Desk::LockLayout => {
+                self.save_config(|c| c.desktop.layout_locked = !c.desktop.layout_locked);
+            }
+            Desk::LockWidget(index) => {
+                self.save_config(|c| {
+                    if let Some(w) = c.desktop.widgets.get_mut(index) { w.locked = !w.locked; }
+                });
+            }
             Desk::ToggleDate(index) => {
+                if self.config.desktop.widget_locked(index) { return; }
                 if let Some(w) = self.config.desktop.widgets.get_mut(index) {
                     w.date_free = !w.date_free;
                     self.save_desktop();
@@ -2193,6 +2235,7 @@ impl App {
                 self.focus_widget(index.filter(|&i| i < len));
             }
             Desk::SetStyle(index, style) => {
+                if self.config.desktop.widget_locked(index) { return; }
                 if let Some(w) = self.config.desktop.widgets.get_mut(index) {
                     let (width, height) = widget_size(&w.kind, &style);
                     w.style = style;
@@ -2241,6 +2284,7 @@ impl App {
                 }
             }
             Desk::ResetSize(index) => {
+                if self.config.desktop.widget_locked(index) { return; }
                 if let Some(w) = self.config.desktop.widgets.get_mut(index) {
                     let (width, height) = widget_size(&w.kind, &w.style);
                     w.width = width;

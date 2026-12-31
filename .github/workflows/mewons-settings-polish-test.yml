@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Inline category names and refined glass edges
+name: Mewon's 0.2.10 - Desktop and widget locks
 on:
   push:
     branches: [mewons-wallpaper-sources-materials-0.2.10]
@@ -96,6 +96,11 @@ jobs:
           cargo test --locked --release -p norbanner inline_fence
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner the_shader_compiles
+      - name: Test independent desktop locks and menu icons
+        run: |
+          cargo test --locked --release -p norbanner-config desktop_layout_lock
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner desktop_layout_lock
       - name: Compile matching shell and Settings
         run: cargo build --locked --release -p norbanner -p norbanner-settings
       - name: Package checksummed shell and Settings
@@ -115,13 +120,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Glass-Rename-Verification
+          name: Mewons-Desktop-Lock-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Glass-Rename
+          name: Mewons-0.2.10-Desktop-Lock
           path: portable/
           if-no-files-found: error
           retention-days: 14
