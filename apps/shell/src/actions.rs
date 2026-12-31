@@ -196,6 +196,8 @@ pub enum Action {
     /// Asks for the folder the wallpaper gallery lists.
     ChooseWallpaperFolder,
     AddWallpaperFiles,
+    /// The gallery footer opens its two import options.
+    OpenWallpaperAddMenu,
     FilterWallpapers(bool),
     ManageWallpaperSources(bool),
     EditWallpaperLibrary(WallpaperLibraryEdit),

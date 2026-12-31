@@ -6316,6 +6316,30 @@ impl App {
             Action::StopLiveWallpaper => self.stop_live_wallpaper(),
             Action::ChooseWallpaperFolder => self.pick_wallpaper_sources(crate::picker::WallpaperPick::Folders),
             Action::AddWallpaperFiles => self.pick_wallpaper_sources(crate::picker::WallpaperPick::Files),
+            Action::OpenWallpaperAddMenu => {
+                use crate::menu::Entry;
+                if let Some(i) = self.pointer_screen() {
+                    let screen = &self.screens[i];
+                    if screen.launcher.wanted
+                        && let Some(hit) = screen.hits.iter().find(|h| matches!(h.kind, HitKind::Click(Action::OpenWallpaperAddMenu)))
+                    {
+                        // Anchor the existing themed popup to the footer
+                        // button (screen pixels, also correct on HiDPI).
+                        let x = screen.rect.left + (hit.rect.x * screen.scale).round() as i32;
+                        let y = screen.rect.top + (hit.rect.bottom() * screen.scale).round() as i32;
+                        let entries = [
+                            Entry::Icon(1, strings::word("wall_add_files").into(), crate::icons::IMAGE),
+                            Entry::Icon(2, strings::word("wall_add_folder").into(), crate::icons::FOLDER),
+                        ];
+                        let picked = crate::menu::show_entries(self.menu_ctx(), screen.hwnd, x, y, &entries);
+                        match picked {
+                            Some(1) => self.pick_wallpaper_sources(crate::picker::WallpaperPick::Files),
+                            Some(2) => self.pick_wallpaper_sources(crate::picker::WallpaperPick::Folders),
+                            _ => self.mark_all_dirty(),
+                        }
+                    }
+                }
+            }
             Action::FilterWallpapers(animated) => {
                 if let Some(gallery) = &mut self.launcher.gallery && (gallery.animated != animated || gallery.managing) {
                     if gallery.managing {
@@ -6977,6 +7001,11 @@ impl App {
                         self.perform(Action::LauncherListScroll(-step));
                     }
                     Some(Action::LauncherSelect(_)) => {
+                        if self.launcher.in_gallery() {
+                            // Polling a stationary pointer after the grid
+                            // moves must not select whatever slid under it.
+                            self.screens[i].pointer = Some((lx, ly));
+                        }
                         self.launcher.scroll(-step);
                         self.request_wall_thumbs();
                         self.request_visible_icons();
@@ -7446,7 +7475,11 @@ impl App {
                     self.close_keyboard_drawers();
                     self.return_focus();
                 }
-                VK_RETURN => self.perform(Action::LauncherRun(self.launcher.selected)),
+                VK_RETURN => {
+                    if !gallery || self.launcher.selected_visible() {
+                        self.perform(Action::LauncherRun(self.launcher.selected));
+                    }
+                }
                 VK_UP if self.launcher.home => self.launcher.move_grid(0, -1),
                 VK_DOWN if self.launcher.home => self.launcher.move_grid(0, 1),
                 VK_LEFT if self.launcher.home => self.launcher.move_grid(-1, 0),

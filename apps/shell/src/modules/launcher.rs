@@ -266,7 +266,12 @@ impl LauncherState {
             return;
         }
         let last = self.items.len() as i32 - 1;
-        self.selected = (self.selected as i32 + delta).clamp(0, last) as usize;
+        // After panning with the wheel, resume keyboard navigation from
+        // the nearest displayed card, not a hidden selection far away.
+        let start = self.gallery_grid().map_or(self.selected, |(columns, rows)| {
+            self.selected.clamp(self.first.min(last as usize), (self.first + columns * rows - 1).min(last as usize))
+        });
+        self.selected = (start as i32).saturating_add(delta).clamp(0, last) as usize;
         self.follow_selection();
     }
 
@@ -321,10 +326,25 @@ impl LauncherState {
         self.gallery.as_ref().map(|g| if g.managing { (1, gallery::SOURCE_ROWS) } else { (gallery::COLUMNS, gallery::ROWS) })
     }
 
-    /// The wheel: the rows move, and the selection stays among them.
+    /// Whether Enter can run the highlighted item. A wheel pan may leave
+    /// the old gallery selection outside the viewport, so don't run it.
+    pub fn selected_visible(&self) -> bool {
+        self.selected < self.items.len()
+            && self.gallery_grid().is_none_or(|(columns, rows)| {
+                (self.first..self.first + columns * rows).contains(&self.selected)
+            })
+    }
+
+    /// The wheel pans the gallery without changing the highlighted item.
+    /// Keep the original list behavior elsewhere.
     pub fn scroll(&mut self, delta: i32) {
-        if let Some((columns, _)) = self.gallery_grid() {
-            self.move_selection(delta * columns as i32);
+        if let Some((columns, rows)) = self.gallery_grid() {
+            let last_first = self.items.len().div_ceil(columns).saturating_sub(rows);
+            let row = (self.first / columns).saturating_add_signed(delta as isize).min(last_first);
+            self.first = row * columns;
+            if let Some(gallery) = &mut self.gallery {
+                gallery.scrolled();
+            }
             return;
         }
         let shown = self.shown();
@@ -608,7 +628,14 @@ impl LauncherState {
             self.selected = index;
         }
         self.selected = self.selected.min(self.items.len().saturating_sub(1));
-        self.follow_selection();
+        if opened {
+            self.follow_selection();
+        } else if let Some((columns, rows)) = self.gallery_grid() {
+            // A background refresh (and a cancelled picker) must not snap
+            // a scrolled viewport back to the old selection.
+            let last_first = self.items.len().div_ceil(columns).saturating_sub(rows);
+            self.first = (self.first / columns).min(last_first) * columns;
+        }
     }
 
     /// `>keyboard `: the languages installed in Windows.
@@ -1958,13 +1985,33 @@ mod tests {
         assert!(!launcher.hover_wallpaper(3));
         assert!(!launcher.hover_wallpaper(99));
         assert!(launcher.hover_wallpaper(0));
-        // Wheel: a row of cards at a time, down to the last one.
+        // Wheel: pan immediately, even when selection is on the first row.
+        launcher.scroll(1);
+        assert_eq!((launcher.selected, launcher.first), (0, 4));
+        assert!(!launcher.selected_visible());
+        assert!(!launcher.gallery.as_ref().unwrap().moving(Instant::now()));
+        // A refresh must not snap back to the previous selection.
+        launcher.refresh(&[], &config);
+        assert_eq!((launcher.selected, launcher.first), (0, 4));
         for _ in 0..10 {
             launcher.scroll(1);
         }
-        assert_eq!(launcher.selected, 22);
-        // Six rows of four; the last three show.
-        assert_eq!(launcher.first, 12);
+        // Six rows of four; the last three show, but no new card selected.
+        assert_eq!((launcher.selected, launcher.first), (0, 12));
+        assert!(!launcher.selected_visible());
+        // Actual pointer movement selects a visible card; arrows still work.
+        assert!(launcher.hover_wallpaper(14));
+        assert_eq!((launcher.selected, launcher.first), (14, 12));
+        assert!(launcher.selected_visible());
+        launcher.scroll(-1);
+        assert_eq!((launcher.selected, launcher.first), (14, 8));
+        assert!(launcher.selected_visible());
+        launcher.scroll(-100);
+        assert_eq!((launcher.selected, launcher.first), (14, 0));
+        assert!(!launcher.selected_visible());
+        launcher.move_selection(1);
+        assert_eq!((launcher.selected, launcher.first), (12, 4));
+        assert!(launcher.selected_visible());
         // Typing filters what was listed.
         launcher.type_text("07");
         launcher.refresh(&[], &config);
@@ -2000,9 +2047,20 @@ mod tests {
         assert!(!launcher.hover_wallpaper_action(&Action::LauncherSelect(usize::MAX)));
         assert!(launcher.hover_wallpaper_action(&Action::LauncherSelect(0)));
         launcher.scroll(1);
-        assert_eq!(launcher.selected, 1);
+        assert_eq!((launcher.selected, launcher.first), (0, 1));
+        assert!(!launcher.selected_visible());
+        launcher.refresh(&[], &config);
+        assert_eq!((launcher.selected, launcher.first), (0, 1));
         launcher.page(1);
         assert_eq!(launcher.selected, 1 + gallery::SOURCE_ROWS);
+        assert!(launcher.selected_visible());
+        launcher.scroll(100);
+        assert_eq!(launcher.first, 22 - gallery::SOURCE_ROWS);
+        assert_eq!(launcher.selected, 1 + gallery::SOURCE_ROWS);
+        assert!(!launcher.selected_visible());
+        assert!(launcher.hover_wallpaper_action(&Action::LauncherSelect(20)));
+        assert_eq!(launcher.selected, 20);
+        assert!(launcher.selected_visible());
         config.paths.wallpaper_files.remove(0);
         launcher.refresh(&[], &config);
         assert_eq!(launcher.items.len(), 21);

@@ -1,6 +1,6 @@
 //! The launcher's wallpaper gallery (`>wallpaper `): the pictures, GIFs and
-//! videos of the wallpapers folder as a grid of cards, the arrows and the
-//! wheel moving through all of them. Pictures are read as their rows come
+//! videos of the wallpapers folder as a grid of cards. Arrows select;
+//! the wheel moves the viewport independently. Pictures are read as their rows come
 //! near and let go once they are far, so a folder of hundreds costs no more
 //! than one of ten.
 
@@ -363,6 +363,11 @@ impl Gallery {
         self.selected_changed = (!self.managing).then(Instant::now);
     }
 
+    /// A wheel movement only pans the gallery; it never starts an animation.
+    pub fn scrolled(&mut self) {
+        self.selected_changed = None;
+    }
+
     /// Whether the selected card is still growing.
     pub fn moving(&self, now: Instant) -> bool {
         !self.managing && self.selected_changed
@@ -395,29 +400,45 @@ fn path_of(item: &Item) -> Option<&Path> {
 }
 
 /// The gallery's height for a launcher whose sizes are `d` times the
-/// designed ones, without the search field and the strip.
+/// designed ones, without the search field and the account strip. Moving
+/// the actions to their own footer keeps the former overall height.
 pub fn height(d: f32) -> f32 {
-    (HEADER + ROWS as f32 * (CARD_H + GAP)) * d
+    (HEADER + FOOTER + ROWS as f32 * (CARD_H + GAP)) * d
 }
 
-const HEADER: f32 = 78.0;
+const HEADER: f32 = 42.0;
+const FOOTER: f32 = 36.0;
+const NOTE_H: f32 = 26.0;
 const CARD_H: f32 = 112.0;
 const GAP: f32 = 10.0;
+
+fn grid_area(area: Rect, d: f32, has_note: bool) -> Rect {
+    let header = (HEADER + if has_note { NOTE_H } else { 0.0 }) * d;
+    Rect::new(area.x, area.y + header, area.w, area.h - header - FOOTER * d)
+}
+
+fn footer_area(area: Rect, d: f32) -> Rect {
+    Rect::new(area.x, area.bottom() - FOOTER * d, area.w, FOOTER * d)
+}
 
 pub fn draw(ui: &mut Ui, area: Rect, d: f32, launcher: &LauncherState, gallery: &Gallery) {
     let t = *ui.t;
     let pal = *ui.pal;
-    ui.scroll(area, Action::LauncherSelect(usize::MAX));
-    let selected = launcher.items.get(launcher.selected).and_then(path_of);
-    header(
-        ui,
-        Rect::new(area.x, area.y + 8.0 * d, area.w, 28.0 * d),
-        d,
-        launcher,
-        gallery,
-        selected,
-    );
-    let grid = Rect::new(area.x, area.y + HEADER * d, area.w, area.h - HEADER * d);
+    let note = gallery_note(ui, gallery);
+    header(ui, Rect::new(area.x, area.y + 4.0 * d, area.w, 28.0 * d), d, launcher, gallery);
+    if let Some((note, ink)) = &note {
+        ui.p.text(
+            note,
+            Rect::new(area.x + 2.0*d, area.y + HEADER*d, area.w - 4.0*d, NOTE_H*d),
+            TextStyle::new(t.font.small).weight(600.0),
+            *ink,
+        );
+    }
+    // The action bar stays visible even with no files or sources and is
+    // outside the scrolling region.
+    footer(ui, footer_area(area, d), d, gallery);
+    let grid = grid_area(area, d, note.is_some());
+    ui.scroll(grid, Action::LauncherSelect(usize::MAX));
     if gallery.managing {
         draw_sources(ui, grid, d, launcher);
         return;
@@ -432,9 +453,10 @@ pub fn draw(ui: &mut Ui, area: Rect, d: f32, launcher: &LauncherState, gallery: 
         return;
     }
     let gap = GAP * d;
-    // Room on the right for the scroll mark.
+    // Room on the right for the scroll mark; an important warning can
+    // take one line without losing any of the three rows.
     let card_w = (grid.w - 10.0 * d - gap * (COLUMNS - 1) as f32) / COLUMNS as f32;
-    let card_h = CARD_H * d;
+    let card_h = grid.h / ROWS as f32 - gap;
     let first = launcher.first;
     let mut chosen = None;
     for (place, index) in (first..launcher.items.len()).take(SHOWN).enumerate() {
@@ -464,79 +486,92 @@ pub fn draw(ui: &mut Ui, area: Rect, d: f32, launcher: &LauncherState, gallery: 
     );
 }
 
-/// What applying the selection does (or the folder it is in), how many
-/// there are, and the button to choose another folder.
-fn header(
-    ui: &mut Ui,
-    r: Rect,
-    d: f32,
-    launcher: &LauncherState,
-    gallery: &Gallery,
-    selected: Option<&Path>,
-) {
+/// Categories and count only. The stop button remains available when a
+/// live wallpaper is playing; the import and manage actions are below.
+fn header(ui: &mut Ui, r: Rect, d: f32, launcher: &LauncherState, gallery: &Gallery) {
     let t = *ui.t;
     let pal = *ui.pal;
     let style = TextStyle::new(t.font.small).weight(600.0);
-    let gap = 6.0 * d;
-    let mut x = r.x;
-    let cell = (r.w - 4.0 * gap) / 5.0;
-    for (label, active, action) in [
+    let gap = 4.0 * d;
+    let cell = 114.0 * d;
+    ui.p.rect(Rect::new(r.x, r.y, cell * 2.0 + gap, r.h), r.h / 2.0, pal.primary.with_alpha(0.10));
+    for (i, (label, active, action)) in [
         ("wall_stills", !gallery.managing && !gallery.animated, Action::FilterWallpapers(false)),
         ("wall_motion", !gallery.managing && gallery.animated, Action::FilterWallpapers(true)),
-        ("wall_sources", gallery.managing, Action::ManageWallpaperSources(!gallery.managing)),
-        ("wall_files", false, Action::AddWallpaperFiles),
-        ("wall_folder_add", false, Action::ChooseWallpaperFolder),
-    ] {
-        let button = Rect::new(x, r.y, cell, r.h);
-        x += cell + gap;
-        let ink = if active { pal.on_primary } else { pal.primary };
-        let fill = if active { pal.primary } else { pal.primary.with_alpha(0.12) };
-        ui.p.rect(button, r.h / 2.0, fill);
+    ].into_iter().enumerate() {
+        let button = Rect::new(r.x + i as f32 * (cell + gap), r.y, cell, r.h);
+        let ink = if active { pal.on_primary } else { pal.on_surface_variant };
+        if active {
+            ui.p.rect(button, r.h / 2.0, pal.primary);
+        }
         ui.button(button, r.h / 2.0, ink, action);
         ui.p.text(word(label), button, style.center(), ink);
     }
-    let r = Rect::new(r.x, r.y + 32.0 * d, r.w, r.h);
-    let count = format!(
-        "{} / {}",
-        (launcher.selected + 1).min(launcher.items.len()),
-        launcher.items.len()
-    );
+    let count_key = match (gallery.managing, launcher.items.len()) {
+        (true, 1) => "wall_source_count_one",
+        (true, _) => "wall_source_count",
+        (false, 1) => "wall_count_one",
+        (false, _) => "wall_count",
+    };
+    let count = word(count_key).replace("{}", &launcher.items.len().to_string());
     let (cw, _) = ui.p.measure(&count, style);
-    let count_r = Rect::new(r.right() - cw - 10.0 * d, r.y, cw + 6.0 * d, r.h);
+    let count_r = Rect::new(r.right() - cw - 6.0 * d, r.y, cw + 4.0 * d, r.h);
     ui.p.text(&count, count_r, style, pal.on_surface_variant);
-    let mut note_end = count_r.x;
     if !gallery.managing && !ui.config.desktop.live_wallpaper.is_empty() {
         let label = word("wall_stop");
         let (w, _) = ui.p.measure(label, style);
-        let stop = Rect::new(note_end - w - 24.0 * d, r.y, w + 16.0 * d, r.h);
+        let stop = Rect::new(count_r.x - w - 24.0 * d, r.y, w + 16.0 * d, r.h);
         ui.p.rect(stop, r.h / 2.0, pal.primary.with_alpha(0.12));
         ui.button(stop, r.h / 2.0, pal.primary, Action::StopLiveWallpaper);
         ui.p.text(label, stop, style.center(), pal.primary);
-        note_end = stop.x;
     }
-    // What the user should know, the most pressing first.
-    let moves = selected.and_then(media).is_some_and(Media::moves);
-    let (note, ink) = if gallery.managing {
-        (word("wall_source_hint").to_owned(), pal.on_surface_variant)
+}
+
+/// Only show useful notices, not a description of the selected tab.
+fn gallery_note(ui: &Ui, gallery: &Gallery) -> Option<(String, norbanner_theme::Color)> {
+    let pal = *ui.pal;
+    if gallery.managing {
+        Some((word("wall_source_hint").to_owned(), pal.on_surface_variant))
     } else if ui.state.engine {
-        (word("wall_engine").to_string(), pal.error)
-    } else if moves && !ui.config.desktop.enabled {
-        (word("wall_needs_desktop").to_string(), pal.error)
+        Some((word("wall_engine").to_owned(), pal.error))
+    } else if gallery.animated && !ui.config.desktop.enabled {
+        Some((word("wall_needs_desktop").to_owned(), pal.error))
     } else if let Some(problem) = gallery.notice() {
-        (problem, pal.tertiary)
-    } else if gallery.live && selected.is_some() && !moves {
-        (word("wall_takes_live_off").to_string(), pal.tertiary)
-    } else if moves {
-        (word("wall_plays").to_string(), pal.on_surface_variant)
+        Some((problem, pal.tertiary))
+    } else if gallery.live && !gallery.animated {
+        Some((word("wall_takes_live_off").to_owned(), pal.tertiary))
     } else {
-        (word("wall_source_right_click").to_owned(), pal.on_surface_variant)
-    };
-    ui.p.text(
-        &note,
-        Rect::new(r.x + 2.0 * d, r.y, (note_end - r.x - 12.0 * d).max(1.0), r.h),
-        style,
-        ink,
-    );
+        None
+    }
+}
+
+/// The independent library actions, immediately above the account strip.
+fn footer(ui: &mut Ui, r: Rect, d: f32, gallery: &Gallery) {
+    let t = *ui.t;
+    let p = *ui.pal;
+    let style = TextStyle::new(t.font.small).weight(600.0);
+    ui.p.rect(Rect::new(r.x, r.y, r.w, 1.0), 0.0, p.outline_variant.fade(0.45));
+    let h = 30.0 * d;
+    let y = r.y + (r.h - h) / 2.0;
+    let label = word("wall_add");
+    let (w, _) = ui.p.measure(label, style);
+    let add = Rect::new(r.x, y, w + 66.0*d, h);
+    ui.p.rect(add, h / 2.0, p.primary);
+    ui.button(add, h / 2.0, p.on_primary, Action::OpenWallpaperAddMenu);
+    ui.p.icon(icons::ADD, add.x + 16.0*d, add.center().1, 18.0*d, 1.0, p.on_primary);
+    ui.p.text(label, Rect::new(add.x + 31.0*d, y, w + 4.0*d, h), style, p.on_primary);
+    ui.p.text("▾", Rect::new(add.right() - 29.0*d, y, 20.0*d, h), style.center(), p.on_primary);
+
+    let label = word("wall_manage");
+    let (w, _) = ui.p.measure(label, style);
+    let manage = Rect::new(r.right() - w - 46.0*d, y, w + 46.0*d, h);
+    let ink = if gallery.managing { p.on_primary } else { p.on_surface };
+    if gallery.managing {
+        ui.p.rect(manage, h / 2.0, p.primary);
+    }
+    ui.button(manage, h / 2.0, ink, Action::ManageWallpaperSources(!gallery.managing));
+    ui.p.icon(icons::FOLDER, manage.x + 17.0*d, manage.center().1, 18.0*d, 1.0, ink);
+    ui.p.text(label, Rect::new(manage.x + 32.0*d, y, w + 4.0*d, h), style, ink);
 }
 
 /// Container roles in liquid glass are almost-white highlights, not an
@@ -586,7 +621,10 @@ fn draw_sources(ui: &mut Ui, area: Rect, d: f32, launcher: &LauncherState) {
         ui.p.text(&item.subtitle, Rect::new(x, row.y+row.h*0.48, width, row.h*0.48),
             TextStyle::new(t.font.smaller), p.on_surface_variant);
         ui.p.rect(button, button.h / 2.0, p.primary.with_alpha(0.13));
-        ui.button(button, button.h / 2.0, p.primary, Action::LauncherRun(at));
+        ui.click(button, Action::LauncherRun(at));
+        if selected {
+            ui.state_layer(button, button.h / 2.0, p.primary);
+        }
         ui.p.text(action, button, style.center(), p.primary);
     }
     super::launcher::scroll_mark(ui, area, first, SOURCE_ROWS, launcher.items.len());
@@ -597,7 +635,6 @@ fn draw_card(ui: &mut Ui, card: Rect, d: f32, gallery: &Gallery, item: &Item, se
     let pal = *ui.pal;
     let radius = t.rounding.small;
     let style = ui.config.launcher.gallery_style;
-    let hovered = ui.hovered(card);
     let (scale, lift) = if selected {
         gallery.emphasis(ui.now, style, ui.config.launcher.gallery_animation)
     } else {
@@ -625,8 +662,6 @@ fn draw_card(ui: &mut Ui, card: Rect, d: f32, gallery: &Gallery, item: &Item, se
         radius,
         if selected {
             pal.primary.with_alpha(0.3)
-        } else if hovered {
-            pal.surface_container_highest.fade(0.72)
         } else {
             pal.surface_container_high.fade(0.48)
         },
@@ -701,6 +736,21 @@ fn draw_card(ui: &mut Ui, card: Rect, d: f32, gallery: &Gallery, item: &Item, se
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gallery_footer_is_outside_grid_at_every_scale() {
+        for d in [0.6, 1.0, 1.5, 2.0] {
+            for has_note in [false, true] {
+                let area = Rect::new(20.0, 100.0, 596.0*d, height(d));
+                let grid = grid_area(area, d, has_note);
+                let footer = footer_area(area, d);
+                assert!((grid.bottom() - footer.y).abs() < 0.01);
+                assert!((footer.bottom() - area.bottom()).abs() < 0.01);
+                assert!(grid.h / ROWS as f32 - GAP*d >= 100.0*d);
+                assert!(grid.y >= area.y + 32.0*d);
+            }
+        }
+    }
 
     #[test]
     fn gallery_source_rows_follow_theme_and_keep_text_readable() {

@@ -448,8 +448,15 @@ pub fn word(key: &str) -> &str {
 /// English, Spanish, French, Portuguese.
 const WORDS: &[(&str, [&str; 4])] = &[
     ("background_auto", ["Automatic (theme)", "Automático (tema)", "Automatique (thème)", "Automático (tema)"]),
-    ("wall_sources", ["Sources", "Fuentes", "Sources", "Origens"]),
-    ("wall_source_hint", ["Remove sources from this list. Files stay on disk.", "Quita fuentes de la lista. Los archivos se conservan.", "Retirez des sources. Les fichiers restent sur le disque.", "Remova origens da lista. Os arquivos são preservados."]),
+    ("wall_manage", ["Manage", "Administrar", "Gérer", "Gerenciar"]),
+    ("wall_add", ["Add wallpapers", "Añadir fondos", "Ajouter des fonds", "Adicionar fundos"]),
+    ("wall_add_files", ["Add files", "Añadir archivos", "Ajouter des fichiers", "Adicionar arquivos"]),
+    ("wall_add_folder", ["Add folder", "Añadir carpeta", "Ajouter un dossier", "Adicionar pasta"]),
+    ("wall_count", ["{} wallpapers", "{} fondos", "{} fonds", "{} fundos"]),
+    ("wall_count_one", ["1 wallpaper", "1 fondo", "1 fond", "1 fundo"]),
+    ("wall_source_count", ["{} entries", "{} elementos", "{} éléments", "{} itens"]),
+    ("wall_source_count_one", ["1 entry", "1 elemento", "1 élément", "1 item"]),
+    ("wall_source_hint", ["Remove sources from this list. Files stay on disk.", "Quita archivos o carpetas de la lista sin borrarlos.", "Retirez des sources. Les fichiers restent sur le disque.", "Remova origens da lista. Os arquivos são preservados."]),
     ("wall_default_folder", ["Pictures folder", "Carpeta de Imágenes", "Dossier Images", "Pasta Imagens"]),
     ("wall_source_folder", ["Folder", "Carpeta", "Dossier", "Pasta"]),
     ("wall_source_file", ["File", "Archivo", "Fichier", "Arquivo"]),

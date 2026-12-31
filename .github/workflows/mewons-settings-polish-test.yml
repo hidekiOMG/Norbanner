@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Solid theme and source hover
+name: Mewon's 0.2.10 - Minimal gallery and independent wheel
 on:
   push:
     branches: [mewons-wallpaper-sources-materials-0.2.10]
@@ -99,13 +99,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Solid-Hover-Verification
+          name: Mewons-Gallery-Polish-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Solid-Hover
+          name: Mewons-0.2.10-Gallery-Polish
           path: portable/
           if-no-files-found: error
           retention-days: 14
