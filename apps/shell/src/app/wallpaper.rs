@@ -11,13 +11,13 @@ use std::{
 
 use norbanner_shell::wallpaper::{self, Media, media};
 use windows::Win32::{
-    Foundation::HWND,
     System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
 };
 
 use super::{App, Work, wake, wallpaper_proxy::{Choice, Notice as ProxyNotice}};
 use crate::{
     live_wallpaper::Live,
+    picker::WallpaperPick,
     modules::{
         launcher::Status,
         notice::{Kind, Notice},
@@ -55,6 +55,11 @@ fn gallery_lyrics_sources_append_without_replacing_or_duplicating() {
     assert_eq!(paths.wallpaper_dir, "A");
     assert_eq!(paths.wallpaper_dirs, ["B"]);
     assert_eq!(paths.wallpaper_files, ["loose.jpg"]);
+    let original: norbanner_config::Paths = serde_json::from_str(r#"{"wallpaperDir":"old"}"#).unwrap();
+    assert_eq!(original.wallpaper_dir, "old");
+    assert!(original.wallpaper_files.is_empty() && original.wallpaper_dirs.is_empty());
+    let json = serde_json::to_string(&paths).unwrap();
+    assert_eq!(serde_json::from_str::<norbanner_config::Paths>(&json).unwrap(), paths);
 }
 
 impl App {
@@ -317,14 +322,7 @@ impl App {
         self.save_config(|c| c.desktop.live_wallpaper = path);
     }
 
-    /// Asks for a GIF or a video and plays it.
-    pub(super) fn pick_live_wallpaper(&mut self, owner: HWND) {
-        if let Some(path) = crate::picker::animation(owner, word("live_wallpaper")) {
-            self.set_wallpaper(PathBuf::from(path));
-        }
-    }
-
-    pub(super) fn pick_wallpaper_sources(&mut self, folder: bool) {
+    pub(super) fn pick_wallpaper_sources(&mut self, pick: WallpaperPick) {
         if self.wallpaper_picker.is_some() {
             return;
         }
@@ -341,42 +339,58 @@ impl App {
         }
         let tx = self.work_tx.clone();
         let control = self.control.0 as isize;
-        let title = word(if folder { "wall_choose_folder" } else { "wall_library" }).to_owned();
+        let title = word(match pick {
+            WallpaperPick::Folders => "wall_choose_folder",
+            WallpaperPick::Files => "wall_library",
+            WallpaperPick::PlayVideo => "live_wallpaper",
+        }).to_owned();
         let started = thread::Builder::new().name("wallpaper-picker".into()).spawn(move || {
             // SAFETY: only this thread creates and uses the shell dialog.
             let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
                 .is_ok().then(|| super::WallpaperCom);
-            let paths = com.and_then(|_guard| crate::picker::wallpapers(folder, &title).ok());
-            let _ = tx.send(Work::WallpaperPicked(folder, paths));
+            let paths = com.and_then(|_guard| crate::picker::wallpapers(pick, &title).ok());
+            let _ = tx.send(Work::WallpaperPicked(pick, paths));
             wake(control);
         });
         if started.is_err() {
-            self.wallpaper_picked(folder, None);
+            self.wallpaper_picked(pick, None);
         }
     }
 
-    pub(super) fn wallpaper_picked(&mut self, folder: bool, result: Option<Vec<String>>) {
+    pub(super) fn wallpaper_picked(&mut self, pick: WallpaperPick, result: Option<Vec<String>>) {
         let Some((query, animated, selected, first)) = self.wallpaper_picker.take() else { return };
         let failed = result.is_none();
         let picked = result.unwrap_or_default();
+        if pick == WallpaperPick::PlayVideo {
+            if let Some(path) = picked.first() {
+                self.set_wallpaper(PathBuf::from(path));
+            } else if failed {
+                self.tell(Kind::Failed, word("wall_pick_error"), "");
+            }
+            return;
+        }
+        let folder = pick == WallpaperPick::Folders;
         let added = !picked.is_empty();
         if added {
             self.save_config(|c| add_sources(&mut c.paths, folder, &picked));
         }
-        self.open_launcher_at("wallpaper ");
-        if !added {
-            self.launcher.query = query;
-            self.launcher.selected = selected;
-            self.launcher.first = first;
-        }
-        if let Some(gallery) = &mut self.launcher.gallery {
-            gallery.animated = if added {
-                gallery.tab_for_sources(folder, &picked, animated)
+        // Build the right tab before requesting thumbnails. Cancellation
+        // should never start decoding previews for the opposite tab.
+        if self.config.launcher.enabled && let Some(i) = self.pointer_screen() {
+            self.open_keyboard_drawer(i, true);
+            let mut gallery = crate::modules::gallery::Gallery::open(&self.config);
+            if added {
+                self.launcher.query = format!("{}wallpaper ", self.config.launcher.action_prefix);
+                gallery.animated = gallery.tab_for_sources(folder, &picked, animated);
             } else {
-                animated
-            };
+                self.launcher.query = query;
+                self.launcher.selected = selected;
+                self.launcher.first = first;
+                gallery.animated = animated;
+            }
+            self.launcher.gallery = Some(gallery);
+            self.refresh_launcher();
         }
-        self.refresh_launcher();
         if failed {
             self.tell(Kind::Failed, word("wall_pick_error"), "");
         }

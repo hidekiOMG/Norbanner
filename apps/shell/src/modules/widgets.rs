@@ -2514,7 +2514,8 @@ fn lyrics(ui: &mut Ui, widget: &Widget, card: Rect, r: Rect) {
     let t = *ui.t;
     let mut p = *ui.pal;
     let (main, _, _) = accent(ui, widget);
-    if widget.color.eq_ignore_ascii_case("#ffffff") {
+    let white_lyrics = widget.color.eq_ignore_ascii_case("#ffffff");
+    if white_lyrics {
         p.on_surface = main;
         p.on_surface_variant = main;
     }
@@ -2548,6 +2549,14 @@ fn lyrics(ui: &mut Ui, widget: &Widget, card: Rect, r: Rect) {
         } else {
             format!("{} · {}", track.title, track.artist)
         };
+        if white_lyrics {
+            ui.p.text(
+                &label,
+                Rect::new(r.x, r.y + 1.0, r.w, head),
+                TextStyle::new(t.font.smaller).weight(500.0).center(),
+                Color::rgba(0.0, 0.0, 0.0, 0.48),
+            );
+        }
         ui.p.text(
             &label,
             Rect::new(r.x, r.y, r.w, head),
@@ -2719,6 +2728,10 @@ fn lyrics(ui: &mut Ui, widget: &Widget, card: Rect, r: Rect) {
                         } else {
                             p.on_surface.with_alpha(if backdrop == "liquid" { 0.72 } else { 0.5 })
                         };
+                        if white_lyrics {
+                            let shadow = Rect::new(rect.x, rect.y + size * 0.05, rect.w, rect.h);
+                            painter.text(&word.text, shadow, style, Color::rgba(0.0, 0.0, 0.0, 0.48));
+                        }
                         painter.text(&word.text, rect, style, base);
                         if active {
                             painter.clip(Rect::new(rect.x, rect.y, rect.w * word.progress, rect.h));

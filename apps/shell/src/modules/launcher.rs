@@ -716,6 +716,9 @@ fn catalogue(config: &Config) -> Vec<Item> {
     let folder = norbanner_shell::wallpaper::folder(&config.paths.wallpaper_dir);
     // Says whether the wallpapers folder has been chosen.
     let wallpapers = match &folder {
+        _ if !config.paths.wallpaper_dirs.is_empty() || !config.paths.wallpaper_files.is_empty() => {
+            word("wall_library").to_owned()
+        }
         Folder::Chosen(path) => word("wall_folder_is").replace("{}", &path.to_string_lossy()),
         Folder::Missing(path) => word("wall_folder_missing").replace("{}", &path.to_string_lossy()),
         Folder::Pictures(_) | Folder::None => word("wall_folder_unset").into(),
@@ -1955,6 +1958,11 @@ mod tests {
         launcher.refresh(&[], &config);
         assert_eq!(launcher.items.len(), 1);
         std::fs::remove_dir_all(&dir)?;
+        launcher.gallery = None;
+        launcher.refresh(&[], &config);
+        assert!(launcher.in_gallery());
+        assert!(launcher.items.is_empty());
+        assert!(!launcher.hover_wallpaper(0));
         launcher.clear();
         launcher.refresh(&[], &config);
         assert!(launcher.home && launcher.gallery.is_none());

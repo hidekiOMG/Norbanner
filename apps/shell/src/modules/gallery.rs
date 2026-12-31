@@ -633,6 +633,8 @@ mod tests {
         assert!(initial_tab(&[PathBuf::from("a.gif")], false));
         let (mut grid, _) = gallery(0);
         grid.files = files;
+        assert!(grid.tab_for_sources(true, &config.paths.wallpaper_dirs, false));
+        assert!(!grid.tab_for_sources(false, &config.paths.wallpaper_files, true));
         assert_eq!(grid.items("").len(), 1);
         grid.animated = true;
         assert_eq!(grid.items("").len(), 2);

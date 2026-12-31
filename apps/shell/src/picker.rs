@@ -27,20 +27,16 @@ pub fn program(owner: HWND, title: &str) -> Option<String> {
     )
 }
 
-/// Asks for a GIF or a video (an animated wallpaper) and returns its path,
-/// or `None` when cancelled. Blocks until the picker closes; needs COM.
-pub fn animation(owner: HWND, title: &str) -> Option<String> {
-    pick(
-        owner,
-        title,
-        w!("GIF and video"),
-        w!("*.gif;*.mp4;*.m4v;*.webm;*.mkv;*.mov;*.wmv;*.avi"),
-    )
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WallpaperPick {
+    Folders,
+    Files,
+    PlayVideo,
 }
 
 /// An independent STA owns the entire dialog. Never disable or parent it
 /// to the shell's invisible control window or its topmost launcher.
-pub fn wallpapers(folder: bool, title: &str) -> windows::core::Result<Vec<String>> {
+pub fn wallpapers(pick: WallpaperPick, title: &str) -> windows::core::Result<Vec<String>> {
     use windows::Win32::UI::Shell::FOS_ALLOWMULTISELECT;
     let title = HSTRING::from(title);
     // SAFETY: all interfaces live on this COM thread. Strings passed to
@@ -48,16 +44,24 @@ pub fn wallpapers(folder: bool, title: &str) -> windows::core::Result<Vec<String
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        let mode = if folder {
-            FOS_PICKFOLDERS
+        let mode = if pick == WallpaperPick::Folders {
+            FOS_PICKFOLDERS | FOS_ALLOWMULTISELECT
         } else {
             dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
                 pszName: w!("Wallpapers"),
-                pszSpec: w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.jxr;*.tif;*.tiff;*.jfif;*.gif;*.mp4;*.m4v;*.webm;*.mkv;*.mov;*.wmv;*.avi"),
+                pszSpec: if pick == WallpaperPick::PlayVideo {
+                    w!("*.gif;*.mp4;*.m4v;*.webm;*.mkv;*.mov;*.wmv;*.avi")
+                } else {
+                    w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.jxr;*.tif;*.tiff;*.jfif;*.gif;*.mp4;*.m4v;*.webm;*.mkv;*.mov;*.wmv;*.avi")
+                },
             }])?;
-            FOS_FILEMUSTEXIST
+            if pick == WallpaperPick::Files {
+                FOS_FILEMUSTEXIST | FOS_ALLOWMULTISELECT
+            } else {
+                FOS_FILEMUSTEXIST
+            }
         };
-        dialog.SetOptions(dialog.GetOptions()? | mode | FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT)?;
+        dialog.SetOptions(dialog.GetOptions()? | mode | FOS_FORCEFILESYSTEM)?;
         dialog.SetTitle(PCWSTR(title.as_ptr()))?;
         if let Err(error) = dialog.Show(None) {
             // HRESULT_FROM_WIN32(ERROR_CANCELLED): X, Cancel and Escape.
@@ -117,5 +121,53 @@ fn show(
         let path = name.to_string().ok();
         CoTaskMemFree(Some(name.0 as _));
         path.filter(|p| !p.is_empty())
+    }
+}
+
+/// Run explicitly on a Windows desktop. Exercise the system close command
+/// of our actual folder and file dialogs, rather than mocking Show().
+#[test]
+#[ignore = "opens the native Windows file chooser"]
+fn wallpaper_picker_native_close() {
+    use std::{sync::mpsc, thread, time::{Duration, Instant}};
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+        UI::WindowsAndMessaging::{
+            FindWindowW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SC_CLOSE, WM_SYSCOMMAND,
+        },
+    };
+    for pick in [WallpaperPick::Folders, WallpaperPick::Files, WallpaperPick::PlayVideo] {
+        let title = format!("Mewons picker test {} {pick:?}", std::process::id());
+        let caption = HSTRING::from(title.as_str());
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            // SAFETY: COM is balanced on the same dedicated STA.
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok().unwrap();
+            let result = wallpapers(pick, &title);
+            unsafe { CoUninitialize() };
+            tx.send(result.map_err(|error| error.to_string())).unwrap();
+        });
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(Instant::now() < end, "Dialog did not appear: {pick:?}");
+            assert!(!worker.is_finished(), "Picker failed before dismissal: {:?}", rx.try_recv());
+            // SAFETY: check both caption and process before messaging our dialog.
+            unsafe {
+                if let Ok(window) = FindWindowW(w!("#32770"), PCWSTR(caption.as_ptr()))
+                    && IsWindowVisible(window).as_bool()
+                {
+                    let mut pid = 0;
+                    GetWindowThreadProcessId(window, Some(&mut pid));
+                    assert_eq!(pid, std::process::id());
+                    PostMessageW(Some(window), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0)).unwrap();
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let paths = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        assert!(paths.is_empty(), "Cancelling must not import anything");
+        worker.join().unwrap();
     }
 }

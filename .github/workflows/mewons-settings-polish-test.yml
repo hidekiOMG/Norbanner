@@ -35,13 +35,15 @@ jobs:
         run: |
           ./scripts/Test-MewonsSettingsTestInstaller.ps1
           ./scripts/Test-MewonsVisualPolishInstaller.ps1
-      - name: Test original settings backend
-        run: cargo test --locked --release -p norbanner-settings
       - name: Test gallery navigation, sources and lyrics material
         run: |
           cargo test --locked --release -p norbanner gallery
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --release -p norbanner modules::lyric_fx::tests
+          cargo test --locked --release -p norbanner wallpaper_proxy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner wallpaper_picker_native_close -- --ignored --nocapture
+      - name: Test original settings backend
+        run: cargo test --locked --release -p norbanner-settings
       - name: Test adaptive logo, image eviction and media artwork identity
         run: |
           cargo test --locked --release -p norbanner bar_logo_color

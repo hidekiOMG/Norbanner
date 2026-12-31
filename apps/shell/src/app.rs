@@ -322,7 +322,7 @@ enum Work {
     ShelfThumb(PathBuf, Option<IconImage>),
     /// A wallpaper's picture for the launcher's gallery.
     WallThumb(PathBuf, Option<IconImage>),
-    WallpaperPicked(bool, Option<Vec<String>>),
+    WallpaperPicked(crate::picker::WallpaperPick, Option<Vec<String>>),
     /// A wallpaper was set (or not).
     WallpaperSet(PathBuf, bool),
     /// What the Desktop folder holds, and (the first time) where Windows'
@@ -3471,7 +3471,10 @@ impl App {
             // The bar's menu swaps the app icons and the app's name.
             saved.bar.entries.clone_from(&config.bar.entries);
             saved.launcher.settings_seen = config.launcher.settings_seen;
-            saved.paths.clone_from(&config.paths);
+            // Unrelated shell edits must not overwrite sources changed in Settings.
+            if config.paths != self.config.paths {
+                saved.paths.clone_from(&config.paths);
+            }
             // The neon frame's switch (the desktop's menu, `>neon`).
             saved.appearance.neon_frame = config.appearance.neon_frame;
             // The desktop is the shell's to keep (widgets, icon places).
@@ -6295,13 +6298,10 @@ impl App {
             }
             Action::SetWallpaper(path) => self.set_wallpaper(path),
             Action::NextWallpaper => self.next_wallpaper(),
-            Action::PickLiveWallpaper => {
-                self.close_keyboard_drawers();
-                self.pick_live_wallpaper(self.control);
-            }
+            Action::PickLiveWallpaper => self.pick_wallpaper_sources(crate::picker::WallpaperPick::PlayVideo),
             Action::StopLiveWallpaper => self.stop_live_wallpaper(),
-            Action::ChooseWallpaperFolder => self.pick_wallpaper_sources(true),
-            Action::AddWallpaperFiles => self.pick_wallpaper_sources(false),
+            Action::ChooseWallpaperFolder => self.pick_wallpaper_sources(crate::picker::WallpaperPick::Folders),
+            Action::AddWallpaperFiles => self.pick_wallpaper_sources(crate::picker::WallpaperPick::Files),
             Action::FilterWallpapers(animated) => {
                 if let Some(gallery) = &mut self.launcher.gallery && gallery.animated != animated {
                     gallery.animated = animated;
@@ -7227,8 +7227,9 @@ impl App {
             Event::Timer(TIMER_WALLPAPER_GALLERY) => {
                 // SAFETY: Kill this one-shot timer on our own control window.
                 unsafe { let _ = KillTimer(Some(self.control), TIMER_WALLPAPER_GALLERY); }
-                if self.config.launcher.enabled && let Some(i) = self.pointer_screen() {
-                    self.open_keyboard_drawer(i, true);
+                if !self.config.launcher.enabled {
+                    self.perform(Action::OpenSettings);
+                } else if self.wallpaper_picker.is_none() {
                     self.open_launcher_at("wallpaper ");
                 }
             }
@@ -7704,7 +7705,7 @@ impl App {
                         self.mark_all_dirty();
                     }
                 }
-                Work::WallpaperPicked(folder, paths) => self.wallpaper_picked(folder, paths),
+                Work::WallpaperPicked(pick, paths) => self.wallpaper_picked(pick, paths),
                 Work::WallThumb(path, image) => {
                     if let Some(gallery) = &mut self.launcher.gallery {
                         gallery.arrived(&path, image);
