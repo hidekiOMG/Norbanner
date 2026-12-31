@@ -35,7 +35,7 @@ const ITEM: f32 = 28.0;
 const DARKEST: f32 = 0.08;
 
 /// Cards a widget can have behind it.
-const BACKGROUNDS: [&str; 4] = ["glass", "liquid", "solid", "none"];
+const BACKGROUNDS: [&str; 5] = ["glass", "liquid", "solid", "none", "background_auto"];
 
 /// One choice of a list: its name, whether it is the chosen one, what
 /// choosing it does, and the font it is written in.
@@ -70,7 +70,7 @@ fn choices(list: DeskList, index: usize, widget: &Widget) -> Vec<Choice> {
             .map(|b| {
                 (
                     word(b).to_string(),
-                    widget.background == *b,
+                    widget.background_choice() == *b,
                     Action::Desk(Desk::SetBackground(index, (*b).to_string())),
                     String::new(),
                 )

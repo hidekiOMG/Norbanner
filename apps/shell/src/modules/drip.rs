@@ -78,7 +78,7 @@ const RELEASE: f32 = 0.86;
 
 /// The card of a drip widget that fills `r`: the drips hang under it, and
 /// its shadow and light need room around.
-fn card_of(r: Rect) -> Rect {
+pub(super) fn card_of(r: Rect) -> Rect {
     let edge = (r.w * 0.035).clamp(6.0, 16.0);
     Rect::new(r.x + edge, r.y + edge, r.w - edge * 2.0, r.h * 0.79 - edge)
 }

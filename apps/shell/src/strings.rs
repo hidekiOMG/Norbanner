@@ -447,6 +447,18 @@ pub fn word(key: &str) -> &str {
 
 /// English, Spanish, French, Portuguese.
 const WORDS: &[(&str, [&str; 4])] = &[
+    ("background_auto", ["Automatic (theme)", "Automático (tema)", "Automatique (thème)", "Automático (tema)"]),
+    ("wall_sources", ["Sources", "Fuentes", "Sources", "Origens"]),
+    ("wall_source_hint", ["Remove sources from this list. Files stay on disk.", "Quita fuentes de la lista. Los archivos se conservan.", "Retirez des sources. Les fichiers restent sur le disque.", "Remova origens da lista. Os arquivos são preservados."]),
+    ("wall_default_folder", ["Pictures folder", "Carpeta de Imágenes", "Dossier Images", "Pasta Imagens"]),
+    ("wall_source_folder", ["Folder", "Carpeta", "Dossier", "Pasta"]),
+    ("wall_source_file", ["File", "Archivo", "Fichier", "Arquivo"]),
+    ("wall_source_hidden", ["Hidden", "Oculto", "Masqué", "Oculto"]),
+    ("wall_source_remove", ["Remove", "Quitar", "Retirer", "Remover"]),
+    ("wall_source_restore", ["Restore", "Restaurar", "Restaurer", "Restaurar"]),
+    ("wall_source_hide", ["Hide from library", "Ocultar de la biblioteca", "Masquer de la bibliothèque", "Ocultar da biblioteca"]),
+    ("wall_source_enable", ["Enable", "Activar", "Activer", "Ativar"]),
+    ("wall_source_right_click", ["Right-click to hide a wallpaper.", "Clic derecho para ocultar un fondo.", "Clic droit pour masquer un fond.", "Clique direito para ocultar um fundo."]),
     ("white", ["White", "Blanco", "Blanc", "Branco"]),
     ("wall_stills", ["Static", "Estáticos", "Fixes", "Estáticos"]),
     ("wall_motion", ["Animated", "Animados", "Animés", "Animados"]),

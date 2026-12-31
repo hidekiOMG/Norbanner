@@ -272,22 +272,14 @@ impl LauncherState {
 
     /// A page up (−1) or down (1).
     pub fn page(&mut self, delta: i32) {
-        let page = if self.in_gallery() {
-            gallery::COLUMNS * gallery::ROWS
-        } else {
-            self.shown()
-        };
+        let page = self.gallery_grid().map_or(self.shown(), |(c, r)| c * r);
         self.move_selection(delta * page as i32);
     }
 
     /// Scrolls just enough for the selection to show: by whole rows of
     /// cards in the gallery, by rows of results elsewhere.
     fn follow_selection(&mut self) {
-        let (columns, rows) = if self.in_gallery() {
-            (gallery::COLUMNS, gallery::ROWS)
-        } else {
-            (1, self.shown())
-        };
+        let (columns, rows) = self.gallery_grid().unwrap_or((1, self.shown()));
         let row = self.selected / columns;
         let first = self.first / columns;
         let first = first.clamp((row + 1).saturating_sub(rows), row);
@@ -313,11 +305,14 @@ impl LauncherState {
         self.gallery.is_some()
     }
 
+    pub fn gallery_grid(&self) -> Option<(usize, usize)> {
+        self.gallery.as_ref().map(|g| if g.managing { (1, gallery::SOURCE_ROWS) } else { (gallery::COLUMNS, gallery::ROWS) })
+    }
+
     /// The wheel: the rows move, and the selection stays among them.
     pub fn scroll(&mut self, delta: i32) {
-        if self.in_gallery() {
-            // A row of cards at a time, the selection going with it.
-            self.move_selection(delta * gallery::COLUMNS as i32);
+        if let Some((columns, _)) = self.gallery_grid() {
+            self.move_selection(delta * columns as i32);
             return;
         }
         let shown = self.shown();
@@ -587,12 +582,17 @@ impl LauncherState {
     fn show_gallery(&mut self, filter: &str, config: &Config) {
         let opened = !self.gallery.as_ref().is_some_and(|g| g.is_of(config));
         let gallery = if opened {
-            self.gallery.insert(Gallery::open(config))
+            let mut next = Gallery::open(config);
+            if let Some(old) = &self.gallery {
+                next.animated = old.animated;
+                next.managing = old.managing;
+            }
+            self.gallery.insert(next)
         } else {
             self.gallery.get_or_insert_with(|| Gallery::open(config))
         };
         self.items = gallery.items(filter);
-        if opened && let Some(index) = gallery.current_index(&self.items) {
+        if opened && !gallery.managing && let Some(index) = gallery.current_index(&self.items) {
             self.selected = index;
         }
         self.selected = self.selected.min(self.items.len().saturating_sub(1));
@@ -713,7 +713,7 @@ const ENDING: u8 = 6;
 fn catalogue(config: &Config) -> Vec<Item> {
     use crate::actions::Desk;
     let s = text();
-    let folder = norbanner_shell::wallpaper::folder(&config.paths.wallpaper_dir);
+    let folder = gallery::primary_folder(&config.paths);
     // Says whether the wallpapers folder has been chosen.
     let wallpapers = match &folder {
         _ if !config.paths.wallpaper_dirs.is_empty() || !config.paths.wallpaper_files.is_empty() => {
@@ -1967,6 +1967,29 @@ mod tests {
         launcher.refresh(&[], &config);
         assert!(launcher.home && launcher.gallery.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn gallery_sources_keyboard_scroll_and_refresh() {
+        let mut config = Config::default();
+        config.paths.wallpaper_default_disabled = true;
+        config.paths.wallpaper_files = (0..21).map(|n| format!("C:/wallpapers/{n}.png")).collect();
+        let mut launcher = LauncherState { query: ">wallpaper ".into(), ..Default::default() };
+        launcher.refresh(&[], &config);
+        launcher.gallery.as_mut().unwrap().managing = true;
+        launcher.gallery.as_mut().unwrap().animated = true;
+        launcher.refresh(&[], &config);
+        assert_eq!(launcher.gallery_grid(), Some((1, gallery::SOURCE_ROWS)));
+        assert_eq!(launcher.items.len(), 22);
+        launcher.scroll(1);
+        assert_eq!(launcher.selected, 1);
+        launcher.page(1);
+        assert_eq!(launcher.selected, 1 + gallery::SOURCE_ROWS);
+        config.paths.wallpaper_files.remove(0);
+        launcher.refresh(&[], &config);
+        assert_eq!(launcher.items.len(), 21);
+        let gallery = launcher.gallery.as_ref().unwrap();
+        assert!(gallery.managing && gallery.animated);
     }
 
     #[test]

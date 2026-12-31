@@ -6,6 +6,15 @@ use norbanner_shell::session;
 use crate::media::Control;
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum WallpaperLibraryEdit {
+    DefaultFolder(bool),
+    RemoveFolder(String),
+    RemoveFile(String),
+    Hide(String),
+    Restore(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     ToggleLauncher,
     ToggleSession,
@@ -188,6 +197,8 @@ pub enum Action {
     ChooseWallpaperFolder,
     AddWallpaperFiles,
     FilterWallpapers(bool),
+    ManageWallpaperSources(bool),
+    EditWallpaperLibrary(WallpaperLibraryEdit),
     /// Shows or hides the desktop's icons.
     ToggleDesktopIcons,
     SetVariant(String),

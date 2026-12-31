@@ -1,9 +1,10 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$InstallDir,
-    [string]$PackageDir = $PSScriptRoot
+    [string]$PackageDir = ""
 )
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($PackageDir)) { $PackageDir = $PSScriptRoot }
 $dir = (Get-Item -LiteralPath $InstallDir).FullName
 $pkg = (Get-Item -LiteralPath $PackageDir).FullName
 if ($dir -eq $pkg) { throw 'Extract the package into a separate folder.' }

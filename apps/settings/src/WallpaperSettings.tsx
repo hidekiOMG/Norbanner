@@ -52,13 +52,14 @@ export function AnimatedWallpaper({ t, config, change }: Props) {
 /** Where the launcher's `>wallpaper` looks, and whether it has been chosen. */
 export function WallpaperFolderCard({ t, config, change }: Props) {
   const configured = config.paths.wallpaperDir;
+  const disabled = !configured && !!config.paths.wallpaperDefaultDisabled;
   const [folder, setFolder] = useState<WallpaperFolder | null>(null);
   useEffect(() => {
     let alive = true;
-    wallpaperFolder(configured).then((found) => { if (alive) setFolder(found); }).catch(() => {});
+    if (!disabled) wallpaperFolder(configured).then((found) => { if (alive) setFolder(found); }).catch(() => {});
     return () => { alive = false; };
-  }, [configured]);
-  const text = !folder ? "…"
+  }, [configured, disabled]);
+  const text = disabled ? t.hotkeyNone : !folder ? "…"
     : (folder.kind === "chosen" ? t.folderFiles : folder.kind === "missing" ? t.folderMissing : t.folderUnset)
       .replace("{path}", folder.path).replace("{count}", String(folder.count));
   const dirs = config.paths.wallpaperDirs ?? [];
@@ -69,7 +70,7 @@ export function WallpaperFolderCard({ t, config, change }: Props) {
   };
   const remove = (path: string, file: boolean) => {
     if (file) change({ paths: { wallpaperFiles: files.filter((p) => p !== path) } });
-    else if (path === configured) change({ paths: { wallpaperDir: dirs[0] ?? "", wallpaperDirs: dirs.slice(1) } });
+    else if (path === configured) change({ paths: { wallpaperDir: dirs[0] ?? "", wallpaperDirs: dirs.slice(1), wallpaperDefaultDisabled: dirs.length === 0 || config.paths.wallpaperDefaultDisabled } });
     else change({ paths: { wallpaperDirs: dirs.filter((p) => p !== path) } });
   };
   const source = (path: string, file: boolean) => <div key={path} className="folder-actions">
@@ -83,8 +84,10 @@ export function WallpaperFolderCard({ t, config, change }: Props) {
     <div className="folder-status" data-kind={folder?.kind} role="status">{text}</div>
     <div className="folder-actions">
       {configured ? <button type="button" className="text-link" onClick={() => remove(configured, false)}>
-        {dirs.length ? t.wallpaperAnimatedOff : t.folderDefault}
-      </button> : null}
+        {t.wallpaperAnimatedOff}
+      </button> : <button type="button" className="text-link" onClick={() => change({ paths: { wallpaperDefaultDisabled: !disabled } })}>
+        {disabled ? t.folderDefault : t.wallpaperAnimatedOff}
+      </button>}
       <button type="button" className="tonal-button"
         onClick={() => { pickFolder().then((path) => { if (path) add(path); }).catch(() => {}); }}>
         + {t.folderChoose}

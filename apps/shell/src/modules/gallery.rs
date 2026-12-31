@@ -20,7 +20,7 @@ use norbanner_shell::{
 
 use super::launcher::{Item, Kind, LauncherState};
 use crate::{
-    actions::Action,
+    actions::{Action, WallpaperLibraryEdit},
     icons,
     render::paint::{TextStyle, forget_image},
     state,
@@ -30,6 +30,7 @@ use crate::{
 
 pub const COLUMNS: usize = 4;
 pub const ROWS: usize = 3;
+pub const SOURCE_ROWS: usize = 7;
 const SHOWN: usize = COLUMNS * ROWS;
 /// Rows over and under the ones shown whose pictures are read ahead.
 const AHEAD: usize = 2;
@@ -48,6 +49,7 @@ pub struct Gallery {
     pub folder: Folder,
     configured: norbanner_config::Paths,
     pub animated: bool,
+    pub managing: bool,
     files: Vec<PathBuf>,
     /// The wallpaper on the desktop now, marked in the grid.
     pub current: Option<PathBuf>,
@@ -73,20 +75,90 @@ fn same_file(a: &Path, b: &Path) -> bool {
     a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
 }
 
-/// Keep the original folder first, then additional folders and loose files.
-/// Only paths are collected here. Previews and playback stay lazy.
+pub fn path_key(p: &str) -> String {
+    p.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+/// Resolve the legacy default only until the user removes it.
+pub fn primary_folder(paths: &norbanner_config::Paths) -> Folder {
+    if paths.wallpaper_dir.is_empty() && paths.wallpaper_default_disabled {
+        Folder::None
+    } else {
+        wallpaper::folder(&paths.wallpaper_dir)
+    }
+}
+
+/// Collect paths only. Hidden entries stay off both tabs and next-wallpaper.
 pub fn library(config: &Config) -> (Folder, Vec<PathBuf>) {
     let paths = &config.paths;
-    let folder = wallpaper::folder(&paths.wallpaper_dir);
+    let folder = primary_folder(paths);
     let mut files = folder.path().map(wallpaper::list).unwrap_or_default();
     for dir in &paths.wallpaper_dirs {
         files.extend(wallpaper::list(Path::new(dir)));
     }
     files.extend(paths.wallpaper_files.iter().map(PathBuf::from)
-        .filter(|p| media(p).is_some() && p.is_file()));
+        .filter(|p| media(p).is_some()));
     let mut seen = std::collections::HashSet::new();
-    files.retain(|p| seen.insert(p.to_string_lossy().replace('/', "\\").to_lowercase()));
+    let hidden: std::collections::HashSet<_> = paths.wallpaper_hidden.iter().map(|p| path_key(p)).collect();
+    files.retain(|p| {
+        let key = path_key(&p.to_string_lossy());
+        !hidden.contains(&key) && p.is_file() && seen.insert(key)
+    });
     (folder, files)
+}
+
+/// These commands change only library references; never filesystem media.
+pub fn edit_sources(paths: &mut norbanner_config::Paths, edit: &WallpaperLibraryEdit) {
+    use WallpaperLibraryEdit::*;
+    match edit {
+        DefaultFolder(on) => {
+            if paths.wallpaper_dir.is_empty() {
+                paths.wallpaper_default_disabled = !on;
+            }
+        }
+        RemoveFolder(path) => {
+            let key = path_key(path);
+            if path_key(&paths.wallpaper_dir) == key {
+                paths.wallpaper_dir.clear();
+                if !paths.wallpaper_dirs.is_empty() {
+                    paths.wallpaper_dir = paths.wallpaper_dirs.remove(0);
+                } else {
+                    paths.wallpaper_default_disabled = true;
+                }
+            }
+            paths.wallpaper_dirs.retain(|p| path_key(p) != key);
+        }
+        RemoveFile(path) => {
+            let key = path_key(path);
+            paths.wallpaper_files.retain(|p| path_key(p) != key);
+        }
+        Hide(path) => {
+            let key = path_key(path);
+            if !paths.wallpaper_hidden.iter().any(|p| path_key(p) == key) {
+                paths.wallpaper_hidden.push(path.clone());
+            }
+        }
+        Restore(path) => {
+            let key = path_key(path);
+            paths.wallpaper_hidden.retain(|p| path_key(p) != key);
+        }
+    }
+    // Do not keep names of hidden media from removed sources. Independently
+    // registered files, including those in another source, stay registered.
+    if matches!(edit, RemoveFolder(_) | RemoveFile(_) | DefaultFolder(false)) {
+        let mut folders = paths.wallpaper_dirs.clone();
+        if let Some(path) = primary_folder(paths).path() {
+            folders.push(path.to_string_lossy().into_owned());
+        } else if !paths.wallpaper_dir.is_empty() {
+            folders.push(paths.wallpaper_dir.clone());
+        }
+        let files: std::collections::HashSet<_> = paths.wallpaper_files.iter().map(|p| path_key(p)).collect();
+        let folders: std::collections::HashSet<_> = folders.iter().map(|p| path_key(p)).collect();
+        paths.wallpaper_hidden.retain(|p| {
+            files.contains(&path_key(p)) ||
+            Path::new(p).parent().is_some_and(|parent| folders.contains(&path_key(&parent.to_string_lossy())))
+        });
+    }
 }
 
 fn initial_tab(files: &[PathBuf], live: bool) -> bool {
@@ -103,6 +175,7 @@ impl Gallery {
             folder,
             configured: config.paths.clone(),
             animated: initial_tab(&files, !live.is_empty()),
+            managing: false,
             files,
             current: if live.is_empty() {
                 wallpaper::current()
@@ -153,6 +226,9 @@ impl Gallery {
 
     /// Keep both source buttons available even when a tab is empty.
     pub fn items(&self, filter: &str) -> Vec<Item> {
+        if self.managing {
+            return self.source_items(filter);
+        }
         let query = fuzzy::fold(filter.trim());
         self.files
             .iter()
@@ -172,6 +248,38 @@ impl Gallery {
                 })
             })
             .collect()
+    }
+
+    fn source_items(&self, filter: &str) -> Vec<Item> {
+        use WallpaperLibraryEdit::*;
+        let query = fuzzy::fold(filter.trim());
+        let p = &self.configured;
+        let mut rows = Vec::new();
+        let mut add = |label: &str, path: &str, glyph, edit| {
+            let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.is_empty()).unwrap_or_else(|| label.to_owned());
+            let detail = if path.is_empty() { label.to_owned() } else { format!("{label} · {path}") };
+            if fuzzy::score(&query, &fuzzy::fold(&format!("{name} {detail}"))).is_some() {
+                rows.push(Item { kind: Kind::Run(Action::EditWallpaperLibrary(edit)), title: name,
+                    subtitle: detail, glyph, tag: "", group: 0 });
+            }
+        };
+        if p.wallpaper_dir.is_empty() {
+            let path = self.folder.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            add(word("wall_default_folder"), &path, icons::FOLDER, DefaultFolder(p.wallpaper_default_disabled));
+        } else {
+            add(word("wall_source_folder"), &p.wallpaper_dir, icons::FOLDER, RemoveFolder(p.wallpaper_dir.clone()));
+        }
+        for path in &p.wallpaper_dirs {
+            add(word("wall_source_folder"), path, icons::FOLDER, RemoveFolder(path.clone()));
+        }
+        for path in &p.wallpaper_files {
+            add(word("wall_source_file"), path, icons::IMAGE, RemoveFile(path.clone()));
+        }
+        for path in &p.wallpaper_hidden {
+            add(word("wall_source_hidden"), path, icons::IMAGE, Restore(path.clone()));
+        }
+        rows
     }
 
     /// Where among `items` the wallpaper set now is.
@@ -204,6 +312,7 @@ impl Gallery {
     /// nearest first; they are marked as loading, and the far ones let go.
     /// None while the last ones asked for are still being read.
     pub fn wanted(&mut self, items: &[Item], first: usize) -> Vec<PathBuf> {
+        if self.managing { return Vec::new(); }
         let keep = first.saturating_sub(KEPT * COLUMNS)..first + SHOWN + KEPT * COLUMNS;
         if self.thumbs.len() > keep.len() {
             let near: std::collections::HashSet<&Path> = items
@@ -289,7 +398,7 @@ pub fn height(d: f32) -> f32 {
     (HEADER + ROWS as f32 * (CARD_H + GAP)) * d
 }
 
-const HEADER: f32 = 66.0;
+const HEADER: f32 = 78.0;
 const CARD_H: f32 = 112.0;
 const GAP: f32 = 10.0;
 
@@ -300,13 +409,17 @@ pub fn draw(ui: &mut Ui, area: Rect, d: f32, launcher: &LauncherState, gallery: 
     let selected = launcher.items.get(launcher.selected).and_then(path_of);
     header(
         ui,
-        Rect::new(area.x, area.y, area.w, 28.0 * d),
+        Rect::new(area.x, area.y + 8.0 * d, area.w, 28.0 * d),
         d,
         launcher,
         gallery,
         selected,
     );
     let grid = Rect::new(area.x, area.y + HEADER * d, area.w, area.h - HEADER * d);
+    if gallery.managing {
+        draw_sources(ui, grid, d, launcher);
+        return;
+    }
     if launcher.items.is_empty() {
         ui.p.text(
             text().no_results,
@@ -366,17 +479,14 @@ fn header(
     let mut x = r.x;
     let cell = (r.w - 4.0 * gap) / 5.0;
     for (label, active, action) in [
-        ("wall_stills", !gallery.animated, Action::FilterWallpapers(false)),
-        ("wall_motion", gallery.animated, Action::FilterWallpapers(true)),
-        ("wall_stop", false, Action::StopLiveWallpaper),
+        ("wall_stills", !gallery.managing && !gallery.animated, Action::FilterWallpapers(false)),
+        ("wall_motion", !gallery.managing && gallery.animated, Action::FilterWallpapers(true)),
+        ("wall_sources", gallery.managing, Action::ManageWallpaperSources(!gallery.managing)),
         ("wall_files", false, Action::AddWallpaperFiles),
         ("wall_folder_add", false, Action::ChooseWallpaperFolder),
     ] {
         let button = Rect::new(x, r.y, cell, r.h);
         x += cell + gap;
-        if label == "wall_stop" && ui.config.desktop.live_wallpaper.is_empty() {
-            continue;
-        }
         let ink = if active { pal.on_primary } else { pal.primary };
         let fill = if active { pal.primary } else { pal.primary.with_alpha(0.12) };
         ui.p.rect(button, r.h / 2.0, fill);
@@ -392,9 +502,21 @@ fn header(
     let (cw, _) = ui.p.measure(&count, style);
     let count_r = Rect::new(r.right() - cw - 10.0 * d, r.y, cw + 6.0 * d, r.h);
     ui.p.text(&count, count_r, style, pal.on_surface_variant);
+    let mut note_end = count_r.x;
+    if !gallery.managing && !ui.config.desktop.live_wallpaper.is_empty() {
+        let label = word("wall_stop");
+        let (w, _) = ui.p.measure(label, style);
+        let stop = Rect::new(note_end - w - 24.0 * d, r.y, w + 16.0 * d, r.h);
+        ui.p.rect(stop, r.h / 2.0, pal.primary.with_alpha(0.12));
+        ui.button(stop, r.h / 2.0, pal.primary, Action::StopLiveWallpaper);
+        ui.p.text(label, stop, style.center(), pal.primary);
+        note_end = stop.x;
+    }
     // What the user should know, the most pressing first.
     let moves = selected.and_then(media).is_some_and(Media::moves);
-    let (note, ink) = if ui.state.engine {
+    let (note, ink) = if gallery.managing {
+        (word("wall_source_hint").to_owned(), pal.on_surface_variant)
+    } else if ui.state.engine {
         (word("wall_engine").to_string(), pal.error)
     } else if moves && !ui.config.desktop.enabled {
         (word("wall_needs_desktop").to_string(), pal.error)
@@ -405,16 +527,54 @@ fn header(
     } else if moves {
         (word("wall_plays").to_string(), pal.on_surface_variant)
     } else {
-        let name = selected.and_then(Path::parent).and_then(Path::file_name)
-            .map_or_else(|| word("wall_library").to_owned(), |n| n.to_string_lossy().into_owned());
-        (name, pal.on_surface)
+        (word("wall_source_right_click").to_owned(), pal.on_surface_variant)
     };
     ui.p.text(
         &note,
-        Rect::new(r.x + 2.0 * d, r.y, count_r.x - r.x - 12.0 * d, r.h),
+        Rect::new(r.x + 2.0 * d, r.y, (note_end - r.x - 12.0 * d).max(1.0), r.h),
         style,
         ink,
     );
+}
+
+fn draw_sources(ui: &mut Ui, area: Rect, d: f32, launcher: &LauncherState) {
+    use WallpaperLibraryEdit::*;
+    let p = *ui.pal;
+    let t = *ui.t;
+    let height = area.h / SOURCE_ROWS as f32;
+    let gap = 6.0 * d;
+    let first = launcher.first;
+    if launcher.items.is_empty() {
+        ui.p.text(text().no_results, Rect::new(area.x, area.y, area.w, height),
+            TextStyle::new(t.font.normal).center(), p.on_surface_variant);
+    }
+    for (n, item) in launcher.items.iter().skip(first).take(SOURCE_ROWS).enumerate() {
+        let row = Rect::new(area.x, area.y + n as f32 * height, area.w - 10.0*d, height-gap);
+        let at = first+n;
+        let selected = at == launcher.selected;
+        ui.p.rect(row, t.rounding.small, if selected { p.primary.with_alpha(0.17) } else { p.surface_container_high.with_alpha(0.56) });
+        let action = match &item.kind {
+            Kind::Run(Action::EditWallpaperLibrary(edit)) => match edit {
+                DefaultFolder(true) => word("wall_source_enable"),
+                Restore(_) => word("wall_source_restore"),
+                _ => word("wall_source_remove"),
+            },
+            _ => continue,
+        };
+        let style = TextStyle::new(t.font.small).weight(600.0);
+        let (w, _) = ui.p.measure(action, style);
+        let button = Rect::new(row.right() - w - 28.0*d, row.y + 7.0*d, w + 20.0*d, row.h - 14.0*d);
+        ui.p.icon(item.glyph, row.x + 18.0*d, row.center().1, 20.0*d, 1.0, p.on_surface_variant);
+        let x = row.x + 38.0*d;
+        let width = (button.x - x - 8.0*d).max(1.0);
+        ui.p.text(&item.title, Rect::new(x, row.y, width, row.h*0.52), style, p.on_surface);
+        ui.p.text(&item.subtitle, Rect::new(x, row.y+row.h*0.48, width, row.h*0.48),
+            TextStyle::new(t.font.smaller), p.on_surface_variant);
+        ui.p.rect(button, button.h / 2.0, p.primary.with_alpha(0.13));
+        ui.button(button, button.h / 2.0, p.primary, Action::LauncherRun(at));
+        ui.p.text(action, button, style.center(), p.primary);
+    }
+    super::launcher::scroll_mark(ui, area, first, SOURCE_ROWS, launcher.items.len());
 }
 
 fn draw_card(ui: &mut Ui, card: Rect, d: f32, gallery: &Gallery, item: &Item, selected: bool) {
@@ -532,6 +692,7 @@ mod tests {
             folder: Folder::Chosen(PathBuf::from("C:/walls")),
             configured: Default::default(),
             animated: false,
+            managing: false,
             files: (0..count)
                 .map(|i| PathBuf::from(format!("C:/walls/wall-{i:03}.jpg")))
                 .collect(),
@@ -612,6 +773,47 @@ mod tests {
             assert!(items.is_empty());
             assert!(gallery.notice().is_some());
         }
+    }
+
+    #[test]
+    fn gallery_sources_remove_hide_restore_without_touching_disk() -> std::io::Result<()> {
+        use WallpaperLibraryEdit::*;
+        let root = std::env::temp_dir().join(format!("mewons-sources-{}", std::process::id()));
+        let a = root.join("personal");
+        let b = root.join("wallpapers");
+        std::fs::create_dir_all(&a)?;
+        std::fs::create_dir_all(&b)?;
+        let image = a.join("personal.png");
+        let movie = a.join("personal.mp4");
+        let wall = b.join("wall.png");
+        for p in [&image, &movie, &wall] { std::fs::write(p, b"x")?; }
+        let as_string = |p: &Path| p.to_string_lossy().into_owned();
+        let mut config = Config::default();
+        config.paths.wallpaper_dir = as_string(&a);
+        config.paths.wallpaper_dirs.push(as_string(&b));
+        assert_eq!(library(&config).1.len(), 3);
+        edit_sources(&mut config.paths, &Hide(as_string(&image)));
+        assert_eq!(library(&config).1.len(), 2);
+        let mut gallery = Gallery::open(&config);
+        gallery.managing = true;
+        assert_eq!(gallery.items("").len(), 3);
+        assert!(gallery.wanted(&gallery.items(""), 0).is_empty());
+        edit_sources(&mut config.paths, &Restore(as_string(&image)));
+        assert_eq!(library(&config).1.len(), 3);
+        edit_sources(&mut config.paths, &Hide(as_string(&movie)));
+        edit_sources(&mut config.paths, &RemoveFolder(as_string(&a)));
+        assert_eq!(config.paths.wallpaper_dir, as_string(&b));
+        assert!(config.paths.wallpaper_hidden.is_empty());
+        assert_eq!(library(&config).1, vec![wall.clone()]);
+        edit_sources(&mut config.paths, &RemoveFolder(as_string(&b)));
+        assert!(config.paths.wallpaper_default_disabled);
+        assert!(library(&config).1.is_empty());
+        config.paths.wallpaper_files.push(as_string(&image));
+        assert_eq!(library(&config).1, vec![image.clone()]);
+        edit_sources(&mut config.paths, &RemoveFile(as_string(&image)));
+        assert!(library(&config).1.is_empty());
+        assert!(image.is_file() && movie.is_file() && wall.is_file());
+        std::fs::remove_dir_all(root)
     }
 
     #[test]

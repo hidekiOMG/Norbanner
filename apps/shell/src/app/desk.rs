@@ -41,7 +41,7 @@ impl Drop for ComApartment {
 }
 
 const COLORS: [&str; 4] = ["primary", "secondary", "tertiary", "#ffffff"];
-const BACKGROUNDS: [&str; 4] = ["glass", "liquid", "solid", "none"];
+const BACKGROUNDS: [&str; 5] = ["glass", "liquid", "solid", "none", "background_auto"];
 /// Icons of the widget kinds, in `widgets::KINDS` order.
 const WIDGET_GLYPHS: [char; widgets::KINDS.len()] = [
     crate::icons::SCHEDULE,
@@ -1637,7 +1637,7 @@ impl App {
             BACKGROUNDS
                 .iter()
                 .enumerate()
-                .map(|(n, b)| Entry::Check(400 + n as u32, word(b).into(), widget.background == *b))
+                .map(|(n, b)| Entry::Check(400 + n as u32, word(b).into(), widget.background_choice() == *b))
                 .collect(),
         ));
         if matches!(widget.kind.as_str(), "clock" | "lyrics") {
@@ -1784,7 +1784,7 @@ impl App {
                     }
                     4 => {
                         if let Some(b) = BACKGROUNDS.get(k) {
-                            w.background = (*b).to_string();
+                            w.set_background_choice(b);
                         }
                     }
                     5 => {
@@ -2167,7 +2167,7 @@ impl App {
             }
             Desk::SetBackground(index, background) => {
                 if let Some(w) = self.config.desktop.widgets.get_mut(index) {
-                    w.background = background;
+                    w.set_background_choice(&background);
                     self.save_desktop();
                 }
             }

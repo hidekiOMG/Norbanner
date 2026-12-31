@@ -1744,7 +1744,7 @@ pub struct App {
     /// The picture being set in Windows now: shown before it answers.
     wall_setting: Option<PathBuf>,
     /// Search, tab and cursor to restore on cancellation. Also guards reentry.
-    wallpaper_picker: Option<(String, bool, usize, usize)>,
+    wallpaper_picker: Option<(String, bool, bool, usize, usize)>,
     /// Since when the wallpaper's picture is being read.
     wall_reading: Option<Instant>,
     /// Whether liquid glass was on when the colours were last worked out.
@@ -3973,6 +3973,15 @@ impl App {
                                 from_launcher = true;
                                 (id.clone(), Vec::new())
                             }
+                            Kind::Run(Action::SetWallpaper(path)) => {
+                                let path = path.to_string_lossy().into_owned();
+                                let (owner, left, top) = (screen.hwnd, screen.rect.left, screen.rect.top);
+                                let items = [Some((1, strings::word("wall_source_hide")))];
+                                if crate::menu::show(self.menu_ctx(), owner, left+x, top+y, &items) == Some(1) {
+                                    self.perform(Action::EditWallpaperLibrary(crate::actions::WallpaperLibraryEdit::Hide(path)));
+                                }
+                                return;
+                            }
                             _ => return,
                         },
                         None => return,
@@ -5619,6 +5628,7 @@ impl App {
                             | Action::NextWallpaper
                             | Action::StopLiveWallpaper
                             | Action::SetWallpaper(_)
+                            | Action::EditWallpaperLibrary(_)
                     );
                     if !stays && !matches!(action, Action::CopyText(_) | Action::Launch(_)) {
                         self.close_keyboard_drawers();
@@ -6303,12 +6313,29 @@ impl App {
             Action::ChooseWallpaperFolder => self.pick_wallpaper_sources(crate::picker::WallpaperPick::Folders),
             Action::AddWallpaperFiles => self.pick_wallpaper_sources(crate::picker::WallpaperPick::Files),
             Action::FilterWallpapers(animated) => {
-                if let Some(gallery) = &mut self.launcher.gallery && gallery.animated != animated {
+                if let Some(gallery) = &mut self.launcher.gallery && (gallery.animated != animated || gallery.managing) {
+                    if gallery.managing {
+                        self.launcher.query = format!("{}wallpaper ", self.config.launcher.action_prefix);
+                    }
                     gallery.animated = animated;
+                    gallery.managing = false;
                     self.launcher.selected = 0;
                     self.launcher.first = 0;
                     self.refresh_launcher();
                 }
+            }
+            Action::ManageWallpaperSources(managing) => {
+                if let Some(gallery) = &mut self.launcher.gallery {
+                    gallery.managing = managing;
+                    self.launcher.query = format!("{}wallpaper ", self.config.launcher.action_prefix);
+                    self.launcher.selected = 0;
+                    self.launcher.first = 0;
+                    self.refresh_launcher();
+                }
+            }
+            Action::EditWallpaperLibrary(edit) => {
+                self.save_config(|c| crate::modules::gallery::edit_sources(&mut c.paths, &edit));
+                self.refresh_launcher();
             }
             Action::ToggleDesktopIcons => {
                 let on = !self.config.desktop.icons;
@@ -7390,7 +7417,7 @@ impl App {
         let launcher_open = self.screens.iter().any(|s| s.launcher.wanted);
         let session_open = self.screens.iter().any(|s| s.session.wanted);
         let gallery = self.launcher.in_gallery();
-        let row = crate::modules::gallery::COLUMNS as i32;
+        let row = self.launcher.gallery_grid().map_or(1, |(c, _)| c) as i32;
         let vk = windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY(vk);
         if self.screens.iter().any(|s| s.wifi.wanted) && self.wifi_key(vk, ctrl) {
             return;

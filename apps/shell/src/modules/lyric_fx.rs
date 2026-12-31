@@ -372,7 +372,7 @@ pub fn widget(
     let time = clock(ui);
     // The cover's turning colours over the widget's card; nothing at all
     // when the widget has no background, nor over liquid glass.
-    if !matches!(background, "none" | "liquid") {
+    if background == "glass" {
         backdrop(ui, card, radius, time);
     }
     let ink = Ink {

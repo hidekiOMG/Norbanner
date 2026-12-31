@@ -30,13 +30,18 @@ use crate::{
 const HANDOVER: Duration = Duration::from_secs(3);
 
 fn add_sources(paths: &mut norbanner_config::Paths, folder: bool, picked: &[String]) {
+    use crate::modules::gallery::path_key;
+    if !folder {
+        let keys: std::collections::HashSet<_> = picked.iter().map(|p| path_key(p)).collect();
+        paths.wallpaper_hidden.retain(|p| !keys.contains(&path_key(p)));
+    }
     let existing = if folder { &mut paths.wallpaper_dirs } else { &mut paths.wallpaper_files };
-    let mut known: std::collections::HashSet<_> = existing.iter().map(|p| p.to_lowercase()).collect();
+    let mut known: std::collections::HashSet<_> = existing.iter().map(|p| path_key(p)).collect();
     if folder {
-        known.insert(paths.wallpaper_dir.to_lowercase());
+        known.insert(path_key(&paths.wallpaper_dir));
     }
     for path in picked {
-        if path.is_empty() || !known.insert(path.to_lowercase()) {
+        if path.is_empty() || !known.insert(path_key(path)) {
             continue;
         }
         if folder && paths.wallpaper_dir.is_empty() {
@@ -329,6 +334,7 @@ impl App {
         self.wallpaper_picker = Some((
             self.launcher.query.clone(),
             self.launcher.gallery.as_ref().is_some_and(|g| g.animated),
+            self.launcher.gallery.as_ref().is_some_and(|g| g.managing),
             self.launcher.selected,
             self.launcher.first,
         ));
@@ -358,7 +364,7 @@ impl App {
     }
 
     pub(super) fn wallpaper_picked(&mut self, pick: WallpaperPick, result: Option<Vec<String>>) {
-        let Some((query, animated, selected, first)) = self.wallpaper_picker.take() else { return };
+        let Some((query, animated, managing, selected, first)) = self.wallpaper_picker.take() else { return };
         let failed = result.is_none();
         let picked = result.unwrap_or_default();
         if pick == WallpaperPick::PlayVideo {
@@ -387,6 +393,7 @@ impl App {
                 self.launcher.selected = selected;
                 self.launcher.first = first;
                 gallery.animated = animated;
+                gallery.managing = managing;
             }
             self.launcher.gallery = Some(gallery);
             self.refresh_launcher();

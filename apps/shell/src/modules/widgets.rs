@@ -503,10 +503,14 @@ fn draw_one(
         w_ui.p.begin_tilt(r, widget.tilt, widget.tilt_y)
     };
     // Paper notes are their own card.
-    let paper = (widget.kind == "notes" && matches!(widget.style.as_str(), "list" | "sticky"))
-        // The drip card is its own melting shape.
-        || (widget.kind == "music" && widget.style == "drip");
-    if !paper {
+    let paper = widget.native_material()
+        && widget.kind == "notes" && matches!(widget.style.as_str(), "list" | "sticky");
+    let drip = widget.kind == "music" && widget.style == "drip";
+    if drip {
+        if !widget.native_material() {
+            card(&mut w_ui, widget, crate::modules::drip::card_of(r), bounds);
+        }
+    } else if !paper {
         card(&mut w_ui, widget, r, bounds);
     }
     let inner = r.inset(w_ui.t.padding.large);
@@ -1057,12 +1061,10 @@ fn desk_icon(ui: &mut Ui, icon: &DeskIcon, r: Rect, amount: f32) {
 fn card(ui: &mut Ui, widget: &Widget, r: Rect, bounds: Rect) {
     let radius = ui.t.rounding.extra_large;
     let p = *ui.pal;
-    match widget.background.as_str() {
+    match widget.effective_background(ui.p.glass.is_some()) {
         "none" => {}
-        // The theme's own glass takes every card.
-        _ if ui.p.glass.is_some() => liquid_glass(ui, r, radius, bounds),
         "liquid" => liquid_glass(ui, r, radius, bounds),
-        "solid" => ui.p.rect(r, radius, p.surface_container.fade(0.92)),
+        "solid" => ui.p.rect(r, radius, p.surface_container.with_alpha(1.0)),
         _ => {
             match still_backdrop(ui) {
                 Some((generation, image)) => {
@@ -2094,26 +2096,34 @@ fn music_record(ui: &mut Ui, widget: &Widget, card: Rect, r: Rect) {
 /// the title in large capitals, the artist and the controls sit on it.
 fn music_front(ui: &mut Ui, widget: &Widget, card: Rect, r: Rect) {
     let radius = ui.t.rounding.extra_large;
-    music_front_at(ui, widget, card, r, radius);
+    music_front_content(ui, widget, card, r, radius, widget.native_material());
 }
 
 /// The front style at a card of corner `radius` (the dashboard's are
 /// rounder than widgets').
 pub(crate) fn music_front_at(ui: &mut Ui, widget: &Widget, card: Rect, r: Rect, radius: f32) {
+    music_front_content(ui, widget, card, r, radius, true);
+}
+
+fn music_front_content(ui: &mut Ui, widget: &Widget, card: Rect, r: Rect, radius: f32, native: bool) {
     let t = *ui.t;
     let (main, on_main, _) = accent(ui, widget);
     let track = ui.state.media.clone();
     let track = track.as_ref();
     let (title, artist) = title_and_artist(track);
-    let white = |a: f32| Color::rgba(1.0, 1.0, 1.0, a);
+    let ink = if native { Color::rgba(1.0, 1.0, 1.0, 1.0) } else { ui.pal.on_surface };
+    let white = |a: f32| ink.with_alpha(a);
     let black = |a: f32| Color::rgba(0.0, 0.0, 0.0, a);
-    cover_art(ui, track, card, radius, main);
-    ui.p.rect_vgradient(
-        Rect::new(card.x, card.y + card.h * 0.3, card.w, card.h * 0.7),
-        radius,
-        black(0.0),
-        black(0.66),
-    );
+    if native {
+        cover_art(ui, track, card, radius, main);
+        ui.p.rect_vgradient(
+            Rect::new(card.x, card.y + card.h * 0.3, card.w, card.h * 0.7),
+            radius, black(0.0), black(0.66),
+        );
+    } else if widget.shows("cover") {
+        let side = r.w.min(r.h) * 0.27;
+        cover_art(ui, track, Rect::new(r.x, r.y, side, side), radius.min(side * 0.15), main);
+    }
     let controls_h = if widget.shows("controls") {
         (r.w * 0.14).clamp(30.0, 42.0)
     } else {
@@ -2159,7 +2169,7 @@ pub(crate) fn music_front_at(ui: &mut Ui, widget: &Widget, card: Rect, r: Rect, 
         let h = lines * size * 1.4;
         let at = Rect::new(r.x, bottom - h, r.w, h);
         let shade = Rect::new(at.x + 1.0, at.y + 2.0, at.w, at.h);
-        ui.p.text(&upper, shade, style, black(0.35));
+        if native { ui.p.text(&upper, shade, style, black(0.35)); }
         ui.p.text(&upper, at, style, white(1.0));
     }
     if controls_h > 0.0 {
@@ -2182,8 +2192,19 @@ fn music_drip(ui: &mut Ui, widget: &Widget, card: Rect) {
     let track = ui.state.media.clone();
     let track = track.as_ref();
     let cover = widget.shows("cover").then(|| art_key(track));
-    let body = crate::modules::drip::body(ui, widget, card, main, cover);
-    let white = |a: f32| Color::rgba(1.0, 1.0, 1.0, a);
+    let native = widget.native_material();
+    let body = if native {
+        crate::modules::drip::body(ui, widget, card, main, cover)
+    } else {
+        let body = crate::modules::drip::card_of(card);
+        if widget.shows("cover") {
+            let side = body.w.min(body.h) * 0.34;
+            cover_art(ui, track, Rect::new(body.x + body.w * 0.085, body.y + body.w * 0.085, side, side), side * 0.12, main);
+        }
+        body
+    };
+    let ink = if native { Color::rgba(1.0, 1.0, 1.0, 1.0) } else { ui.pal.on_surface };
+    let white = |a: f32| ink.with_alpha(a);
     // Light of the glass' colour, for what is lit on it.
     let glow = Color::rgba(
         0.35 + main.r * 0.65,
@@ -2198,7 +2219,13 @@ fn music_drip(ui: &mut Ui, widget: &Widget, card: Rect) {
     let mut bottom = r.bottom();
     if widget.shows("controls") {
         let h = (r.w * 0.2).clamp(34.0, 76.0);
-        drip_controls(ui, track, Rect::new(r.x, bottom - h, r.w, h), glow);
+        let controls = Rect::new(r.x, bottom - h, r.w, h);
+        if native {
+            drip_controls(ui, track, controls, glow);
+        } else {
+            let (_, on_main, _) = accent(ui, widget);
+            trio(ui, track, controls, main, on_main, ink);
+        }
         bottom -= h + r.w * 0.05;
     }
     let (position, duration) = position_of(track);
@@ -2256,7 +2283,7 @@ fn music_drip(ui: &mut Ui, widget: &Widget, card: Rect) {
         let h = most * 1.35;
         let at = Rect::new(r.x, bottom - h, r.w, h);
         let shade = Rect::new(at.x, at.y + 1.5, at.w, at.h);
-        ui.p.text(&title, shade, style(size), Color::rgba(0.0, 0.0, 0.0, 0.5));
+        if native { ui.p.text(&title, shade, style(size), Color::rgba(0.0, 0.0, 0.0, 0.5)); }
         ui.p.text(&title, at, style(size), white(1.0));
     }
 }
@@ -2519,11 +2546,7 @@ fn lyrics(ui: &mut Ui, widget: &Widget, card: Rect, r: Rect) {
         p.on_surface = main;
         p.on_surface_variant = main;
     }
-    let backdrop = if widget.background != "none" && ui.p.glass.is_some() {
-        "liquid"
-    } else {
-        widget.background.as_str()
-    };
+    let backdrop = widget.effective_background(ui.p.glass.is_some());
     if widget.style == "beautiful"
         && super::lyric_fx::widget(
             ui,
@@ -2924,16 +2947,16 @@ fn transport(
     }
 }
 
-fn allows_cover_wash(background: &str, theme_glass: bool) -> bool {
-    !theme_glass && !matches!(background, "none" | "liquid")
+fn allows_cover_wash(background: &str) -> bool {
+    background == "glass"
 }
 
 #[test]
 fn gallery_lyrics_glass_keeps_only_the_lens() {
-    assert!(!allows_cover_wash("liquid", false));
-    assert!(!allows_cover_wash("none", false));
-    assert!(!allows_cover_wash("solid", true));
-    assert!(allows_cover_wash("solid", false));
+    assert!(!allows_cover_wash("liquid"));
+    assert!(!allows_cover_wash("none"));
+    assert!(!allows_cover_wash("solid"));
+    assert!(allows_cover_wash("glass"));
     assert_eq!(norbanner_config::parse_hex("#ffffff"), Some(0xffffff));
 }
 
@@ -2941,7 +2964,7 @@ fn gallery_lyrics_glass_keeps_only_the_lens() {
 /// shapes or letters), then the theme's surface over it so text reads.
 fn ambient_wash(ui: &mut Ui, widget: &Widget, card: Rect, amount: f32) {
     // A second album-colour surface would obscure the wallpaper lens.
-    if !allows_cover_wash(&widget.background, ui.p.glass.is_some()) {
+    if !allows_cover_wash(widget.effective_background(ui.p.glass.is_some())) {
         return;
     }
     let Some((id, wash)) = ui.state.ambient.clone() else {
@@ -3556,7 +3579,7 @@ fn notes(ui: &mut Ui, widget: &Widget, card: Rect, r: Rect, index: usize, view: 
 /// the others as cards that scroll sideways (the wheel). A card opens its
 /// note here; its × deletes it for good.
 fn note_strip(ui: &mut Ui, widget: &Widget, strip: Rect, index: usize) {
-    let light = matches!(widget.style.as_str(), "list" | "sticky");
+    let light = widget.native_material() && matches!(widget.style.as_str(), "list" | "sticky");
     let ink = if light {
         Color::rgba(0.22, 0.17, 0.12, 1.0)
     } else {
@@ -3727,9 +3750,11 @@ fn notes_list(ui: &mut Ui, widget: &Widget, card: Rect, r: Rect, shown: &str, em
     let (main, _, _) = accent(ui, widget);
     let radius = t.rounding.extra_large;
     let paper = Color::rgba(0.995, 0.965, 0.885, 0.97);
-    let ink = Color::rgba(0.33, 0.23, 0.15, 1.0);
-    ui.p.glow(card, radius, Color::rgba(0.0, 0.0, 0.0, 0.3), 10.0);
-    ui.p.rect(card, radius, paper);
+    let ink = if widget.native_material() {
+        ui.p.glow(card, radius, Color::rgba(0.0, 0.0, 0.0, 0.3), 10.0);
+        ui.p.rect(card, radius, paper);
+        Color::rgba(0.33, 0.23, 0.15, 1.0)
+    } else { ui.pal.on_surface };
     let face = note_face(widget, "Ink Free");
     let title_style = TextStyle::new(t.font.normal * 1.3).weight(700.0).face(face);
     let item_style = TextStyle::new(t.font.normal * 1.12)
@@ -3788,11 +3813,13 @@ fn notes_sticky(ui: &mut Ui, widget: &Widget, card: Rect, r: Rect, shown: &str, 
     let paper = main
         .mix(Color::rgba(1.0, 0.98, 0.9, 1.0), 0.55)
         .with_alpha(1.0);
-    let ink = Color::rgba(0.12, 0.1, 0.08, 0.9);
+    let native = widget.native_material();
+    let ink = if native { Color::rgba(0.12, 0.1, 0.08, 0.9) } else { ui.pal.on_surface };
     let (cx, cy) = card.center();
     let face = note_face(widget, "Ink Free").to_string();
     let hint = text().notes_hint;
     ui.p.rotated(-2.0, cx, cy, |painter| {
+        if native {
         painter.glow(
             Rect::new(card.x + 6.0, card.y + 10.0, card.w - 12.0, card.h - 8.0),
             6.0,
@@ -3811,6 +3838,7 @@ fn notes_sticky(ui: &mut Ui, widget: &Widget, card: Rect, r: Rect, shown: &str, 
         let tape = Rect::new(cx - 38.0, card.y - 9.0, 76.0, 20.0);
         painter.rect(tape, 2.0, Color::rgba(1.0, 1.0, 1.0, 0.45));
         painter.rect(tape.inset(1.0), 2.0, Color::rgba(0.9, 0.9, 0.85, 0.2));
+        }
         let area = Rect::new(r.x, r.y + t.spacing.medium, r.w, r.h - t.spacing.medium);
         let style = TextStyle::new(t.font.normal * 1.25)
             .weight(500.0)
@@ -4349,8 +4377,9 @@ fn palette_for(
 ) -> Palette {
     let (theme, other, dark) = palettes;
     let (dark_p, light_p) = if dark { (theme, other) } else { (other, theme) };
-    let on_wallpaper = matches!(widget.background.as_str(), "none" | "liquid");
-    if widget.kind == "lyrics" && widget.style == "beautiful" && !on_wallpaper {
+    let background = widget.effective_background(ui.p.glass.is_some());
+    let on_wallpaper = matches!(background, "none" | "liquid");
+    if widget.kind == "lyrics" && widget.style == "beautiful" && background == "glass" {
         // Beautiful lyrics darken their card: light letters always.
         return dark_p;
     }
@@ -4360,7 +4389,7 @@ fn palette_for(
     // What moves under it may be anything: the glass's veil is the theme's,
     // and with no card the letters are light, as the icons' names.
     if !crate::ui::still_wallpaper(ui.config, ui.state) {
-        return if widget.background == "liquid" {
+        return if background == "liquid" {
             theme
         } else {
             dark_p

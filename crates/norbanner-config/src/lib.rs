@@ -531,6 +531,10 @@ section!(Paths {
     /// Extra sources are references, never copies of the media.
     wallpaper_dirs: Vec<String> = Vec::new(),
     wallpaper_files: Vec<String> = Vec::new(),
+    /// Empty primary folder no longer falls back to Pictures after removal.
+    wallpaper_default_disabled: bool = false,
+    /// Explicitly hidden individual media, including members of folders.
+    wallpaper_hidden: Vec<String> = Vec::new(),
 });
 
 section!(
@@ -545,6 +549,9 @@ section!(
         color: String = "primary".into(),
         /// Card behind it: `glass` (frosted wallpaper), `solid` or `none`.
         background: String = "glass".into(),
+        /// Legacy glass widgets followed the global theme. Keep that
+        /// behavior until a specific background is selected.
+        background_follows_theme: bool = true,
         /// Which screen: 0 is the main one, then the others left to right.
         screen: u32 = 0,
         /// Top-left corner as a fraction of the screen (0–1), so widgets keep
@@ -715,7 +722,60 @@ pub const WIDGET_PARTS: &[(&str, &[(&str, bool)])] = &[
     ("lyrics", &[("title", true)]),
 ];
 
+#[test]
+fn widget_material_respects_explicit_choice_in_all_styles() {
+    let old: Widget = serde_json::from_str(r#"{"background":"glass"}"#).unwrap();
+    assert_eq!(old.background_choice(), "background_auto");
+    assert_eq!(old.effective_background(true), "liquid");
+    assert_eq!(old.effective_background(false), "glass");
+    for (kind, styles) in WIDGET_STYLES {
+        for style in *styles {
+            let mut w = Widget { kind: (*kind).into(), style: (*style).into(), ..Default::default() };
+            for choice in ["glass", "liquid", "solid", "none"] {
+                w.set_background_choice(choice);
+                let saved = serde_json::to_string(&w).unwrap();
+                let read: Widget = serde_json::from_str(&saved).unwrap();
+                assert!(!read.native_material());
+                assert_eq!(read.background_choice(), choice);
+                assert_eq!(read.effective_background(true), choice);
+                assert_eq!(read.effective_background(false), choice);
+            }
+            w.set_background_choice("background_auto");
+            assert!(w.native_material());
+            assert_eq!(w.effective_background(true), "liquid");
+        }
+    }
+    let old: Widget = serde_json::from_str(r#"{"background":"solid"}"#).unwrap();
+    assert_eq!(old.effective_background(true), "solid");
+}
+
 impl Widget {
+    /// Displayed choice, including the legacy theme-following behavior.
+    pub fn background_choice(&self) -> &str {
+        if self.background == "glass" && self.background_follows_theme {
+            "background_auto"
+        } else {
+            self.background.as_str()
+        }
+    }
+
+    pub fn set_background_choice(&mut self, choice: &str) {
+        self.background_follows_theme = choice == "background_auto";
+        self.background = if self.background_follows_theme { "glass" } else { choice }.to_owned();
+    }
+
+    pub fn effective_background(&self, global_liquid: bool) -> &str {
+        if self.background_choice() == "background_auto" {
+            if global_liquid { "liquid" } else { "glass" }
+        } else {
+            self.background_choice()
+        }
+    }
+
+    pub fn native_material(&self) -> bool {
+        self.background_choice() == "background_auto"
+    }
+
     /// Whether it goes behind the wallpaper's subject.
     #[must_use]
     pub fn in_depth(&self) -> bool {
