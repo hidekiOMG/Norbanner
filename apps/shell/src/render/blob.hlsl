@@ -216,6 +216,94 @@ float4 toned(float3 seen, float a, float clash, float carries, float bare, float
     return float4(surfaceColor.rgb * solid, solid) + result * (1.0 - solid);
 }
 
+// One material for frame, dock, drawers and standalone lenses. At 75%
+// the reference crystal has no extra solid fill; it retains its fine rim.
+float4 sharedGlass(float2 p, float d)
+{
+    bool refract = glass.z > 1.5;
+    float transparency = saturate(glass.w);
+    float strength = 1.0 - 0.45 * saturate((transparency - 0.75) / 0.25);
+    float fill = saturate(1.0 - transparency / 0.75);
+    float lone = liquidTint.w;
+    float hole = (inner.z > 0.0 && inner.w > 0.0) ? roundedBox(p, inner, params.x) : -1.0e4;
+    float dock = dockOwns(p, d) ? 1.0 : 0.0;
+    float panel = max(smoothstep(3.0, -3.0, hole) * drawn(p, d), carried(p, hole) * (1.0 - dock));
+    float corner = squareCorner(p);
+    float window = liquidHas.y * lerp(panel * (1.0 - dock), 1.0, lone) * (1.0 - corner);
+    float bezel = max(liquid.y, 1.0);
+    float x = saturate(-d / bezel);
+    float k = 1.0 - x;
+    float k4 = k*k*k*k;
+    float2 n = float2(0.0, 0.0);
+    float travel = 0.0;
+    [branch]
+    if (refract && x < 1.0)
+    {
+        float2 g = float2(field(p + float2(1.0, 0.0)) - field(p - float2(1.0, 0.0)),
+                          field(p + float2(0.0, 1.0)) - field(p - float2(0.0, 1.0)));
+        n = g / max(length(g), 1.0e-4);
+        float flank = max(1.0 - k4, 1.0e-3);
+        float slope = min(k*k*k / pow(flank, 0.75), 6.0);
+        float lean = slope / sqrt(1.0 + slope*slope);
+        travel = (pow(flank, 0.25)*bezel*0.5 + liquid.z) * tan(asin(lean) - asin(lean/1.5));
+    }
+    float3 seen = surfaceColor.rgb;
+    float picture = max(liquidHas.x, window);
+    [branch]
+    if (picture > 0.001)
+    {
+        if (!refract)
+        {
+            // Ordinary glass needs just a mip sample, no prism or multi-tap lens.
+            float lod = max(log2(max(liquid.w * 3.0, 1.0)) - 0.5, 0.0);
+            float3 wall = wallpaper.SampleLevel(linearClamp, p * cover.xy + cover.zw, lod).rgb;
+            float3 app = behind.SampleLevel(linearClamp, unframed(p, 4.0) * behindCover.xy + behindCover.zw, lod).rgb;
+            seen = lerp(wall, app, window);
+        }
+        else
+        {
+            float blur = liquid.w * lerp(0.3, 1.0, x) * strength;
+            if (travel > 0.75)
+            {
+                seen.r = through(p - n * travel * 0.94, blur, window).r;
+                seen.g = through(p - n * travel, blur, window).g;
+                seen.b = through(p - n * travel * 1.07, blur, window).b;
+            }
+            else seen = through(p, blur, window);
+            float grey = dot(seen, float3(0.2126, 0.7152, 0.0722));
+            seen = saturate(lerp(float3(grey, grey, grey), seen, 1.18));
+        }
+    }
+    float a = picture;
+    // The flat middle of a refractive pane is a real live hole, while its
+    // edges carry the refracted picture. A captured panel still shows its image.
+    if (refract)
+        a = max(window, liquidHas.x * max(corner, 1.0 - smoothstep(0.5, 1.0, x)));
+    bool dark = liquidTint.y > 0.5;
+    float luma = dot(seen, float3(0.2126, 0.7152, 0.0722));
+    float clash = dark ? smoothstep(0.2, 0.75, luma) : 1.0 - smoothstep(0.25, 0.8, luma);
+    // Do not veil every pane with a second dark surface. A modest scrim
+    // responds to contrast; only a real app behind a live menu needs more.
+    float reference = refract ? (0.04 + 0.18 * clash) : 0.45;
+    float appVeil = smoothstep(0.44, 0.68, liquidFrame.w);
+    float liveVeil = refract ? lerp(0.26, 0.42, appVeil) : lerp(0.45, 0.55, appVeil);
+    float tint = lerp(reference, liveVeil, 1.0 - picture) * strength;
+    tint = lerp(tint, 1.0, fill);
+    float4 result = float4(seen*a, a);
+    result = float4(surfaceColor.rgb*tint, tint) + result*(1.0-tint);
+    if (refract)
+    {
+        float facing = dot(n, normalize(float2(-0.55, -0.83)));
+        float edge = saturate(1.0 - abs(-d - 1.1)/1.3);
+        float glint = edge*(0.16+0.84*pow(abs(facing),2.5)*(facing>0.0?1.0:0.7));
+        float shine = saturate(glint*0.85+k4*(0.05+0.2*facing*facing))*strength*(1.0-fill);
+        result = float4(shine,shine,shine,shine)+result*(1.0-shine);
+        float shade = saturate(1.0-abs(x-0.35)/0.35)*0.08*strength*(1.0-fill);
+        result = float4(result.rgb*(1.0-shade),result.a+shade*(1.0-result.a));
+    }
+    return result;
+}
+
 // Liquid glass. A pane with a rounded (squircle) bevel: light entering the
 // bevel bends by Snell's law, so the picture behind is squeezed along the
 // edge and clear in the middle. Where nothing needs softening the middle is
@@ -223,6 +311,8 @@ float4 toned(float3 seen, float a, float clash, float carries, float bare, float
 // live. Premultiplied.
 float4 liquidGlass(float2 p, float d)
 {
+    [branch]
+    if (glass.z > 0.5) return sharedGlass(p, d);
     float bezel = max(liquid.y, 1.0);
     float x = saturate(-d / bezel);
     float2 n = float2(0.0, 0.0);

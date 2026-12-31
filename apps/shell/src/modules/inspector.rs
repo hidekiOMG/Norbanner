@@ -12,7 +12,7 @@ use norbanner_theme::Color;
 use crate::{
     actions::{Action, Desk, DeskList},
     icons,
-    modules::widgets::{DeskView, liquid_glass},
+    modules::widgets::{DeskView, system_card},
     render::paint::TextStyle,
     state,
     strings::{text, word},
@@ -126,8 +126,7 @@ pub fn draw(
     let height = (head + content + PAD).min(area.h);
     let panel = Rect::new(x, area.y, WIDTH, height);
     ui.p.glow(panel, 22.0, Color::rgba(0.0, 0.0, 0.0, 0.4), 16.0);
-    liquid_glass(ui, panel, 22.0, bounds);
-    ui.p.rect(panel, 22.0, p.surface_container.fade(0.86));
+    system_card(ui, panel, 22.0, bounds);
     // A press on the panel keeps the widget chosen.
     ui.click(panel, Action::Desk(Desk::Select(Some(index))));
     title(ui, panel, widget);
@@ -672,8 +671,7 @@ fn popup(
     };
     let r = Rect::new(select.x, y, select.w, h);
     ui.p.glow(r, 14.0, Color::rgba(0.0, 0.0, 0.0, 0.5), 14.0);
-    liquid_glass(ui, r, 14.0, bounds);
-    ui.p.rect(r, 14.0, p.surface_container_high.fade(0.96));
+    system_card(ui, r, 14.0, bounds);
     ui.p.outline(r, 14.0, 1.0, p.on_surface.with_alpha(0.12));
     // Between two choices nothing happens, and nothing under it answers.
     ui.click(r, Action::Desk(Desk::ScrollList(0)));

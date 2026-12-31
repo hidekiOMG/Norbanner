@@ -1469,7 +1469,8 @@ impl Screen {
         let lifecycle = state.overlay;
         let visibility = lifecycle.map_or(1.0, |o| o.shell_visibility(now));
         let transparency = &config.appearance.transparency;
-        let surface_alpha = if transparency.enabled {
+        let unified = config.theme.material.is_some();
+        let surface_alpha = if unified { 1.0 } else if transparency.enabled {
             transparency.base
         } else {
             1.0
@@ -1484,7 +1485,14 @@ impl Screen {
             look.wallpaper =
                 gpu.wallpaper_picture(&state.wallpaper, self.surface.width, self.surface.height);
         }
-        let layer = if glass.is_some() {
+        let layer = if unified {
+            if glass.is_some() {
+                // The background is already the shared glass. Controls are a
+                // subtle state layer, not another opaque coating.
+                let fill = norbanner_config::material_fill(config.theme.material_transparency);
+                palette.surface_container_high.with_alpha(0.12 + 0.24 * fill)
+            } else { palette.surface_container }
+        } else if glass.is_some() {
             palette.surface_container_high
         } else if state.backdrop.is_some() {
             // Cards over the glass let it through.
@@ -1555,7 +1563,7 @@ impl Screen {
             // shadow into applications. Neon remains an optional visual glow.
             shadow_alpha: if config.border.thickness > 0.0 { 0.55 * (1.0 - fs) } else { 0.0 },
             // Frosted glass: the blurred wallpaper under the theme's surface.
-            glass: if config.appearance.glass() {
+            glass: if !unified && config.appearance.glass() && glass.is_none() {
                 state.backdrop.clone()
             } else {
                 None

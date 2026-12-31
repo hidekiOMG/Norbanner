@@ -1864,12 +1864,17 @@ impl App {
             Entry::Check(
                 11,
                 word("neon_frame").into(),
-                self.config.appearance.neon_frame,
+                self.config.appearance.neon(),
             ),
-            Entry::Check(
-                14,
-                word("liquid_glass").into(),
-                self.config.theme.liquid_glass,
+            Entry::SubIcon(
+                word("system_material").into(), crate::icons::BRUSH,
+                [
+                    (810, "solid", norbanner_config::SystemMaterial::Solid),
+                    (811, "glass", norbanner_config::SystemMaterial::Glass),
+                    (812, "liquid_glass", norbanner_config::SystemMaterial::Liquid),
+                ].into_iter().map(|(id, label, material)|
+                    Entry::Check(id, word(label).into(), self.config.theme.selected_material() == material)
+                ).collect(),
             ),
             self.organize_entry(),
             Entry::Separator,
@@ -1880,6 +1885,11 @@ impl App {
         ];
         // With more than one arrangement of screens saved: copy this one.
         let mut entries = entries;
+        // Settings also disables this effect in maximum-performance mode.
+        // Keep its stored preference, rather than advertising an inactive effect.
+        if !self.config.appearance.glass() {
+            entries.retain(|entry| !matches!(entry, Entry::Check(11, _, _)));
+        }
         if self
             .config
             .desktop
@@ -1935,7 +1945,9 @@ impl App {
             8 => self.perform(Action::OpenSettings),
             9 => self.sync_layouts(),
             11 => self.perform(Action::ToggleNeon),
-            14 => self.perform(Action::ToggleLiquidGlass),
+            810 => self.perform(Action::SetMaterial(norbanner_config::SystemMaterial::Solid)),
+            811 => self.perform(Action::SetMaterial(norbanner_config::SystemMaterial::Glass)),
+            812 => self.perform(Action::SetMaterial(norbanner_config::SystemMaterial::Liquid)),
             _ => {}
         }
     }

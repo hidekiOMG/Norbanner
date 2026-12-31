@@ -22,7 +22,8 @@ uniform vec4 cover;    // window pixel -> wallpaper: scale, offset
 uniform vec4 pane;     // centre, half size
 uniform vec4 shape;    // radius, pixels per point, is a pane, height
 uniform vec4 ink;      // the theme's surface, is dark
-uniform float tinted;
+uniform float transparency;
+uniform float materialMode; // 1 = ordinary glass, 2 = liquid glass
 out vec4 result;
 
 float field(vec2 p) {
@@ -46,18 +47,28 @@ vec3 soft(vec2 p, float blur) {
 void main() {
   vec2 p = vec2(gl_FragCoord.x, shape.w - gl_FragCoord.y);
   bool dark = ink.a > 0.5;
-  vec3 shade = dark ? ink.rgb * 0.6 : mix(ink.rgb, vec3(1.0), 0.6);
+  vec3 shade = ink.rgb;
+  bool refract = materialMode > 1.5;
+  float strength = 1.0 - 0.45 * clamp((transparency - 0.75) / 0.25, 0.0, 1.0);
+  float fill = clamp(1.0 - transparency / 0.75, 0.0, 1.0);
   if (shape.z < 0.5) {
-    // The window itself: the same glass, frosted and quieter.
-    result = vec4(mix(soft(p, 22.0), shade, (dark ? 0.46 : 0.75) + tinted * 0.4), 1.0);
+    // Single background with no second dark sheet under the panes.
+    float level = mix((refract ? 0.20 : 0.45) * strength, 1.0, fill);
+    result = vec4(mix(soft(p, refract ? 5.0 : 15.0), shade, level), 1.0);
     return;
   }
   float d = field(p);
   // Its shadow on the window.
   float away = clamp(d / (16.0 * shape.y), 0.0, 1.0);
-  float shadow = (dark ? 0.26 : 0.12) * (1.0 - away) * (1.0 - away);
+  float shadow = 0.13 * (1.0 - away) * (1.0 - away);
   float inside = clamp(0.5 - d, 0.0, 1.0);
 
+  if (!refract) {
+    vec3 seen = soft(p, 15.0);
+    float tint = mix(0.45 * strength, 1.0, fill);
+    result = vec4(mix(seen, shade, tint) * inside, inside + shadow * (1.0 - inside));
+    return;
+  }
   float bezel = min(22.0 * shape.y, min(pane.z, pane.w));
   float x = clamp(-d / bezel, 0.0, 1.0);
   vec2 g = vec2(field(p + vec2(1.0, 0.0)) - field(p - vec2(1.0, 0.0)),
@@ -80,19 +91,19 @@ void main() {
   // Tint, only as strong as the words on it need.
   float luma = dot(soft(p, 40.0), vec3(0.2126, 0.7152, 0.0722));
   float clash = dark ? smoothstep(0.2, 0.75, luma) : 1.0 - smoothstep(0.25, 0.8, luma);
-  float tint = clamp(tinted * 0.6 + max(tinted, 0.28) * 2.7 * clash + (dark ? 0.16 : 0.24), 0.0, 0.92);
+  float tint = mix((0.04 + 0.18 * clash) * strength, 1.0, fill);
   seen = mix(seen, shade, tint);
 
   float facing = dot(n, normalize(vec2(-0.55, -0.83)));
   float edge = clamp(1.0 - abs(-d - 1.1 * shape.y) / (1.3 * shape.y), 0.0, 1.0);
   float glint = edge * (0.16 + 0.84 * pow(abs(facing), 2.5) * (facing > 0.0 ? 1.0 : 0.7));
   float shine = clamp(glint * 0.85 + k4 * (0.05 + 0.2 * facing * facing), 0.0, 1.0);
-  seen = mix(seen, vec3(1.0), shine);
+  seen = mix(seen, vec3(1.0), shine * strength * (1.0 - fill));
   seen *= 1.0 - clamp(1.0 - abs(x - 0.35) / 0.35, 0.0, 1.0) * 0.1 * (dark ? 1.0 : 0.6) * step(0.001, k);
   result = vec4(seen * inside, inside + shadow * (1.0 - inside));
 }`;
 
-export interface Look { surface: string; dark: boolean; tint: number }
+export interface Look { surface: string; dark: boolean; material: "solid" | "glass" | "liquid"; transparency: number }
 export interface Lens { look(look: Look): void; stop(): void }
 export function moveCoverage(position: { x: number; y: number }, offset: { x: number; y: number }, origin: { x: number; y: number }) {
   return { x: position.x + offset.x - origin.x, y: position.y + offset.y - origin.y };
@@ -202,7 +213,7 @@ export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, fir
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   const at = (name: string) => gl.getUniformLocation(shader, name);
-  const [cover, pane, shape, ink, tinted] = [at("cover"), at("pane"), at("shape"), at("ink"), at("tinted")];
+  const [cover, pane, shape, ink, transpar, mode] = [at("cover"), at("pane"), at("shape"), at("ink"), at("transparency"), at("materialMode")];
 
   let look = first;
   const place = { x: 0, y: 0, w: screen.width * devicePixelRatio, h: screen.height * devicePixelRatio };
@@ -226,7 +237,8 @@ export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, fir
     gl.viewport(0, 0, w, h);
     gl.uniform4f(cover, ...coverage(place.x, place.y, place.w, place.h, imageW, imageH));
     gl.uniform4f(ink, ...channels(look.surface), look.dark ? 1 : 0);
-    gl.uniform1f(tinted, look.tint);
+    gl.uniform1f(transpar, look.transparency);
+    gl.uniform1f(mode, look.material === "liquid" ? 2 : 1);
     gl.disable(gl.BLEND);
     gl.disable(gl.SCISSOR_TEST);
     gl.uniform4f(shape, 0, scale, 0, h);

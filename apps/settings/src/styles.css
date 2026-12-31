@@ -1013,3 +1013,44 @@ page::before {
   .nav-action.tonal-button { padding: 0; }
   .nav-action > span { display: none; }
 }
+
+/* Shared material: one control, one backdrop. These rules override the old
+   independent frame/tint settings and avoid two stacked glass layers. */
+.material-choices { padding: 16px 18px 10px; }
+.material-choices .visual-preview { width: 100%; height: 54px; background: none !important; }
+.material-choices .visual-choice-body { min-height: 96px; padding: 10px; }
+.material-choices .visual-choice-label { align-items: center; gap: 3px; }
+.material-sample {
+  position: relative; display: block; width: 100%; height: 54px; overflow: hidden; border-radius: 10px;
+  background: linear-gradient(135deg, var(--m3-primary) 0 40%, var(--m3-tertiary) 40% 65%, var(--m3-surface-container-highest) 65%);
+}
+.material-sample i { position: absolute; inset: 7px 10px; border-radius: 10px; }
+.material-sample[data-material="solid"] i { background: var(--m3-surface-container-high); }
+.material-sample[data-material="glass"] i { background: color-mix(in srgb, var(--m3-surface) 45%, transparent); backdrop-filter: blur(9px); border: 1px solid #ffffff55; }
+.material-sample[data-material="liquid"] i { background: #ffffff12; border: 1px solid #ffffffbb; box-shadow: inset 1px 1px 4px #ffffff88, inset -1px -2px 3px #00000033; }
+.app[data-material="solid"] { background: var(--m3-surface); }
+.app[data-material="solid"] :is(.nav, .card, .hero, .search-box, .search-popover, .update) { background: var(--m3-surface-container); backdrop-filter: none; }
+.app:is([data-material="glass"], [data-material="liquid"]) { background: color-mix(in srgb, var(--m3-surface) var(--material-root), transparent); }
+.app:is([data-material="glass"], [data-material="liquid"]) :is(.nav, .card, .hero, .search-box, .update) {
+  background: color-mix(in srgb, var(--m3-surface) var(--material-pane), transparent);
+  backdrop-filter: none;
+}
+.app:is([data-material="glass"], [data-material="liquid"]) .search-popover {
+  background: color-mix(in srgb, var(--m3-surface) 42%, transparent);
+  backdrop-filter: blur(12px);
+}
+.app[data-material="liquid"] { --glass: rgba(255,255,255,0.07); --glass-strong: rgba(255,255,255,0.14); }
+.app[data-material="liquid"] :is(.nav, .card, .hero, .search-box, .update) { box-shadow: inset 1px 1px 1px #ffffff88, inset -1px -1px 1px #ffffff44; }
+.app[data-lens] { background: none !important; }
+.app[data-lens] :is(.nav, .card, .hero, .search-box, .update) { background: none !important; backdrop-filter: none; box-shadow: none; border-color: transparent; }
+.app[data-lens] .search-box:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--m3-primary) 60%, transparent); }
+@media (max-width: 680px) {
+  .material-choices { padding: 10px; }
+  .material-choices .visual-choices { gap: 5px; }
+  .material-choices .visual-choice-body { padding: 6px; }
+  .material-choices .visual-choice-label { font-size: 11.5px; overflow-wrap: anywhere; }
+}
+
+.material-hint { padding: 8px 18px 14px; color: var(--m3-on-surface-variant); font-size: 12px; line-height: 1.45; }
+.app[data-material="liquid"][data-scheme="dark"] :is(.nav-title, .nav-item, .row-label, .row-hint, .card-title, .header-title, .visual-choice-label) { text-shadow: 0 1px 2px #0006; }
+.app[data-material="liquid"][data-scheme="light"] :is(.nav-title, .nav-item, .row-label, .row-hint, .card-title, .header-title, .visual-choice-label) { text-shadow: 0 1px 2px #fff8; }

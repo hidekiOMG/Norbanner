@@ -49,8 +49,9 @@ pub enum Entry {
 pub struct Ctx<'a> {
     pub gpu: &'a Gpu,
     pub palette: Palette,
-    /// The liquid glass theme's tint and colour, while it is on.
-    pub glass: Option<(f32, norbanner_theme::Color)>,
+    /// The same global surface as the bar and the widgets.
+    pub material: norbanner_config::SystemMaterial,
+    pub transparency: f32,
     /// The desktop moves: the glass shows it live.
     pub moving: bool,
 }
@@ -79,7 +80,8 @@ pub fn show_entries(ctx: Ctx, owner: HWND, x: i32, y: i32, entries: &[Entry]) ->
         nodes,
         Look {
             palette: ctx.palette,
-            glass: ctx.glass,
+            material: ctx.material,
+            transparency: ctx.transparency,
             moving: ctx.moving,
         },
         &mut |_| Vec::new(),
@@ -221,7 +223,8 @@ pub fn show_shell(
             items,
             Look {
                 palette: ctx.palette,
-                glass: ctx.glass,
+                material: ctx.material,
+            transparency: ctx.transparency,
                 moving: ctx.moving,
             },
             &mut |sub| {

@@ -287,3 +287,68 @@ test("soft corner compositing follows the native rounded region; glass stays sta
   assert.match(css, /\.app\[data-lens\]\[data-soft-corners\] \{ clip-path: inset\(0 round 14px\); \}/);
   assert.match(config, /invoke<boolean>\("set_settings_soft_corners", \{ enabled \}\)/);
 });
+
+
+test("shared desktop settings reconcile without reverting local changes", async () => {
+  const { reconcileConfig, merge } = await load("config.ts", tauri);
+  const original = {
+    theme: { liquidGlass: true, mode: "dark", glassTint: 0 },
+    appearance: { neonFrame: true },
+    desktop: { icons: true, arrange: "free", liveWallpaper: "" },
+    dashboard: { lyrics: false }, bar: { entries: [{ id: "clock", enabled: true }] },
+  };
+  const menuEdit = merge(original, {
+    theme: { liquidGlass: false, mode: "light" },
+    appearance: { neonFrame: false },
+    desktop: { icons: false, arrange: "categories", liveWallpaper: "movie.mp4" },
+    dashboard: { lyrics: true }, bar: { entries: [{ id: "clock", enabled: false }] },
+  });
+  assert.deepEqual(reconcileConfig(original, menuEdit, 3, 3, {}), menuEdit);
+  assert.equal(reconcileConfig(original, structuredClone(original), 3, 3, {}), original);
+  assert.equal(reconcileConfig(original, menuEdit, 2, 3, {}), original);
+  assert.equal(reconcileConfig(original, menuEdit, 3, 3, { theme: { glassTint: 0.3 } }), original);
+  assert.equal(reconcileConfig(null, original, 0, 0, {}), original);
+});
+
+test("shared configuration refreshes outside the wallpaper page and protects save responses", () => {
+  const app = readFileSync(path.join(source, "App.tsx"), "utf8");
+  const effect = app.slice(app.indexOf("// The desktop menu, launcher and Settings share"), app.indexOf("// The window's own material"));
+  assert.match(effect, /await saveQueue.current/);
+  assert.match(effect, /onFocusChanged/);
+  assert.match(effect, /document.hidden/);
+  assert.doesNotMatch(effect, /section !==/);
+  assert.match(effect, /reconcileConfig/);
+  assert.doesNotMatch(app, /setConfigState\(saved\)/);
+});
+
+
+test("global material selection, migration and transparency use the same reference", async () => {
+  const { selectedMaterial, effectiveMaterial, materialTransparency, materialFill, materialStrength } = await load("config.ts", tauri);
+  const config = { theme: { liquidGlass: true }, appearance: { performance: "balanced" } };
+  assert.equal(selectedMaterial(config.theme), "liquid");
+  assert.equal(materialTransparency(config.theme), 0.75);
+  config.theme.material = "glass";
+  assert.equal(effectiveMaterial(config), "glass");
+  config.theme.materialTransparency = 0;
+  assert.equal(effectiveMaterial(config), "solid");
+  config.theme.materialTransparency = 0.75;
+  config.appearance.performance = "max";
+  assert.equal(effectiveMaterial(config), "solid");
+  assert.equal(selectedMaterial(config.theme), "glass");
+  assert.equal(materialFill(0.75), 0);
+  assert.equal(materialFill(0), 1);
+  assert.equal(materialStrength(0.75), 1);
+  assert.ok(materialStrength(1) < materialStrength(0.75));
+});
+
+test("appearance exposes one global material card and one transparency slider", () => {
+  const app = readFileSync(path.join(source, "App.tsx"), "utf8");
+  const card = app.slice(app.indexOf('<Card id="liquid-glass"'), app.indexOf('<Card id="fonts"'));
+  assert.match(card, /VisualChoices<SystemMaterial>/);
+  for (const material of ["solid", "glass", "liquid"]) assert.ok(card.includes(`value: "${material}"`));
+  assert.equal((card.match(/<Slider /g) ?? []).length, 1);
+  assert.match(card, /materialTransparency: v \/ 100/);
+  assert.doesNotMatch(card, /glassTint|glassFrame|frameTransparency/);
+  assert.match(app, /data-material=\{material\}/);
+  assert.match(app, /if \(!showGlass \|\| !still/);
+});

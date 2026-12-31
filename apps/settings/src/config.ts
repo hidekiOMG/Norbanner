@@ -3,6 +3,19 @@ import { invoke } from "@tauri-apps/api/core";
 export type Language = "system" | "en" | "es" | "fr" | "pt" | "zh" | "hi" | "ar" | "bn";
 export type Mode = "dark" | "light" | "system";
 export type SchemeSource = "wallpaper" | "accent" | "custom";
+export type SystemMaterial = "solid" | "glass" | "liquid";
+export const MATERIAL_REFERENCE = 0.75;
+export const selectedMaterial = (theme?: Config["theme"]): SystemMaterial =>
+  theme?.material ?? (theme?.liquidGlass ? "liquid" : "glass");
+export const materialTransparency = (theme?: Config["theme"]): number => {
+  const value = theme?.materialTransparency;
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : MATERIAL_REFERENCE;
+};
+export const effectiveMaterial = (config: Config | null): SystemMaterial =>
+  config?.appearance.performance === "max" || materialTransparency(config?.theme) <= 0 ? "solid" : selectedMaterial(config?.theme);
+export const materialFill = (t: number) => Math.min(1, Math.max(0, 1 - t / MATERIAL_REFERENCE));
+export const materialStrength = (t: number) => 1 - 0.45 * Math.min(1, Math.max(0, (t - MATERIAL_REFERENCE) / 0.25));
+
 export const VARIANTS = [
   "tonalSpot", "vibrant", "expressive", "neutral", "monochrome",
   "fidelity", "content", "rainbow", "fruitSalad",
@@ -55,6 +68,8 @@ export interface Config {
     /** Temporarily use the playing song's cover colour. */ musicPalette?: boolean;
     /** The whole shell as clear glass, and how much it is tinted (0-1). */
     liquidGlass?: boolean; glassTint?: number;
+    material?: SystemMaterial | null;
+    materialTransparency?: number;
     /** The glass around the windows: blurred, only its edge, or with the bar as a pane like the menus. */
     glassFrame?: "soft" | "clear" | "pane";
     /** How much shows through the bar and the frame (0-1). */
@@ -177,6 +192,17 @@ export function merge<T>(config: T, patch: Patch<T>): T {
       : value;
   }
   return out as T;
+}
+
+/** A disk snapshot must not replace an optimistic edit that is newer or unsaved.
+ * Retain the same object when there is nothing new, so idle polling does not
+ * invalidate the appearance and wallpaper effects. */
+export function reconcileConfig(
+  current: Config | null, saved: Config, generation: number, latest: number, pending: Patch<Config>,
+): Config | null {
+  if (generation !== latest || Object.keys(pending).length) return current;
+  if (current && JSON.stringify(current) === JSON.stringify(saved)) return current;
+  return saved;
 }
 
 export type Palette = Record<string, string>;

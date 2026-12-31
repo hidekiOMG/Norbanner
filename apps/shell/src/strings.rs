@@ -2129,6 +2129,7 @@ const WORDS: &[(&str, [&str; 4])] = &[
     ("rings", ["Rings", "Anillos", "Anneaux", "Anéis"]),
     ("bars", ["Bars", "Barras", "Barres", "Barras"]),
     ("circle", ["Circle", "Círculo", "Cercle", "Círculo"]),
+    ("system_material", ["System material", "Material del sistema", "Matériau du système", "Material do sistema"]),
     (
         "liquid_glass",
         [

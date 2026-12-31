@@ -1052,7 +1052,6 @@ impl App {
 
     fn set_arrange(&mut self, arrange: &str) {
         let arrange = arrange.to_string();
-        self.config.desktop.arrange.clone_from(&arrange);
         self.save_config(|c| c.desktop.arrange = arrange);
         self.mark_desks_dirty();
     }

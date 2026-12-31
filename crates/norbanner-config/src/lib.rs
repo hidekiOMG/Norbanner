@@ -164,6 +164,39 @@ pub enum GalleryStyle {
     Neon,
 }
 
+/// One shared surface material for all shell components.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SystemMaterial {
+    Solid,
+    #[default]
+    Glass,
+    Liquid,
+}
+impl SystemMaterial {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+            Self::Glass => "glass",
+            Self::Liquid => "liquid",
+        }
+    }
+}
+pub const MATERIAL_REFERENCE: f32 = 0.75;
+
+/// Clear-coat strength: at 75% the widget's original material is unchanged.
+pub fn material_strength(transparency: f32) -> f32 {
+    1.0 - 0.45 * ((transparency - MATERIAL_REFERENCE) / 0.25).clamp(0.0, 1.0)
+}
+/// Solid colour over the reference crystal when its transparency is reduced.
+pub fn material_fill(transparency: f32) -> f32 {
+    (1.0 - transparency / MATERIAL_REFERENCE).clamp(0.0, 1.0)
+}
+/// The reference's frosted glass tint (0.45 at 75%).
+pub fn frosted_material_tint(transparency: f32) -> f32 {
+    0.45 * material_strength(transparency) + (1.0 - 0.45 * material_strength(transparency)) * material_fill(transparency)
+}
+
 section!(
     /// Colours.
     ThemeConfig {
@@ -179,6 +212,9 @@ section!(
         /// Liquid glass: the whole shell as clear glass that bends what is
         /// behind it, over the light or the dark mode.
         liquid_glass: bool = false,
+        /// None in legacy files: migrate from the old liquid-glass switch.
+        material: Option<SystemMaterial> = None,
+        material_transparency: f32 = MATERIAL_REFERENCE,
         /// How much the glass is coloured, so words on it read: 0 is clear.
         glass_tint: f32 = 0.22,
         /// The glass around the windows: "soft" (it blurs and bends what is
@@ -190,6 +226,21 @@ section!(
         frame_transparency: f32 = 1.0,
     }
 );
+
+impl ThemeConfig {
+    pub fn selected_material(&self) -> SystemMaterial {
+        self.material.unwrap_or(if self.liquid_glass {
+            SystemMaterial::Liquid
+        } else {
+            SystemMaterial::Glass
+        })
+    }
+    /// Keep the old field in exported configurations for rollback.
+    pub fn select_material(&mut self, material: SystemMaterial) {
+        self.material = Some(material);
+        self.liquid_glass = material == SystemMaterial::Liquid;
+    }
+}
 
 section!(Transparency {
     enabled: bool = false,
@@ -772,6 +823,11 @@ impl Widget {
         }
     }
 
+    /// Explicit choices always win; automatic widgets follow all three global materials.
+    pub fn effective_material_background(&self, material: SystemMaterial) -> &str {
+        if self.native_material() { material.key() } else { self.background_choice() }
+    }
+
     pub fn native_material(&self) -> bool {
         self.background_choice() == "background_auto"
     }
@@ -1080,6 +1136,17 @@ section!(
 );
 
 impl Config {
+    /// Keep the chosen material in the file, but avoid glass work in the
+    /// maximum-performance profile or when the slider is fully opaque.
+    pub fn effective_material(&self) -> SystemMaterial {
+        if self.appearance.performance() == Performance::Max
+            || self.theme.material_transparency <= 0.0 {
+            SystemMaterial::Solid
+        } else {
+            self.theme.selected_material()
+        }
+    }
+
     /// Whether the bar shows the keyboard language, and so the shell (not
     /// Windows) answers Win+Space.
     #[must_use]
@@ -1093,6 +1160,11 @@ impl Config {
     /// Clamps values the shell cannot draw sensibly.
     #[must_use]
     pub fn sanitized(mut self) -> Self {
+        let material = self.theme.selected_material();
+        self.theme.select_material(material);
+        self.theme.material_transparency = if self.theme.material_transparency.is_finite() {
+            self.theme.material_transparency.clamp(0.0, 1.0)
+        } else { MATERIAL_REFERENCE };
         if parse_hex(&self.bar.logo_color).is_none() {
             self.bar.logo_color = "#ffffff".to_owned();
         }
@@ -1331,7 +1403,7 @@ pub fn load(path: &Path) -> Result<Option<Config>, ConfigError> {
 #[must_use]
 pub fn load_or_default(path: &Path) -> (Config, Option<ConfigError>) {
     match load(path) {
-        Ok(config) => (config.unwrap_or_default(), None),
+        Ok(config) => (config.unwrap_or_else(|| Config::default().sanitized()), None),
         Err(error) => (Config::default(), Some(error)),
     }
 }
@@ -1348,6 +1420,29 @@ pub fn update(path: &Path, edit: impl FnOnce(Config) -> Config) -> Result<Config
     let config = edit(load(path)?.unwrap_or_default()).sanitized();
     write_config(path, &config)?;
     Ok(config)
+}
+
+/// Apply only preferences actually edited by a shell menu or command. A stale
+/// shell snapshot must not overwrite independent changes from Settings.
+pub fn apply_shell_shared_preferences(saved: &mut Config, before: &Config, edited: &Config) {
+    macro_rules! changed {
+        ($section:ident, $field:ident) => {
+            if before.$section.$field != edited.$section.$field {
+                saved.$section.$field = edited.$section.$field.clone();
+            }
+        };
+    }
+    changed!(theme, mode);
+    changed!(theme, variant);
+    changed!(theme, liquid_glass);
+    changed!(theme, material);
+    changed!(theme, material_transparency);
+    changed!(dashboard, lyrics);
+    changed!(appearance, neon_frame);
+    changed!(desktop, icons);
+    changed!(desktop, arrange);
+    changed!(desktop, live_wallpaper);
+    changed!(bar, entries);
 }
 
 /// Merges a JSON patch (as Settings sends it) into the saved configuration.
@@ -1433,6 +1528,78 @@ pub fn parse_hex(text: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn global_material_migrates_and_preserves_widget_overrides() {
+        let mut config = serde_json::from_str::<Config>(r#"{"theme":{"liquidGlass":true,"glassTint":0.0,"glassFrame":"clear"}}"#).unwrap().sanitized();
+        assert_eq!(config.theme.selected_material(), SystemMaterial::Liquid);
+        assert_eq!(config.theme.material_transparency, MATERIAL_REFERENCE);
+        let mut widget = Widget::default();
+        assert_eq!(widget.effective_material_background(config.effective_material()), "liquid");
+        config.theme.select_material(SystemMaterial::Solid);
+        assert_eq!(widget.effective_material_background(config.effective_material()), "solid");
+        widget.set_background_choice("liquid");
+        assert_eq!(widget.effective_material_background(config.effective_material()), "liquid");
+        config.theme.select_material(SystemMaterial::Glass);
+        config.theme.material_transparency = 0.0;
+        assert_eq!(config.effective_material(), SystemMaterial::Solid);
+        config.theme.material_transparency = 0.75;
+        assert_eq!(config.effective_material(), SystemMaterial::Glass);
+        config.appearance.performance = "max".into();
+        assert_eq!(config.effective_material(), SystemMaterial::Solid);
+        assert_eq!(config.theme.selected_material(), SystemMaterial::Glass);
+        assert_eq!(material_fill(0.75), 0.0);
+        assert_eq!(material_fill(0.0), 1.0);
+        assert_eq!(material_strength(0.75), 1.0);
+        assert!(frosted_material_tint(1.0) < frosted_material_tint(0.75));
+        assert!((frosted_material_tint(0.75) - 0.45).abs() < 0.001);
+        let saved = serde_json::to_string(&config).unwrap();
+        assert_eq!(serde_json::from_str::<Config>(&saved).unwrap().sanitized(), config);
+    }
+    #[test]
+    fn global_material_shared_save_keeps_independent_transparency() {
+        let before = Config::default().sanitized();
+        let mut edited = before.clone();
+        edited.theme.select_material(SystemMaterial::Liquid);
+        let mut saved = before.clone();
+        saved.theme.material_transparency = 0.91;
+        apply_shell_shared_preferences(&mut saved, &before, &edited);
+        assert_eq!(saved.theme.selected_material(), SystemMaterial::Liquid);
+        assert_eq!(saved.theme.material_transparency, 0.91);
+    }
+
+    #[test]
+    fn shell_shared_preferences_keep_independent_settings_changes() {
+        let before = Config::default();
+        let mut saved = before.clone();
+        saved.theme.glass_tint = 0.67;
+        saved.theme.frame_transparency = 0.24;
+        saved.theme.music_palette = true;
+        saved.theme.mode = Mode::Light;
+        saved.appearance.neon_frame = !before.appearance.neon_frame;
+        saved.dashboard.lyrics = !before.dashboard.lyrics;
+        saved.desktop.arrange = "categories".into();
+        saved.desktop.live_wallpaper = "other.mp4".into();
+        saved.bar.entries.reverse();
+        let mut edited = before.clone();
+        edited.theme.liquid_glass = !before.theme.liquid_glass;
+        edited.desktop.icons = !before.desktop.icons;
+        let mut expected = saved.clone();
+        expected.theme.liquid_glass = edited.theme.liquid_glass;
+        expected.desktop.icons = edited.desktop.icons;
+        apply_shell_shared_preferences(&mut saved, &before, &edited);
+        assert_eq!(saved, expected);
+        let mut edited = before.clone();
+        edited.dashboard.lyrics = !before.dashboard.lyrics;
+        edited.theme.mode = Mode::Light;
+        edited.appearance.neon_frame = !before.appearance.neon_frame;
+        edited.desktop.arrange = "categories".into();
+        edited.desktop.live_wallpaper = "test.mp4".into();
+        edited.bar.entries.reverse();
+        let mut fresh = before.clone();
+        apply_shell_shared_preferences(&mut fresh, &before, &edited);
+        assert_eq!(fresh, edited);
+    }
+
     #[test]
     fn mascot_lifecycle_preferences_are_independent_of_legacy_arcade_flags() {
         let legacy: Config = serde_json::from_str(r#"{"appearance":{"startupAnimation":false,"shutdownAnimation":false}}"#).unwrap();

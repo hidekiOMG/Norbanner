@@ -214,6 +214,7 @@ pub enum Action {
     ToggleNeon,
     /// Turns the liquid glass theme on or off.
     ToggleLiquidGlass,
+    SetMaterial(norbanner_config::SystemMaterial),
 }
 
 /// What can be done to the desktop's widgets.

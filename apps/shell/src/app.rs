@@ -2344,7 +2344,7 @@ impl App {
         // The desktop shows the wallpaper itself, at the largest screen's
         // size - and the liquid glass lens needs it sharp even when a
         // wallpaper program draws its own.
-        let needed = self.config.desktop.enabled || self.config.theme.liquid_glass;
+        let needed = self.config.desktop.enabled || self.config.effective_material() != norbanner_config::SystemMaterial::Solid;
         let full_side = needed.then(|| {
             self.screens
                 .iter()
@@ -2464,17 +2464,19 @@ impl App {
         self.theme = build(source, dark, variant);
         self.theme_other = build(source, !dark, variant);
         self.solid_palette = self.theme.palette;
-        if self.config.theme.liquid_glass {
+        let liquid = self.config.effective_material() == norbanner_config::SystemMaterial::Liquid;
+        if liquid {
             self.theme.palette = self.theme.palette.liquid(dark);
             self.theme_other.palette = self.theme_other.palette.liquid(!dark);
         }
         // The glass bends the sharp wallpaper, which is otherwise loaded
         // only for Norbanner's own desktop.
-        if self.config.theme.liquid_glass != self.liquid {
-            self.liquid = self.config.theme.liquid_glass;
-            if self.liquid && self.state.wallpaper.is_none() && !self.startup_pending() {
-                self.load_backdrop(self.wallpaper_generation);
-            }
+        if liquid != self.liquid {
+            self.liquid = liquid;
+        }
+        if self.config.effective_material() != norbanner_config::SystemMaterial::Solid
+            && self.state.wallpaper.is_none() && !self.startup_pending() && self.wall_reading.is_none() {
+            self.read_wallpaper();
         }
         self.mark_all_dirty();
     }
@@ -3192,7 +3194,8 @@ impl App {
             return;
         }
         let replace_changed = config.general.replace_taskbar != self.config.general.replace_taskbar;
-        let theme_changed = config.theme != self.config.theme;
+        let theme_changed = config.theme != self.config.theme
+            || config.effective_material() != self.config.effective_material();
         if config.bar.logo != self.config.bar.logo
             || config.bar.effective_logo_kind() != self.config.bar.effective_logo_kind()
         {
@@ -3465,31 +3468,22 @@ impl App {
     }
 
     fn save_config(&mut self, edit: impl FnOnce(&mut Config)) {
-        let mut config = self.config.clone();
+        let before = self.config.clone();
+        let mut config = before.clone();
         edit(&mut config);
+        let mut needs_reload = false;
         match norbanner_config::update(&self.config_path, |mut saved| {
-            saved.theme = config.theme.clone();
-            saved.dashboard.lyrics = config.dashboard.lyrics;
+            norbanner_config::apply_shell_shared_preferences(&mut saved, &before, &config);
             saved.bar.pins.clone_from(&config.bar.pins);
             saved.bar.folders.clone_from(&config.bar.folders);
-            // The bar's menu swaps the app icons and the app's name.
-            saved.bar.entries.clone_from(&config.bar.entries);
             saved.launcher.settings_seen = config.launcher.settings_seen;
             // Unrelated shell edits must not overwrite sources changed in Settings.
             if config.paths != self.config.paths {
                 saved.paths.clone_from(&config.paths);
             }
-            // The neon frame's switch (the desktop's menu, `>neon`).
-            saved.appearance.neon_frame = config.appearance.neon_frame;
             // The desktop is the shell's to keep (widgets, icon places).
             saved.desktop.widgets.clone_from(&config.desktop.widgets);
-            saved.desktop.icons = config.desktop.icons;
-            saved.desktop.arrange.clone_from(&config.desktop.arrange);
             saved.desktop.fences.clone_from(&config.desktop.fences);
-            saved
-                .desktop
-                .live_wallpaper
-                .clone_from(&config.desktop.live_wallpaper);
             // Each arrangement of screens keeps its widgets; this one's are
             // always the current ones.
             saved.desktop.layouts.clone_from(&config.desktop.layouts);
@@ -3514,46 +3508,38 @@ impl App {
             saved
         }) {
             Ok(saved) => {
+                // Leave any independently changed menu preference in the old
+                // snapshot until reload_config can apply its visual effects.
+                needs_reload = saved != config;
+                norbanner_config::apply_shell_shared_preferences(&mut self.config, &before, &config);
                 self.config.desktop.widgets = saved.desktop.widgets;
-                self.config.desktop.icons = saved.desktop.icons;
-                self.config.desktop.arrange = saved.desktop.arrange;
                 self.config.desktop.fences = saved.desktop.fences;
-                self.config.desktop.live_wallpaper = saved.desktop.live_wallpaper;
-                self.config.desktop.live_wallpaper_quality = saved.desktop.live_wallpaper_quality;
                 self.config.desktop.layouts = saved.desktop.layouts;
                 self.config.desktop.layout_key = saved.desktop.layout_key;
                 self.config.desktop.icon_categories = saved.desktop.icon_categories;
                 self.config.desktop.icon_cells = saved.desktop.icon_cells;
-                self.config.theme = saved.theme;
-                self.config.dashboard.lyrics = saved.dashboard.lyrics;
                 self.config.bar.pins = saved.bar.pins;
                 self.config.bar.folders = saved.bar.folders;
-                self.config.bar.entries = saved.bar.entries;
                 self.config.launcher.settings_seen = saved.launcher.settings_seen;
                 self.config.paths = saved.paths;
-                self.config.appearance.neon_frame = saved.appearance.neon_frame;
             }
             Err(error) => {
                 norbanner_shell::log::line(&format!("could not save the configuration: {error}"));
-                self.config.theme = config.theme;
-                self.config.dashboard.lyrics = config.dashboard.lyrics;
                 self.config.bar.pins = config.bar.pins;
                 self.config.bar.folders = config.bar.folders;
-                self.config.bar.entries = config.bar.entries;
                 self.config.launcher.settings_seen = config.launcher.settings_seen;
                 self.config.paths = config.paths;
-                self.config.appearance.neon_frame = config.appearance.neon_frame;
                 self.config.desktop.widgets = config.desktop.widgets;
-                self.config.desktop.icons = config.desktop.icons;
-                self.config.desktop.live_wallpaper = config.desktop.live_wallpaper;
                 self.config.desktop.icon_cells = config.desktop.icon_cells;
                 self.config.desktop.layouts = config.desktop.layouts;
                 self.config.desktop.layout_key = config.desktop.layout_key;
             }
         }
-        self.config_stamp = std::fs::metadata(&self.config_path)
-            .and_then(|m| m.modified())
-            .ok();
+        self.config_stamp = if needs_reload {
+            None
+        } else {
+            std::fs::metadata(&self.config_path).and_then(|m| m.modified()).ok()
+        };
     }
 
     /// Uses `pins` as the bar's pins: they lead the bar and the launcher.
@@ -4233,8 +4219,8 @@ impl App {
         crate::menu::Ctx {
             gpu: &self.gpu,
             palette: self.theme.palette,
-            glass: crate::ui::glass(&self.config, &self.theme.palette)
-                .map(|(_, c)| (self.config.theme.glass_tint, c)),
+            material: self.config.effective_material(),
+            transparency: self.config.theme.material_transparency,
             moving: crate::ui::desktop_moves(&self.config, &self.state),
         }
     }
@@ -5628,6 +5614,7 @@ impl App {
                             | Action::SetMode(_)
                             | Action::ToggleNeon
                             | Action::ToggleLiquidGlass
+                            | Action::SetMaterial(_)
                             | Action::ToggleDesktopIcons
                             | Action::NextWallpaper
                             | Action::StopLiveWallpaper
@@ -6367,7 +6354,6 @@ impl App {
             }
             Action::ToggleDesktopIcons => {
                 let on = !self.config.desktop.icons;
-                self.config.desktop.icons = on;
                 self.save_config(|c| c.desktop.icons = on);
                 self.request_desk_items();
             }
@@ -6404,7 +6390,13 @@ impl App {
                 }
             }
             Action::ToggleLiquidGlass => {
-                self.save_config(|c| c.theme.liquid_glass = !c.theme.liquid_glass);
+                let material = if self.config.theme.selected_material() == norbanner_config::SystemMaterial::Liquid {
+                    norbanner_config::SystemMaterial::Glass
+                } else { norbanner_config::SystemMaterial::Liquid };
+                self.perform(Action::SetMaterial(material));
+            }
+            Action::SetMaterial(material) => {
+                self.save_config(|c| c.theme.select_material(material));
                 self.recompute_theme();
                 self.launcher
                     .set_status(crate::modules::launcher::Status::Done(
@@ -7746,7 +7738,7 @@ impl App {
                     self.wall_reading = None;
                     self.sync_live();
                     self.mark_desks_dirty();
-                    if self.config.theme.liquid_glass {
+                    if self.config.effective_material() != norbanner_config::SystemMaterial::Solid {
                         self.mark_all_dirty();
                     }
                 }

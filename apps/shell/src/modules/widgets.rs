@@ -689,7 +689,7 @@ fn draw_fence(ui: &mut Ui, fence: &Fence, bounds: Rect, palettes: DeskPalettes) 
     let radius = 18.0 * scale;
     match fence.background.as_str() {
         "none" => {}
-        _ if ui.p.glass.is_some() => liquid_glass(ui, r, radius, bounds),
+        "glass" => system_card(ui, r, radius, bounds),
         "liquid" => liquid_glass(ui, r, radius, bounds),
         "frosted" => {
             // The reference's Frosted Glass: the same glass, veiled by the
@@ -1087,22 +1087,54 @@ fn desk_icon(ui: &mut Ui, icon: &DeskIcon, r: Rect, amount: f32) {
 fn card(ui: &mut Ui, widget: &Widget, r: Rect, bounds: Rect) {
     let radius = ui.t.rounding.extra_large;
     let p = *ui.pal;
-    match widget.effective_background(ui.p.glass.is_some()) {
+    let transparency = if widget.native_material() { ui.config.theme.material_transparency }
+        else { norbanner_config::MATERIAL_REFERENCE };
+    match widget.effective_material_background(ui.config.effective_material()) {
         "none" => {}
-        "liquid" => liquid_glass(ui, r, radius, bounds),
+        "liquid" => liquid_glass_at(ui, r, radius, bounds, transparency),
         "solid" => ui.p.rect(r, radius, p.surface_container.with_alpha(1.0)),
-        _ => {
-            match still_backdrop(ui) {
-                Some((generation, image)) => {
-                    let key = state::image_key(&format!("desk-glass:{generation}"));
-                    ui.p.image_window(key, &image, bounds, r, radius);
-                    ui.p.rect(r, radius, p.surface.with_alpha(0.45));
-                }
-                None => ui.p.rect(r, radius, p.surface.with_alpha(0.5)),
-            }
-            ui.p.rect(r, radius, p.on_surface.with_alpha(0.03));
-        }
+        _ => frosted_card(ui, r, radius, bounds, transparency),
     }
+}
+
+/// Shared material for editing surfaces and inherited category cards.
+pub(super) fn system_card(ui: &mut Ui, r: Rect, radius: f32, bounds: Rect) {
+    let transparency = ui.config.theme.material_transparency;
+    match ui.config.effective_material() {
+        norbanner_config::SystemMaterial::Solid => ui.p.rect(r, radius, ui.pal.surface_container.with_alpha(1.0)),
+        norbanner_config::SystemMaterial::Glass => frosted_card(ui, r, radius, bounds, transparency),
+        norbanner_config::SystemMaterial::Liquid => liquid_glass_at(ui, r, radius, bounds, transparency),
+    }
+}
+
+fn shared_lens(ui: &mut Ui, r: Rect, radius: f32, material: norbanner_config::SystemMaterial, transparency: f32) -> bool {
+    // Explicit widget overrides use their own material at the original 75%.
+    // Share the existing wallpaper texture rather than capturing it again.
+    let previous = ui.p.glass.take();
+    let Some((mut look, colour)) = crate::ui::material_glass(material, transparency, ui.pal.surface) else {
+        ui.p.glass = previous;
+        return false;
+    };
+    if let Some((old, _)) = &previous {
+        look.wallpaper = old.wallpaper.clone();
+        look.behind = old.behind.clone();
+        look.veil = old.veil;
+        ui.p.glass = Some((look, colour));
+    }
+    let drawn = ui.p.lens(r, radius);
+    ui.p.glass = previous;
+    drawn
+}
+
+fn frosted_card(ui: &mut Ui, r: Rect, radius: f32, bounds: Rect, transparency: f32) {
+    if shared_lens(ui, r, radius, norbanner_config::SystemMaterial::Glass, transparency) { return; }
+    let opacity = norbanner_config::frosted_material_tint(transparency);
+    if let Some((generation, image)) = still_backdrop(ui) {
+        let key = state::image_key(&format!("desk-glass:{generation}"));
+        ui.p.image_window(key, &image, bounds, r, radius);
+    }
+    ui.p.rect(r, radius, ui.pal.surface.with_alpha(opacity));
+    ui.p.rect(r, radius, ui.pal.on_surface.with_alpha(0.03));
 }
 
 /// The blurred wallpaper for the frosted cards; `None` while the wallpaper
@@ -1118,9 +1150,16 @@ fn still_backdrop(ui: &Ui) -> Option<(u32, std::sync::Arc<norbanner_shell::icons
 /// as through a lens, a little frost, light caught along the top edge and
 /// rim, a shade at the bottom and a shadow under it.
 pub(super) fn liquid_glass(ui: &mut Ui, r: Rect, radius: f32, bounds: Rect) {
-    if ui.p.lens(r, radius) {
+    liquid_glass_at(ui, r, radius, bounds, norbanner_config::MATERIAL_REFERENCE);
+}
+
+fn liquid_glass_at(ui: &mut Ui, r: Rect, radius: f32, bounds: Rect, transparency: f32) {
+    if shared_lens(ui, r, radius, norbanner_config::SystemMaterial::Liquid, transparency) {
         return;
     }
+    let strength = norbanner_config::material_strength(transparency);
+    let fill = norbanner_config::material_fill(transparency);
+
     let white = |a: f32| Color::rgba(1.0, 1.0, 1.0, a);
     let black = |a: f32| Color::rgba(0.0, 0.0, 0.0, a);
     ui.p.glow(
@@ -1163,17 +1202,20 @@ pub(super) fn liquid_glass(ui: &mut Ui, r: Rect, radius: f32, bounds: Rect) {
         }
         // A moving wallpaper shows through live, under a veil of the theme's
         // colour so the words on it read.
-        None => ui.p.rect(r, radius, ui.pal.surface.with_alpha(0.3)),
+        None => ui.p.rect(r, radius, ui.pal.surface.with_alpha(0.3 * strength)),
     }
     // A little frost and the glass's own faint tint: the least of it, so the
     // refracted picture stays the star.
     if let Some((generation, image)) = still_backdrop(ui) {
         let key = state::image_key(&format!("desk-glass:{generation}"));
-        ui.p.faded(0.07, |painter| {
+        ui.p.faded(0.07 * strength, |painter| {
             painter.image_window(key, &image, bounds, r, radius)
         });
     }
-    ui.p.rect(r, radius, white(0.04));
+    ui.p.rect(r, radius, white(0.04 * strength));
+    if fill > 0.001 {
+        ui.p.rect(r, radius, ui.pal.surface.with_alpha(fill));
+    }
     // Light caught on the top and a shade towards the bottom.
     ui.p.rect_vgradient(
         Rect::new(r.x, r.y, r.w, r.h * 0.45),
@@ -2572,7 +2614,7 @@ fn lyrics(ui: &mut Ui, widget: &Widget, card: Rect, r: Rect) {
         p.on_surface = main;
         p.on_surface_variant = main;
     }
-    let backdrop = widget.effective_background(ui.p.glass.is_some());
+    let backdrop = widget.effective_material_background(ui.config.effective_material());
     if widget.style == "beautiful"
         && super::lyric_fx::widget(
             ui,
@@ -2990,7 +3032,7 @@ fn gallery_lyrics_glass_keeps_only_the_lens() {
 /// shapes or letters), then the theme's surface over it so text reads.
 fn ambient_wash(ui: &mut Ui, widget: &Widget, card: Rect, amount: f32) {
     // A second album-colour surface would obscure the wallpaper lens.
-    if !allows_cover_wash(widget.effective_background(ui.p.glass.is_some())) {
+    if !allows_cover_wash(widget.effective_material_background(ui.config.effective_material())) {
         return;
     }
     let Some((id, wash)) = ui.state.ambient.clone() else {
@@ -4403,7 +4445,7 @@ fn palette_for(
 ) -> Palette {
     let DeskPalettes { theme, other, dark, .. } = palettes;
     let (dark_p, light_p) = if dark { (theme, other) } else { (other, theme) };
-    let background = widget.effective_background(ui.p.glass.is_some());
+    let background = widget.effective_material_background(ui.config.effective_material());
     if let Some(palette) = palettes.fixed_material(widget, background) {
         return palette;
     }
@@ -4462,8 +4504,7 @@ fn toolbar(ui: &mut Ui, bounds: Rect, safe: Rect, screen: u32) -> Rect {
         chip_h + 20.0,
     );
     ui.p.glow(bar, bar.h / 2.0, Color::rgba(0.0, 0.0, 0.0, 0.4), 16.0);
-    liquid_glass(ui, bar, bar.h / 2.0, bounds);
-    ui.p.rect(bar, bar.h / 2.0, p.surface_container.fade(0.6));
+    system_card(ui, bar, bar.h / 2.0, bounds);
     let mut x = bar.x + 10.0;
     for (i, (name, glyph)) in kinds.iter().enumerate() {
         let chip = Rect::new(x, bar.y + 10.0, widths[i], chip_h);

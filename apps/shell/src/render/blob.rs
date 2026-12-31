@@ -82,6 +82,8 @@ pub struct Picture {
 /// How liquid glass looks, in physical pixels.
 #[derive(Clone, Debug, Default)]
 pub struct Liquid {
+    /// Shared material: Glass (frosted) or Liquid (refractive) and its transparency.
+    pub material: Option<(norbanner_config::SystemMaterial, f32)>,
     /// The sharp wallpaper, bent along the edges.
     pub wallpaper: Option<Picture>,
     /// What is behind the window, apps included.
@@ -458,6 +460,10 @@ impl Pipeline {
         let mut views = [view.clone(), None];
         if let Some(liquid) = &scene.liquid {
             constants.liquid = [1.0, liquid.bezel, liquid.depth, liquid.blur];
+            if let Some((material, transparency)) = liquid.material {
+                constants.glass[2] = if material == norbanner_config::SystemMaterial::Liquid { 2.0 } else { 1.0 };
+                constants.glass[3] = transparency.clamp(0.0, 1.0);
+            }
             let (opacity, lone) = lens.map_or((1.0, 0.0), |(_, opacity)| (opacity, 1.0));
             constants.liquid_tint = [
                 liquid.tint,

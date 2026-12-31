@@ -157,8 +157,8 @@ fn register() {
 #[derive(Clone, Copy)]
 pub struct Look {
     pub palette: Palette,
-    /// The liquid glass theme's tint and colour, while it is on.
-    pub glass: Option<(f32, norbanner_theme::Color)>,
+    pub material: norbanner_config::SystemMaterial,
+    pub transparency: f32,
     /// The desktop moves: the glass shows it live, not a still picture.
     pub moving: bool,
 }
@@ -339,8 +339,9 @@ impl Menu<'_> {
                 return None;
             }
         };
-        let live = crate::ui::live_veil(self.look.moving, card);
-        let behind = self.look.glass.filter(|_| live.is_none()).and_then(|_| {
+        let glass = self.look.material != norbanner_config::SystemMaterial::Solid && self.look.transparency > 0.0;
+        let live = if glass { crate::ui::live_veil(self.look.moving, card) } else { None };
+        let behind = (glass && live.is_none()).then_some(()).and_then(|_| {
             let image = norbanner_shell::wallpaper::snapshot(RECT {
                 left: left - margin,
                 top: top - margin,
@@ -431,22 +432,25 @@ fn draw(gpu: &Gpu, look: Look, level: &mut Level) {
     let shift = (1.0 - ease) * -6.0;
     let items = level.items.clone();
     let hover = level.hover;
-    let glass = look.glass.map(|(tint, colour)| {
-        let look = Liquid {
-            wallpaper: None,
-            behind: level.behind.clone(),
-            veil: level.veil,
-            ..crate::ui::liquid(tint, colour)
-        };
-        (look, colour)
-    });
+    let glass = crate::ui::material_glass(look.material, look.transparency, pal.surface)
+        .map(|(material, colour)| {
+            (Liquid { behind: level.behind.clone(), veil: level.veil, ..material }, colour)
+        });
     let _ = gpu.frame_clear(&mut level.surface, 96.0 * s, |p| {
         p.glass = glass;
         p.faded(ease, |p| {
             let card = Rect::new(card.x, card.y + shift, card.w, card.h);
             if !p.lens(card, RADIUS) {
                 p.glow(card, RADIUS, pal.shadow.with_alpha(0.55), SHADOW * 0.9);
-                p.rect(card, RADIUS, pal.surface_container.fade(0.98));
+                let opacity = match look.material {
+                    norbanner_config::SystemMaterial::Solid => 1.0,
+                    norbanner_config::SystemMaterial::Glass => norbanner_config::frosted_material_tint(look.transparency),
+                    norbanner_config::SystemMaterial::Liquid => {
+                        let fill = norbanner_config::material_fill(look.transparency);
+                        0.26 * (1.0 - fill) + fill
+                    }
+                };
+                p.rect(card, RADIUS, pal.surface_container.with_alpha(opacity));
                 // A hairline edge, lighter at the top: depth on dark themes.
                 p.rect_vgradient(
                     card,

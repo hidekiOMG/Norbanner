@@ -323,7 +323,6 @@ impl App {
     }
 
     fn save_live(&mut self, path: String) {
-        self.config.desktop.live_wallpaper.clone_from(&path);
         self.save_config(|c| c.desktop.live_wallpaper = path);
     }
 

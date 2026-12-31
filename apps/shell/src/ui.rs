@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use norbanner_config::Config;
+use norbanner_config::{Config, SystemMaterial};
 use norbanner_core::geom::Rect;
 use norbanner_theme::{Color, Palette};
 
@@ -62,6 +62,9 @@ pub struct Ctx<'a> {
 /// Liquid glass as the configuration asks for it, in logical pixels;
 /// `None` while the theme is off.
 pub fn glass(config: &Config, palette: &Palette) -> Option<(Liquid, Color)> {
+    if config.theme.material.is_some() {
+        return material_glass(config.effective_material(), config.theme.material_transparency, palette.surface);
+    }
     if !config.theme.liquid_glass {
         return None;
     }
@@ -75,12 +78,24 @@ pub fn glass(config: &Config, palette: &Palette) -> Option<(Liquid, Color)> {
     Some((look, colour))
 }
 
+/// The same optical material for a bar, a widget and a standalone menu.
+pub fn material_glass(material: SystemMaterial, transparency: f32, colour: Color) -> Option<(Liquid, Color)> {
+    if material == SystemMaterial::Solid || transparency <= 0.0 {
+        return None;
+    }
+    Some((Liquid {
+        material: Some((material, transparency.clamp(0.0, 1.0))),
+        ..liquid(0.0, colour)
+    }, colour))
+}
+
 /// The glass's shape and softness; `colour` (the theme's surface) tells
 /// whether it is for dark or light ink.
 pub fn liquid(tint: f32, colour: Color) -> Liquid {
     Liquid {
         wallpaper: None,
         behind: None,
+        material: None,
         bezel: 22.0,
         depth: 40.0,
         blur: 5.0,

@@ -3,9 +3,10 @@ import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  checkUpdate, updatesAvailable, defaultConfig, forgetWallpaperPreview, getAutostart, installUpdate, loadConfig, loadWallpaperPreview, listFonts, logoPreview, merge,
+  checkUpdate, updatesAvailable, defaultConfig, forgetWallpaperPreview, getAutostart, installUpdate, loadConfig, loadWallpaperPreview, listFonts, logoPreview, merge, reconcileConfig,
   editDesktop, openReleaseNotes, openRepository, pickLogo, saveConfig, schemePreview, setAutostart, getShellState, setShellRunning, type ShellState,
   getSettingsCorners, setSettingsCorners, setSettingsSoftCorners, type CornerPreference,
+  selectedMaterial, effectiveMaterial, materialTransparency, materialFill, materialStrength, type SystemMaterial,
   DESKTOP_ICON_SIZES, HOVER_EFFECTS, LYRICS_ANIMATIONS, VARIANTS, type Config, type DesktopIconSize, type HoverEffect, type LyricsAnimation, type Palette, type Patch, type UpdateInfo,
 } from "./config";
 import { Card, ColourInput, ListEditor, Row, Segmented, Select, Slider, Stepper, SubRow, Toggle, VisualChoices } from "./controls";
@@ -208,7 +209,6 @@ export function App() {
   };
 
   useEffect(() => {
-    loadConfig().then(setConfigState).catch((e) => setError(String(e)));
     getAutostart().then(setAutostartState).catch(() => setAutostartState(false));
     loadWallpaperPreview().then(setWallpaper);
     getVersion().then(setVersion).catch(() => {});
@@ -254,37 +254,48 @@ export function App() {
     return () => stop?.();
   }, []);
 
-  // If the shell rejects a bad animation or the desktop menu changes it,
-  // reflect the actual saved choice, but never overwrite a newer local edit.
+  // The desktop menu, launcher and Settings share the saved configuration.
+  // Refresh every section, including on return to the native Settings window.
+  // Wait for local writes and discard snapshots made before a newer local edit.
   useEffect(() => {
-    if (section !== "wallpaper") return;
     let active = true;
     let reading = false;
+    let loaded = false;
+    let stopFocus: (() => void) | undefined;
     const refresh = async () => {
-      if (reading || Object.keys(pending.current).length) return;
+      if (document.hidden || reading || Object.keys(pending.current).length) return;
       reading = true;
       const generation = changeGeneration.current;
       try {
         await saveQueue.current;
+        if (!active || generation !== changeGeneration.current || Object.keys(pending.current).length) return;
         const saved = await loadConfig();
         if (!active || generation !== changeGeneration.current || Object.keys(pending.current).length) return;
-        setConfigState(current => {
-          if (!current || (current.desktop.liveWallpaper === saved.desktop.liveWallpaper
-              && current.desktop.liveWallpaperQuality === saved.desktop.liveWallpaperQuality)) return current;
-          return merge(current, { desktop: {
-            liveWallpaper: saved.desktop.liveWallpaper,
-            liveWallpaperQuality: saved.desktop.liveWallpaperQuality,
-          } });
-        });
-      } catch {
-        // Keep the last known values while the config is unavailable.
+        setConfigState(current => reconcileConfig(current, saved, generation, changeGeneration.current, pending.current));
+        if (!loaded) setError(null);
+        loaded = true;
+      } catch (error) {
+        // Keep the last known values during temporary read errors.
+        if (active && !loaded) setError(String(error));
       } finally {
         reading = false;
       }
     };
-    const interval = window.setInterval(() => void refresh(), 2000);
-    return () => { active = false; window.clearInterval(interval); };
-  }, [section]);
+    void refresh();
+    const interval = window.setInterval(refresh, 2000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+      if (focused) void refresh();
+    }).then(stop => { if (active) stopFocus = stop; else stop(); }).catch(() => {});
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+      stopFocus?.();
+    };
+  }, []);
 
   // The window's own material (acrylic) is dark or light by Windows' mode:
   // it follows the shell's instead, or dark glass would look grey.
@@ -332,13 +343,19 @@ export function App() {
     }).catch(() => { if (active) setSoftEdge(false); });
     return () => { active = false; };
   }, [lensed]);
-  const liquid = Boolean(config?.theme.liquidGlass);
+  const selected = selectedMaterial(config?.theme);
+  const material = effectiveMaterial(config);
+  const transparency = materialTransparency(config?.theme);
+  const showGlass = material !== "solid";
+  const fill = materialFill(transparency);
+  const strength = materialStrength(transparency);
+  const liquid = material === "liquid";
   const still = liveWallpaper === "";
-  const look: Look = { surface: palette?.surface ?? "#101418", dark: !lightScheme, tint: config?.theme.glassTint ?? 0.22 };
+  const look: Look = { surface: palette?.surface ?? "#101418", dark: !lightScheme, material, transparency };
   const latestLook = useRef(look);
   latestLook.current = look;
   useEffect(() => {
-    if (!liquid || !still || !canvas.current || !app.current) return;
+    if (!showGlass || !still || !canvas.current || !app.current) return;
     let alive = true;
     const controller = new AbortController();
     startLens(canvas.current, app.current, latestLook.current, controller.signal, () => {
@@ -357,8 +374,8 @@ export function App() {
       lens.current = null;
       setLensed(false);
     };
-  }, [liquid, still, wallpaper]);
-  useEffect(() => { lens.current?.look(latestLook.current); }, [look.surface, look.dark, look.tint]);
+  }, [showGlass, still, wallpaper]);
+  useEffect(() => { lens.current?.look(latestLook.current); }, [look.surface, look.dark, look.material, look.transparency]);
 
   const checkForUpdate = useCallback(() => {
     setChecking("checking");
@@ -435,12 +452,13 @@ export function App() {
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
       const send = pending.current;
+      const generation = changeGeneration.current;
       pending.current = {};
       saveQueue.current = saveQueue.current.then(async () => {
         try {
           const saved = await saveConfig(send);
-          setConfigState(saved);
-          setError(null);
+          setConfigState(current => reconcileConfig(current, saved, generation, changeGeneration.current, pending.current));
+          if (generation === changeGeneration.current) setError(null);
         } catch (e) {
           setError(t.saveError.replace("{error}", String(e)));
         }
@@ -456,9 +474,13 @@ export function App() {
     try {
       window.clearTimeout(timer.current);
       const send = pending.current;
+      const generation = changeGeneration.current;
       pending.current = {};
       const save = saveQueue.current.then(async () => {
-        if (Object.keys(send).length) setConfigState(await saveConfig(send));
+        if (Object.keys(send).length) {
+          const saved = await saveConfig(send);
+          setConfigState(current => reconcileConfig(current, saved, generation, changeGeneration.current, pending.current));
+        }
       });
       saveQueue.current = save.catch(() => {});
       await save;
@@ -488,6 +510,7 @@ export function App() {
   }, []);
 
   const reset = useCallback(() => {
+    const generation = ++changeGeneration.current;
     window.clearTimeout(timer.current);
     pending.current = {};
     saveQueue.current = saveQueue.current.then(async () => {
@@ -497,8 +520,8 @@ export function App() {
         const { launcher } = await loadConfig();
         const shortcuts = Object.fromEntries(Object.keys(launcher.shortcuts ?? {}).map((id) => [id, ""]));
         const saved = await saveConfig({ ...defaults, launcher: { ...defaults.launcher, shortcuts } } as Patch<Config>);
-        setConfigState(saved);
-        setError(null);
+        setConfigState(current => reconcileConfig(current, saved, generation, changeGeneration.current, pending.current));
+        if (generation === changeGeneration.current) setError(null);
       } catch (e) {
         setError(String(e));
       }
@@ -532,14 +555,10 @@ export function App() {
     { section: "style", label: t.colourSource, hint: t.colourSourceHint, target: "theme-colour", keywords: "theme colour color palette tema color principal" },
     { section: "style", label: t.musicPalette, hint: t.musicPaletteHint, target: "theme-colour", keywords: "music musical song theme neon color palette cancion tema dinamico portada" },
     { section: "style", label: t.mode, target: "theme-colour", keywords: "dark light system oscuro claro sistema" },
-    { section: "style", label: t.liquidGlass, hint: t.liquidGlassHint, target: "liquid-glass", keywords: "liquid glass cristal liquido vidrio transparente apple ios" },
-    { section: "style", label: t.glassFrame, available: Boolean(config.theme.liquidGlass), target: "liquid-glass", keywords: "glass frame edge border clear borde marco fondo barra transparente borroso" },
-    { section: "style", label: t.frameTransparency, available: Boolean(config.theme.liquidGlass), target: "liquid-glass", keywords: "bar frame background transparency opacity fondo barra marco transparencia opacidad" },
+    { section: "style", label: t.systemMaterial, hint: t.systemMaterialHint, target: "liquid-glass", keywords: "liquid glass cristal liquido vidrio sólido solid material transparente barra marco panel" },
+    { section: "style", label: t.transparency, available: selected !== "solid", target: "liquid-glass", keywords: "transparency opacity tint blur glass transparencia opacidad tinte desenfoque" },
     { section: "style", label: t.variant, target: "theme-colour", keywords: "variant variante esquema scheme" },
     { section: "wallpaper", label: t.wallpaperGalleryTitle, target: "wallpaper", keywords: "wallpaper background fondo pantalla imagen" },
-    { section: "style", label: t.transparency, hint: t.transparencyHint, target: "transparency", keywords: "transparency blur glass transparencia cristal" },
-    { section: "style", label: t.transparencyBase, available: config.appearance.transparency.enabled, target: "transparency", keywords: "transparency base opacidad opacity" },
-    { section: "style", label: t.transparencyLayers, available: config.appearance.transparency.enabled, target: "transparency", keywords: "transparency layers capas opacity" },
     { section: "style", label: t.resetThemeColour, target: "theme-colour", keywords: "reset colour color restablecer tema" },
     { section: "bar", label: t.barPersistent, hint: t.barPersistentHint, target: "bar-position", keywords: "bar persistent siempre visible" },
     { section: "bar", label: t.barSide, target: "bar-position", keywords: "bar side position izquierda derecha arriba abajo" },
@@ -774,44 +793,25 @@ export function App() {
           </div>
         </Row>
       </Card>
-      <Card id="liquid-glass" title={t.liquidGlass}>
-        <Row label={t.liquidGlass} hint={t.liquidGlassHint}>
-          <Toggle label={t.liquidGlass} checked={config.theme.liquidGlass ?? false}
-            onChange={(liquidGlass) => change({ theme: { liquidGlass } })} />
-        </Row>
-        <SubRow open={config.theme.liquidGlass ?? false} label={t.glassTint}>
-          <Slider label={t.glassTint} unit="%" min={0} max={100} value={Math.round((config.theme.glassTint ?? 0.22) * 100)}
-            onChange={(v) => change({ theme: { glassTint: v / 100 } })} />
-        </SubRow>
-        <SubRow open={config.theme.liquidGlass ?? false} label={t.glassFrame}>
-          <Segmented<"soft" | "clear" | "pane"> label={t.glassFrame} value={config.theme.glassFrame ?? "soft"}
+      <Card id="liquid-glass" title={t.systemMaterial}>
+        <div className="material-choices">
+          <VisualChoices<SystemMaterial> label={t.systemMaterial} hideLabel value={selected}
             options={[
-              { value: "pane", label: t.glassFramePane },
-              { value: "clear", label: t.glassFrameClear },
-              { value: "soft", label: t.glassFrameSoft },
+              { value: "solid", label: t.materialSolid, preview: <span className="material-sample" data-material="solid"><i /></span> },
+              { value: "glass", label: t.materialGlass, preview: <span className="material-sample" data-material="glass"><i /></span> },
+              { value: "liquid", label: t.liquidGlass, preview: <span className="material-sample" data-material="liquid"><i /></span> },
             ]}
-            onChange={(glassFrame) => change({ theme: { glassFrame } })} />
+            onChange={(material) => change({ theme: { material, liquidGlass: material === "liquid" } })} />
+        </div>
+        <SubRow open={selected !== "solid"} label={t.transparency}>
+          <Slider label={t.transparency} unit="%" min={0} max={100} value={Math.round(transparency * 100)}
+            onChange={(v) => change({ theme: { materialTransparency: v / 100 } })} />
         </SubRow>
-        <SubRow open={config.theme.liquidGlass ?? false} label={t.frameTransparency}>
-          <Slider label={t.frameTransparency} unit="%" min={0} max={100} value={Math.round((config.theme.frameTransparency ?? 1) * 100)}
-            onChange={(v) => change({ theme: { frameTransparency: v / 100 } })} />
-        </SubRow>
-      </Card>
-      <Card id="transparency" title={t.transparency}>
-        <Row label={t.transparency} hint={t.transparencyHint}>
-          <Toggle label={t.transparency} checked={config.appearance.transparency.enabled}
-            onChange={(enabled) => change({ appearance: { transparency: { enabled } } })} />
-        </Row>
-        <SubRow open={config.appearance.transparency.enabled} label={t.transparencyBase}>
-          <Slider label={t.transparencyBase} unit="%" min={20} max={100}
-            value={Math.round(config.appearance.transparency.base * 100)}
-            onChange={(v) => change({ appearance: { transparency: { base: v / 100 } } })} />
-        </SubRow>
-        <SubRow open={config.appearance.transparency.enabled} label={t.transparencyLayers}>
-          <Slider label={t.transparencyLayers} unit="%" min={10} max={100}
-            value={Math.round(config.appearance.transparency.layers * 100)}
-            onChange={(v) => change({ appearance: { transparency: { layers: v / 100 } } })} />
-        </SubRow>
+        <div className="material-hint">
+          {t.systemMaterialHint}
+          {config.appearance.performance === "max" ? <div>{t.performanceHint}</div>
+            : selected === "liquid" ? <div>{t.materialReference}</div> : null}
+        </div>
       </Card>
       <Card id="fonts" title={t.fonts}>
         <FontRow label={t.fontSans} value={config.appearance.font.family.sans}
@@ -1365,11 +1365,14 @@ export function App() {
   };
 
   return (
-    <div className="app" ref={app} style={paletteStyle(palette)} data-mode={config.theme.mode}
+    <div className="app" ref={app} style={{ ...paletteStyle(palette),
+      "--material-root": `${Math.round((fill + (1 - fill) * (liquid ? 0.20 : 0.45) * strength) * 100)}%`,
+      "--material-pane": `${Math.round((fill + (1 - fill) * (liquid ? 0.10 : 0.22) * strength) * 100)}%`,
+    } as CSSProperties} data-mode={config.theme.mode}
       data-scheme={isLightPalette(palette) ? "light" : "dark"}
-      data-glass={liquid ? "liquid" : undefined} data-lens={lensed || undefined}
+      data-material={material} data-glass={liquid ? "liquid" : undefined} data-lens={(showGlass && lensed) || undefined}
       data-soft-corners={(wantsSoftEdge && softEdge) || undefined}>
-      {liquid ? <canvas key={wallpaper} ref={canvas} className="lens" aria-hidden="true" /> : null}
+      {showGlass ? <canvas key={wallpaper} ref={canvas} className="lens" aria-hidden="true" /> : null}
       <nav className="nav" data-tauri-drag-region>
         <div className="nav-header" data-tauri-drag-region>
           <img className="nav-logo" src={mewonLogo} alt="" />
