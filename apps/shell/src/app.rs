@@ -30,7 +30,7 @@ use norbanner_shell::{
     watch::{FileWatch, RegistryWatch},
     workarea::{self, Reserve},
 };
-use norbanner_theme::{Theme, Variant};
+use norbanner_theme::{Palette, Theme, Variant};
 use windows::{
     Win32::{
         Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
@@ -1554,6 +1554,8 @@ pub struct App {
     /// The other mode's palette (light when the theme is dark, and the
     /// reverse), for widgets whose text sits right on the wallpaper.
     theme_other: Theme,
+    /// The untouched, opaque theme, independent of the glass palette.
+    solid_palette: Palette,
     /// What the Desktop folder holds, and when its folders last changed.
     desk_items: Vec<norbanner_shell::desktop_items::DesktopItem>,
     desk_items_stamp: Vec<Option<SystemTime>>,
@@ -1834,6 +1836,7 @@ impl App {
             desk_list: None,
             desk_list_scroll: 0.0,
             theme_other: Theme::default(),
+            solid_palette: Theme::default().palette,
             desk_items: Vec::new(),
             desk_items_stamp: Vec::new(),
             desk_selected: Vec::new(),
@@ -2460,6 +2463,7 @@ impl App {
         };
         self.theme = build(source, dark, variant);
         self.theme_other = build(source, !dark, variant);
+        self.solid_palette = self.theme.palette;
         if self.config.theme.liquid_glass {
             self.theme.palette = self.theme.palette.liquid(dark);
             self.theme_other.palette = self.theme_other.palette.liquid(!dark);
@@ -8293,8 +8297,8 @@ impl App {
         if screen.launcher.wanted && self.launcher.in_gallery() && screen.pointer != pointer
             && let Some((x, y)) = pointer
             && let Some(hit) = screen.hit_at(x, y, |k| matches!(k, HitKind::Click(_)))
-            && let HitKind::Click(Action::LauncherRun(i)) = &hit.kind
-            && self.launcher.hover_wallpaper(*i)
+            && let HitKind::Click(action) = &hit.kind
+            && self.launcher.hover_wallpaper_action(action)
         {
             screen.dirty = true;
         }

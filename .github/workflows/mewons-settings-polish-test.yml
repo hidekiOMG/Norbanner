@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Wallpaper sources and widget materials
+name: Mewon's 0.2.10 - Solid theme and source hover
 on:
   push:
     branches: [mewons-wallpaper-sources-materials-0.2.10]
@@ -38,6 +38,8 @@ jobs:
       - name: Test gallery navigation, sources and lyrics material
         run: |
           cargo test --locked --release -p norbanner-config widget_material
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner widget_solid_palette
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner gallery
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -97,13 +99,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Sources-Materials-Verification
+          name: Mewons-Solid-Hover-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Sources-Materials
+          name: Mewons-0.2.10-Solid-Hover
           path: portable/
           if-no-files-found: error
           retention-days: 14

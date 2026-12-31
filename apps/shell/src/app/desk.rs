@@ -769,6 +769,7 @@ impl App {
         let palette = self.theme.palette;
         let other = self.theme_other.palette;
         let dark = self.theme.dark;
+        let palettes = widgets::DeskPalettes { theme: palette, other, dark, solid: self.solid_palette };
         // Only the layers drawn now need their items laid out (this runs on
         // every frame of anything, the bar's included).
         let drawn: Vec<bool> = self
@@ -922,7 +923,7 @@ impl App {
                         targets: &places[i].1,
                         drop_fence: places[i].2.as_deref(),
                         drop_fade: places[i].3,
-                        palettes: (palette, other, dark),
+                        palettes,
                     },
                 );
                 ui.p.opacity = before;
@@ -974,11 +975,12 @@ impl App {
     fn draw_moving_widgets(&mut self, i: usize, alone: bool, now: Instant) -> bool {
         let config = &self.config;
         let state = &self.state;
-        let palettes = (
-            self.theme.palette,
-            self.theme_other.palette,
-            self.theme.dark,
-        );
+        let palettes = widgets::DeskPalettes {
+            theme: self.theme.palette,
+            other: self.theme_other.palette,
+            dark: self.theme.dark,
+            solid: self.solid_palette,
+        };
         let desk = &mut self.desks[i];
         let bounds = desk.bounds();
         let scale = desk.scale;

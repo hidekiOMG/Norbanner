@@ -114,9 +114,35 @@ pub struct DeskExtras<'a> {
     pub targets: &'a [Rect],
     pub drop_fence: Option<&'a str>,
     pub drop_fade: f32,
-    /// The theme's palette, the other mode's, and whether the theme is
-    /// dark: text right on the wallpaper takes whichever reads there.
-    pub palettes: (Palette, Palette, bool),
+    pub palettes: DeskPalettes,
+}
+
+/// Keep the opaque scheme separate from the translucent glass roles.
+/// Widgets with a solid material must use the real theme, not the glass
+/// highlights with their alpha forcibly set to one.
+#[derive(Clone, Copy)]
+pub struct DeskPalettes {
+    pub theme: Palette,
+    pub other: Palette,
+    pub dark: bool,
+    pub solid: Palette,
+}
+
+impl DeskPalettes {
+    fn dark_palette(self) -> Palette {
+        if self.dark { self.theme } else { self.other }
+    }
+
+    fn fixed_material(self, widget: &Widget, background: &str) -> Option<Palette> {
+        match background {
+            "solid" => Some(self.solid),
+            "none" | "liquid" => None,
+            "glass" if widget.kind == "lyrics" && widget.style == "beautiful" => {
+                Some(self.dark_palette())
+            }
+            _ => Some(self.theme),
+        }
+    }
 }
 
 /// How long an icon's hover effect takes to come in or go.
@@ -479,7 +505,7 @@ fn draw_one(
     r: Rect,
     bounds: Rect,
     view: DeskView,
-    palettes: (Palette, Palette, bool),
+    palettes: DeskPalettes,
 ) -> Option<Rect> {
     // Each widget in the palette that reads over what is behind it.
     let palette = palette_for(ui, widget, bounds, r, palettes);
@@ -617,7 +643,7 @@ pub fn draw_moving(
     bounds: Rect,
     widgets: &[Widget],
     which: &[(usize, Rect, Rect)],
-    palettes: (Palette, Palette, bool),
+    palettes: DeskPalettes,
 ) {
     for &(i, r, reach) in which {
         ui.p.wipe(reach);
@@ -656,7 +682,7 @@ pub fn wallpaper(ui: &mut Ui, bounds: Rect) {
 }
 
 /// A category box: frosted glass with the category's icon, name and count.
-fn draw_fence(ui: &mut Ui, fence: &Fence, bounds: Rect, palettes: (Palette, Palette, bool)) {
+fn draw_fence(ui: &mut Ui, fence: &Fence, bounds: Rect, palettes: DeskPalettes) {
     let p = *ui.pal;
     let r = fence.rect;
     let scale = category_scale(ui.config.desktop.icon_size_px());
@@ -739,7 +765,7 @@ fn draw_fence(ui: &mut Ui, fence: &Fence, bounds: Rect, palettes: (Palette, Pale
     // Glass is tinted by the theme. Sample the raw wallpaper only when
     // there is no surface at all; otherwise its brightness can choose
     // black text for a dark glass header.
-    let (theme_p, other_p, dark) = palettes;
+    let DeskPalettes { theme: theme_p, other: other_p, dark, .. } = palettes;
     let (dark_p, light_p) = if dark {
         (theme_p, other_p)
     } else {
@@ -4373,18 +4399,13 @@ fn palette_for(
     widget: &Widget,
     bounds: Rect,
     r: Rect,
-    palettes: (Palette, Palette, bool),
+    palettes: DeskPalettes,
 ) -> Palette {
-    let (theme, other, dark) = palettes;
+    let DeskPalettes { theme, other, dark, .. } = palettes;
     let (dark_p, light_p) = if dark { (theme, other) } else { (other, theme) };
     let background = widget.effective_background(ui.p.glass.is_some());
-    let on_wallpaper = matches!(background, "none" | "liquid");
-    if widget.kind == "lyrics" && widget.style == "beautiful" && background == "glass" {
-        // Beautiful lyrics darken their card: light letters always.
-        return dark_p;
-    }
-    if !on_wallpaper {
-        return theme;
+    if let Some(palette) = palettes.fixed_material(widget, background) {
+        return palette;
     }
     // What moves under it may be anything: the glass's veil is the theme's,
     // and with no card the letters are light, as the icons' names.
@@ -4623,6 +4644,41 @@ pub fn place_icons(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn widget_solid_palette_respects_theme_with_global_glass() {
+        use norbanner_theme::{Theme, Variant};
+        for dark in [true, false] {
+            for source in [0x8534d8, 0xe89225, 0x39ab68, 0x4788ee] {
+                for music in [false, true] {
+                    let build: fn(u32, bool, Variant) -> Theme = if music { Theme::from_music_source } else { Theme::from_source };
+                    let base = build(source, dark, Variant::TonalSpot).palette;
+                    let other = build(source, !dark, Variant::TonalSpot).palette;
+                    for global_glass in [true, false] {
+                        let palettes = DeskPalettes {
+                            theme: if global_glass { base.liquid(dark) } else { base },
+                            other: if global_glass { other.liquid(!dark) } else { other },
+                            dark,
+                            solid: base,
+                        };
+                        for (kind, styles) in norbanner_config::WIDGET_STYLES {
+                            for style in *styles {
+                                let mut widget = Widget { kind: (*kind).into(), style: (*style).into(), ..Default::default() };
+                                widget.set_background_choice("solid");
+                                let effective = widget.effective_background(global_glass);
+                                let actual = palettes.fixed_material(&widget, effective).unwrap();
+                                assert_eq!(actual, base);
+                                let c = actual.surface_container;
+                                assert!((c.a - 1.0).abs() < f32::EPSILON);
+                                let luma = 0.2126*c.r + 0.7152*c.g + 0.0722*c.b;
+                                assert_eq!(luma < 0.5, dark);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn editing_grid_is_released_when_editing_ends() {

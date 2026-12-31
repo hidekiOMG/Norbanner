@@ -358,12 +358,14 @@ impl Gallery {
 
     /// The selection moved: the card grows again.
     pub fn touched(&mut self) {
-        self.selected_changed = Some(Instant::now());
+        // The management list is static. It only needs one repaint when
+        // the selection changes, never a card-growth animation.
+        self.selected_changed = (!self.managing).then(Instant::now);
     }
 
     /// Whether the selected card is still growing.
     pub fn moving(&self, now: Instant) -> bool {
-        self.selected_changed
+        !self.managing && self.selected_changed
             .is_some_and(|at| now.saturating_duration_since(at).as_secs_f32() < 0.25)
     }
 
@@ -537,6 +539,13 @@ fn header(
     );
 }
 
+/// Container roles in liquid glass are almost-white highlights, not an
+/// actual background. Use the theme's real surface, tinted very gently.
+fn source_row_fill(p: &norbanner_theme::Palette, selected: bool) -> norbanner_theme::Color {
+    let (tint, opacity) = if selected { (0.13, 0.88) } else { (0.04, 0.75) };
+    p.surface.mix(p.primary, tint).with_alpha(opacity)
+}
+
 fn draw_sources(ui: &mut Ui, area: Rect, d: f32, launcher: &LauncherState) {
     use WallpaperLibraryEdit::*;
     let p = *ui.pal;
@@ -552,7 +561,13 @@ fn draw_sources(ui: &mut Ui, area: Rect, d: f32, launcher: &LauncherState) {
         let row = Rect::new(area.x, area.y + n as f32 * height, area.w - 10.0*d, height-gap);
         let at = first+n;
         let selected = at == launcher.selected;
-        ui.p.rect(row, t.rounding.small, if selected { p.primary.with_alpha(0.17) } else { p.surface_container_high.with_alpha(0.56) });
+        ui.p.rect(row, t.rounding.small, source_row_fill(&p, selected));
+        if selected {
+            ui.p.outline(row, t.rounding.small, 1.0 * d, p.primary.with_alpha(0.62));
+        }
+        // The entire row selects, but only its action button removes or
+        // restores the source. Register the button last so it wins clicks.
+        ui.click(row, Action::LauncherSelect(at));
         let action = match &item.kind {
             Kind::Run(Action::EditWallpaperLibrary(edit)) => match edit {
                 DefaultFolder(true) => word("wall_source_enable"),
@@ -686,6 +701,34 @@ fn draw_card(ui: &mut Ui, card: Rect, d: f32, gallery: &Gallery, item: &Item, se
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gallery_source_rows_follow_theme_and_keep_text_readable() {
+        use norbanner_theme::{Color, Theme, Variant};
+        let luma = |c: Color| {
+            let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126*linear(c.r) + 0.7152*linear(c.g) + 0.0722*linear(c.b)
+        };
+        for dark in [true, false] {
+            for source in [0x9038e8, 0xeb9825, 0x3ebc78, 0x3e88eb] {
+                let base = Theme::from_source(source, dark, Variant::TonalSpot).palette;
+                for p in [base, base.liquid(dark)] {
+                    for selected in [false, true] {
+                        let fill = source_row_fill(&p, selected);
+                        // Even if the wallpaper under the row is the
+                        // opposite brightness, labels retain contrast.
+                        let behind = Color::from_u32(if dark { 0xffffff } else { 0 });
+                        let visible = behind.mix(fill, fill.a);
+                        let a = luma(visible);
+                        let b = luma(p.on_surface);
+                        assert_eq!(luma(fill) < 0.5, dark);
+                        assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
+                    }
+                    assert_ne!(source_row_fill(&p, true), source_row_fill(&p, false));
+                }
+            }
+        }
+    }
 
     fn gallery(count: usize) -> (Gallery, Vec<Item>) {
         let gallery = Gallery {

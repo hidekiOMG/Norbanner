@@ -300,6 +300,18 @@ impl LauncherState {
         false
     }
 
+    /// Source rows and their nested action buttons share a selection,
+    /// but a row click never executes the destructive action.
+    pub fn hover_wallpaper_action(&mut self, action: &Action) -> bool {
+        match action {
+            Action::LauncherRun(index) => self.hover_wallpaper(*index),
+            Action::LauncherSelect(index) if self.gallery.as_ref().is_some_and(|g| g.managing) => {
+                self.hover_wallpaper(*index)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether the wallpaper cards show instead of rows.
     pub fn in_gallery(&self) -> bool {
         self.gallery.is_some()
@@ -1981,6 +1993,12 @@ mod tests {
         launcher.refresh(&[], &config);
         assert_eq!(launcher.gallery_grid(), Some((1, gallery::SOURCE_ROWS)));
         assert_eq!(launcher.items.len(), 22);
+        assert!(launcher.hover_wallpaper_action(&Action::LauncherSelect(3)));
+        assert_eq!((launcher.selected, launcher.first), (3, 0));
+        assert!(!launcher.hover_wallpaper_action(&Action::LauncherRun(3)));
+        assert!(!launcher.gallery.as_ref().unwrap().moving(Instant::now()));
+        assert!(!launcher.hover_wallpaper_action(&Action::LauncherSelect(usize::MAX)));
+        assert!(launcher.hover_wallpaper_action(&Action::LauncherSelect(0)));
         launcher.scroll(1);
         assert_eq!(launcher.selected, 1);
         launcher.page(1);
