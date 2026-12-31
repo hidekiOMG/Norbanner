@@ -48,8 +48,59 @@ pub struct Item {
     pub group: u8,
 }
 
+/// A single, explicitly selected folder reference. The index and name
+/// guard against a folder being moved or renamed while the picker is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderRepair {
+    pub folder: usize,
+    pub folder_name: String,
+    pub old: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepairError {
+    Changed,
+    Duplicate,
+}
+
+impl FolderRepair {
+    pub fn replace(&self, folders: &mut [norbanner_config::BarFolder], new: &str) -> Result<(), RepairError> {
+        let f = folders.get_mut(self.folder).filter(|f| f.name == self.folder_name)
+            .ok_or(RepairError::Changed)?;
+        replace_reference(&mut f.apps, &self.old, new)
+    }
+
+    pub fn label(&self) -> &str {
+        self.old.rsplit(['\\', '/']).next().unwrap_or(&self.old)
+    }
+}
+
+/// Never remove an existing tile, even when the proposed app is already
+/// present. Replacing one unique reference preserves its original slot.
+fn replace_reference(ids: &mut [String], old: &str, new: &str) -> Result<(), RepairError> {
+    let mut matches = ids.iter().enumerate().filter(|(_, id)| id.eq_ignore_ascii_case(old));
+    let index = matches.next().map(|(i, _)| i).ok_or(RepairError::Changed)?;
+    if matches.next().is_some() || new.is_empty() || old.eq_ignore_ascii_case(new) {
+        return Err(RepairError::Changed);
+    }
+    if ids.iter().any(|id| id.eq_ignore_ascii_case(new)) {
+        return Err(RepairError::Duplicate);
+    }
+    ids[index] = new.to_owned();
+    Ok(())
+}
+
+/// An explicit successful rename within Mewon's is proof of identity.
+/// Leave ambiguous/duplicate references alone for manual repair.
+pub fn migrate_folder_path(folders: &mut [norbanner_config::BarFolder], old: &str, new: &str) {
+    for f in folders {
+        let _ = replace_reference(&mut f.apps, old, new);
+    }
+}
+
 #[derive(Default)]
 pub struct LauncherState {
+    pub repair: Option<FolderRepair>,
     pub query: String,
     pub selected: usize,
     pub first: usize,
@@ -222,7 +273,17 @@ impl LauncherState {
         growing || status
     }
 
+    pub fn cancel_repair(&mut self) {
+        if self.repair.take().is_some() {
+            self.items.clear();
+            self.status = None;
+            self.selected = 0;
+            self.first = 0;
+        }
+    }
+
     pub fn clear(&mut self) {
+        self.cancel_repair();
         self.view = View::Categories;
         self.list_first = 0;
         self.query.clear();
@@ -552,6 +613,21 @@ impl LauncherState {
     pub fn refresh(&mut self, apps: &[App], config: &Config) {
         let prefix = config.launcher.action_prefix.as_str();
         let query = self.query.clone();
+        // Repair uses the existing app catalogue and ranker only. No web
+        // search, calculator, commands or arbitrary typed paths can replace a tile.
+        if self.repair.is_some() {
+            self.home = false;
+            self.gallery = None;
+            self.items = if query.trim().is_empty() {
+                Vec::new()
+            } else {
+                fuzzy::rank(&query, apps, |a| &a.search).into_iter().map(|(app, _)| search_app(app)).collect()
+            };
+            self.selected = self.selected.min(self.items.len().saturating_sub(1));
+            self.first = self.first.min(self.items.len().saturating_sub(1));
+            self.follow_selection();
+            return;
+        }
         self.home = query.trim().is_empty();
         if self.home {
             self.gallery = None;
@@ -592,14 +668,7 @@ impl LauncherState {
                     items.push(item);
                 }
                 items.extend(fuzzy::rank(&query, apps, |a| &a.search).into_iter().map(
-                    |(app, _)| Item {
-                        kind: Kind::App(app.id.clone()),
-                        title: app.name.clone(),
-                        subtitle: String::new(),
-                        glyph: icons::APPS,
-                        tag: "",
-                        group: 0,
-                    },
+                    |(app, _)| search_app(app),
                 ));
                 items.push(web);
                 items
@@ -670,7 +739,16 @@ impl LauncherState {
 
     /// What running row `index` does: an action for the app, or `None`
     /// when it only changed the query (the caller refreshes).
+    pub fn repair_candidate<'a>(&'a self, index: usize, apps: &[App]) -> Option<&'a str> {
+        self.repair.as_ref()?;
+        let Kind::App(id) = &self.items.get(index)?.kind else { return None; };
+        apps.iter().any(|app| app.id == *id).then_some(id.as_str())
+    }
+
     pub fn run(&mut self, index: usize, config: &Config) -> Option<Action> {
+        // Repair has its own explicit selection handler; never launch the
+        // program as a side effect of choosing a replacement.
+        if self.repair.is_some() { return None; }
         let item = self.items.get(index)?.clone();
         match item.kind {
             Kind::App(id) => Some(Action::Launch(id)),
@@ -683,6 +761,17 @@ impl LauncherState {
             }
             Kind::Run(action) => Some(action),
         }
+    }
+}
+
+fn search_app(app: &App) -> Item {
+    Item {
+        kind: Kind::App(app.id.clone()),
+        title: app.name.clone(),
+        subtitle: String::new(),
+        glyph: icons::APPS,
+        tag: "",
+        group: 0,
     }
 }
 
@@ -1208,7 +1297,7 @@ pub fn draw(ui: &mut Ui, rect: Rect, launcher: &LauncherState) {
     let wallpaper_gallery = launcher.in_gallery();
     let search = Rect::new(inner.x, inner.y, inner.w, m.search);
     search_field(ui, search, launcher);
-    let body = if wallpaper_gallery {
+    let mut body = if wallpaper_gallery {
         let top = search.bottom();
         Rect::new(inner.x, top, inner.w, inner.bottom() - m.pad - top)
     } else {
@@ -1219,6 +1308,16 @@ pub fn draw(ui: &mut Ui, rect: Rect, launcher: &LauncherState) {
             inner.bottom() - search.bottom() - 8.0 * m.d - m.pad,
         )
     };
+    if let Some(repair) = &launcher.repair {
+        let label = word("folder_repair_choose").replace("{}", repair.label());
+        ui.p.text(
+            &label,
+            Rect::new(body.x, body.y, body.w, m.row),
+            TextStyle::new(ui.t.font.smaller).weight(600.0),
+            ui.pal.on_surface,
+        );
+        body = Rect::new(body.x, body.y + m.row, body.w, (body.h - m.row).max(0.0));
+    }
     if wallpaper_gallery && let Some(gallery) = &launcher.gallery {
         gallery::draw(ui, body, m.d, launcher, gallery);
     } else if !launcher.home {
@@ -1668,7 +1767,7 @@ fn search_field(ui: &mut Ui, search: Rect, launcher: &LauncherState) {
     if launcher.query.is_empty() {
         ui.p.rect(caret(text_rect.x), 0.75, a);
         ui.p.text(
-            s.launcher_placeholder,
+            if launcher.repair.is_some() { word("folder_repair_search") } else { s.launcher_placeholder },
             text_rect.offset(t.spacing.small, 0.0),
             style,
             pal.on_surface_variant,
@@ -1778,7 +1877,9 @@ fn results(ui: &mut Ui, area: Rect, m: &Metrics, launcher: &LauncherState) {
     let s = text();
     if launcher.items.is_empty() {
         ui.p.text(
-            s.no_results,
+            if launcher.repair.is_some() && launcher.query.trim().is_empty() {
+                word("folder_repair_search")
+            } else { s.no_results },
             Rect::new(area.x, area.y, area.w, m.row),
             TextStyle::new(t.font.smaller).center(),
             pal.on_surface_variant,
@@ -1916,6 +2017,84 @@ mod tests {
         }
         assert!(recycle_bin_result("").is_none());
         assert!(recycle_bin_result("spotify").is_none());
+    }
+
+    #[test]
+    fn folder_repair_keeps_identity_order_and_other_folders() {
+        let old = r"C:\Users\Test\Desktop\osu!.lnk";
+        let new = r"shell:AppsFolder\velopack.osulazer";
+        let target = FolderRepair { folder: 0, folder_name: "Juegos".into(), old: old.into() };
+        let mut folders = vec![
+            norbanner_config::BarFolder { name: "Juegos".into(), apps: vec!["before".into(), old.into(), "after".into()] },
+            norbanner_config::BarFolder { name: "Other".into(), apps: vec![old.into()] },
+        ];
+        assert_eq!(target.replace(&mut folders, new), Ok(()));
+        assert_eq!(folders[0].apps, vec!["before", new, "after"]);
+        assert_eq!(folders[1].apps, vec![old]);
+        let unchanged = folders.clone();
+        assert_eq!(target.replace(&mut folders, "different"), Err(RepairError::Changed));
+        assert_eq!(folders, unchanged);
+    }
+
+    #[test]
+    fn folder_repair_refuses_duplicates_and_changed_folder() {
+        let mut folders = vec![norbanner_config::BarFolder {
+            name: "Games".into(), apps: vec!["old".into(), "new".into()]
+        }];
+        let target = FolderRepair { folder: 0, folder_name: "Games".into(), old: "old".into() };
+        let before = folders.clone();
+        assert_eq!(target.replace(&mut folders, "NEW"), Err(RepairError::Duplicate));
+        assert_eq!(folders, before);
+        folders[0].name = "Other".into();
+        assert_eq!(target.replace(&mut folders, "different"), Err(RepairError::Changed));
+        folders[0].name = "Games".into();
+        folders[0].apps.push("OLD".into());
+        assert_eq!(target.replace(&mut folders, "different"), Err(RepairError::Changed));
+    }
+
+    #[test]
+    fn folder_repair_catalogue_only_and_cancel_do_not_launch() {
+        let config = Config::default();
+        let apps = vec![App {
+            id: r"shell:AppsFolder\velopack.osulazer".into(),
+            name: "osu!(lazer)".into(), search: "osu!(lazer)".into()
+        }];
+        let mut launcher = LauncherState {
+            repair: Some(FolderRepair { folder: 0, folder_name: "Games".into(), old: "osu!.lnk".into() }),
+            ..Default::default()
+        };
+        launcher.refresh(&apps, &config);
+        assert!(!launcher.home && launcher.items.is_empty());
+        for query in [">wallpaper", "2+2", "not an application"] {
+            launcher.query = query.into();
+            launcher.refresh(&apps, &config);
+            assert!(launcher.items.iter().all(|item| matches!(&item.kind, Kind::App(_))));
+        }
+        launcher.query = "osu".into();
+        launcher.refresh(&apps, &config);
+        assert_eq!(launcher.repair_candidate(0, &apps), Some(apps[0].id.as_str()));
+        assert!(launcher.repair_candidate(0, &[]).is_none());
+        assert!(launcher.run(0, &config).is_none());
+        launcher.cancel_repair();
+        assert!(launcher.repair.is_none() && launcher.items.is_empty());
+        launcher.refresh(&apps, &config);
+        assert_eq!(launcher.run(0, &config), Some(Action::Launch(apps[0].id.clone())));
+    }
+
+    #[test]
+    fn folder_repair_rename_migrates_exact_path_only() {
+        let old = r"C:\Desktop\old.lnk";
+        let new = r"C:\Desktop\new.lnk";
+        let other = r"C:\Other\old.lnk";
+        let mut folders = vec![
+            norbanner_config::BarFolder { name: "A".into(), apps: vec![other.into(), old.to_uppercase()] },
+            norbanner_config::BarFolder { name: "B".into(), apps: vec![old.into(), new.into()] },
+            norbanner_config::BarFolder { name: "C".into(), apps: vec![old.into()] },
+        ];
+        migrate_folder_path(&mut folders, old, new);
+        assert_eq!(folders[0].apps, vec![other, new]);
+        assert_eq!(folders[1].apps, vec![old, new]);
+        assert_eq!(folders[2].apps, vec![new]);
     }
 
     #[test]

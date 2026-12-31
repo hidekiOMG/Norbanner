@@ -869,6 +869,22 @@ pub(super) fn pinnable_path(path: &str) -> bool {
         .any(|ext| lower.ends_with(ext))
 }
 
+/// Offer repair only on a demonstrably missing app reference, not when
+/// Windows simply fails to draw its icon. No background scan is added.
+fn folder_reference_missing(id: &str, apps: &[norbanner_shell::apps::App]) -> bool {
+    if pinnable_path(id) && std::path::Path::new(id).is_absolute() {
+        return norbanner_shell::pins::missing_fixed_path(id);
+    }
+    const PREFIX: &str = "shell:AppsFolder\\";
+    if id.get(..PREFIX.len()).is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
+        && !apps.is_empty()
+        && !apps.iter().any(|a| a.id.eq_ignore_ascii_case(id))
+    {
+        return !norbanner_shell::pins::missing_configured(&[id.to_owned()], apps).is_empty();
+    }
+    false
+}
+
 /// Whether a full-screen app (a game, a presentation) is in front: the
 /// screen then shows it, not the wallpaper behind the card.
 fn full_screen_app() -> bool {
@@ -3739,6 +3755,73 @@ impl App {
             .collect()
     }
 
+    /// A missing tile can be repaired using the exact app ID returned by the
+    /// launcher's existing Windows catalogue. Healthy apps use the old menu.
+    fn folder_repair_menu(&mut self, i: usize, k: usize, id: &str, x: i32, y: i32) {
+        use crate::{menu::Entry, modules::launcher::FolderRepair};
+        let Some(folder) = self.config.bar.folders.get(k) else { return; };
+        let target = FolderRepair { folder: k, folder_name: folder.name.clone(), old: id.into() };
+        let entries = [
+            Entry::Icon(1, strings::word("folder_repair").into(), crate::icons::EDIT),
+            Entry::Icon(2, strings::word("folder_repair_remove").into(), crate::icons::DELETE),
+        ];
+        let screen = &self.screens[i];
+        let (owner, left, top) = (screen.hwnd, screen.rect.left, screen.rect.top);
+        match crate::menu::show_entries(self.menu_ctx(), owner, left + x, top + y, &entries) {
+            Some(1) => {
+                self.open_keyboard_drawer(i, true);
+                self.launcher.repair = Some(target);
+                self.refresh_launcher();
+            }
+            Some(2) => {
+                self.save_config(|c| {
+                    if let Some(f) = c.bar.folders.get_mut(k).filter(|f| f.name == target.folder_name) {
+                        if let Some(index) = f.apps.iter().position(|a| a.eq_ignore_ascii_case(&target.old)) {
+                            f.apps.remove(index);
+                        }
+                    }
+                });
+                self.mark_all_dirty();
+            }
+            _ => {}
+        }
+    }
+
+    fn finish_folder_repair(&mut self, index: usize) {
+        use crate::modules::launcher::{RepairError, Status};
+        let Some(target) = self.launcher.repair.clone() else { return; };
+        let Some(new) = self.launcher.repair_candidate(index, &self.state.apps).map(str::to_owned) else { return; };
+        // Re-read under the normal configuration lock. If saving fails,
+        // leave the old tile and the picker untouched, not merely changed
+        // in memory for the rest of this session.
+        let mut result = Err(RepairError::Changed);
+        let saved = norbanner_config::update(&self.config_path, |mut cfg| {
+            result = target.replace(&mut cfg.bar.folders, &new);
+            cfg
+        });
+        match (saved, result) {
+            (Ok(saved), Ok(())) => {
+                self.config.bar.folders = saved.bar.folders;
+                self.config_stamp = None;
+                let _ = self.state.icons.get(&new);
+                self.close_keyboard_drawers();
+                self.perform(Action::OpenFolder(target.folder));
+            }
+            (Ok(_), Err(why)) => {
+                let message = match why {
+                    RepairError::Duplicate => "folder_repair_duplicate",
+                    RepairError::Changed => "folder_repair_changed",
+                };
+                self.launcher.set_status(Status::Failed(strings::word(message).into()));
+            }
+            (Err(error), _) => {
+                norbanner_shell::log::line(&format!("could not save repaired folder reference: {error}"));
+                self.launcher.set_status(Status::Failed(strings::word("folder_repair_failed").into()));
+            }
+        }
+        self.mark_all_dirty();
+    }
+
     /// The right-click menu of an app folder in the bar: rename or delete it.
     fn folder_menu(&mut self, i: usize, k: usize, x: i32, y: i32) {
         use crate::menu::Entry;
@@ -3916,6 +3999,9 @@ impl App {
         const END: u32 = 5;
         const BRING: u32 = 6;
         let screen = &self.screens[i];
+        if screen.launcher.wanted && self.launcher.repair.is_some() {
+            return;
+        }
         let tile = screen
             .bar_state
             .app_tiles
@@ -3963,7 +4049,16 @@ impl App {
                     Some(Action::OpenFolder(k)) => {
                         return self.folder_menu(i, k, x, y);
                     }
-                    Some(Action::Launch(id)) => (id, Vec::new()),
+                    Some(Action::Launch(id)) => {
+                        if self.config.launcher.enabled && screen.folder.wanted
+                            && let Some(k) = screen.bar_state.folder_open
+                            && self.config.bar.folders.get(k).is_some_and(|f| f.apps.iter().any(|a| a.eq_ignore_ascii_case(&id)))
+                            && folder_reference_missing(&id, &self.state.apps)
+                        {
+                            return self.folder_repair_menu(i, k, &id, x, y);
+                        }
+                        (id, Vec::new())
+                    },
                     Some(Action::LauncherApp(id)) => {
                         from_launcher = true;
                         (id, Vec::new())
@@ -4600,6 +4695,7 @@ impl App {
 
     fn close_keyboard_drawers(&mut self) {
         self.desk_renaming = None;
+        self.launcher.cancel_repair();
         let now = Instant::now();
         let scale = self.config.appearance.anim();
         self.close_keyboard_languages();
@@ -5615,6 +5711,7 @@ impl App {
                 self.close_keyboard_drawers();
                 shell_launcher::open_as_admin_detached(&id);
             }
+            Action::LauncherRun(index) if self.launcher.repair.is_some() => self.finish_folder_repair(index),
             Action::LauncherRun(index) => match self.launcher.run(index, &self.config) {
                 Some(action) => {
                     // Commands that show their result in the launcher keep
@@ -6865,7 +6962,7 @@ impl App {
                 };
                 // An app in the launcher may be dragged onto the bar.
                 screen.launch_drag = match hit.as_ref().map(|h| &h.kind) {
-                    Some(HitKind::Click(Action::LauncherRun(index))) => self
+                    Some(HitKind::Click(Action::LauncherRun(index))) if self.launcher.repair.is_none() => self
                         .launcher
                         .items
                         .get(*index)
@@ -9458,6 +9555,26 @@ fn wake(control: isize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_repair_only_offered_for_missing_reference_not_bad_icon() {
+        let path = std::env::temp_dir().join(format!("mewons-folder-repair-{}.lnk", std::process::id()));
+        let id = path.to_string_lossy();
+        // The contents are intentionally not a decodable shortcut or icon:
+        // this is still an existing path and must not be marked missing.
+        std::fs::write(&path, b"not an icon").unwrap();
+        assert!(!folder_reference_missing(&id, &[]));
+        std::fs::remove_file(&path).unwrap();
+        assert!(folder_reference_missing(&id, &[]));
+        let doc = path.with_extension("txt");
+        assert!(!folder_reference_missing(&doc.to_string_lossy(), &[]));
+        let app = norbanner_shell::apps::App {
+            id: r"shell:AppsFolder\velopack.osulazer".into(),
+            name: "osu!(lazer)".into(), search: "osu".into()
+        };
+        assert!(!folder_reference_missing(&app.id, std::slice::from_ref(&app)));
+        assert!(!folder_reference_missing(&app.id, &[]));
+    }
 
     #[test]
     fn pin_uninstall_requires_a_stable_missing_target() {

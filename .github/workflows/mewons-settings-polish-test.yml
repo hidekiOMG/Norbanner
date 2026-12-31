@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Original app icon recovery
+name: Mewon's 0.2.10 - Launcher shortcut repair
 on:
   push:
     branches: [mewons-wallpaper-sources-materials-0.2.10]
@@ -114,6 +114,8 @@ jobs:
           cargo test --locked --release -p norbanner-shell icon_recovery -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner icon_recovery
+      - name: Test folder repair using the existing launcher catalogue
+        run: cargo test --locked --release -p norbanner folder_repair
       - name: Compile matching shell and Settings
         run: cargo build --locked --release -p norbanner -p norbanner-settings
       - name: Package checksummed shell and Settings
@@ -133,13 +135,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Original-Icon-Recovery-Verification
+          name: Mewons-Launcher-Shortcut-Repair-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Original-Icon-Recovery
+          name: Mewons-0.2.10-Launcher-Shortcut-Repair
           path: portable/
           if-no-files-found: error
           retention-days: 14

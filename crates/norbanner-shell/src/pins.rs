@@ -204,7 +204,7 @@ fn missing_with(
 
 /// Only a NotFound result on an available fixed drive is evidence of
 /// deletion. Never discard a network, removable or inaccessible path.
-fn missing_fixed_path(id: &str) -> bool {
+pub fn missing_fixed_path(id: &str) -> bool {
     let path = Path::new(id);
     if !path.is_absolute() {
         return false;

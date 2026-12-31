@@ -1307,6 +1307,13 @@ const WORDS: &[(&str, [&str; 4])] = &[
             "Remover de {}",
         ],
     ),
+    ("folder_repair", ["Repair shortcut", "Reparar acceso directo", "Réparer le raccourci", "Reparar atalho"]),
+    ("folder_repair_remove", ["Remove from folder", "Quitar de la carpeta", "Retirer du dossier", "Remover da pasta"]),
+    ("folder_repair_choose", ["Replace {} with an app", "Reemplazar {} por una aplicación", "Remplacer {} par une application", "Substituir {} por um aplicativo"]),
+    ("folder_repair_search", ["Search for the app", "Buscar la aplicación", "Rechercher l’application", "Buscar o aplicativo"]),
+    ("folder_repair_duplicate", ["App is already in this folder", "La aplicación ya está en esta carpeta", "Application déjà dans ce dossier", "Aplicativo já nesta pasta"]),
+    ("folder_repair_changed", ["The folder changed; try again", "La carpeta cambió; inténtalo de nuevo", "Le dossier a changé ; réessayez", "A pasta mudou; tente novamente"]),
+    ("folder_repair_failed", ["Could not save the repair", "No se pudo guardar la reparación", "Impossible de sauvegarder la réparation", "Não foi possível salvar o reparo"]),
     (
         "folder_rename",
         ["Rename", "Renombrar", "Renommer", "Renomear"],

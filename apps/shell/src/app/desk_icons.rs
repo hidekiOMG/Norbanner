@@ -1329,6 +1329,11 @@ impl App {
             let new = target.to_string_lossy().to_lowercase();
             if old != new {
                 self.save_config(|config| {
+                    // The physical rename succeeded, so the identity is
+                    // known: update only exact folder references, not icons.
+                    crate::modules::launcher::migrate_folder_path(
+                        &mut config.bar.folders, &id, target.to_string_lossy().as_ref(),
+                    );
                     if let Some(category) = config.desktop.icon_categories.remove(&old) {
                         config.desktop.icon_categories.insert(new.clone(), category);
                     }
