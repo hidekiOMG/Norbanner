@@ -57,6 +57,14 @@ pub struct IconDrag {
     pub since: Option<Instant>,
 }
 
+/// The transient edit belongs to one desktop layer and one category.
+pub(super) struct FenceRename {
+    pub hwnd: isize,
+    key: String,
+    editor: widgets::FenceEdit,
+    pressed: Option<u8>,
+}
+
 /// A category box held by the pointer.
 #[derive(Clone, Debug)]
 pub struct FenceDrag {
@@ -287,7 +295,7 @@ impl App {
         let widget_cells = widgets::blocked_cells((work.x, work.y), cols, rows, &widget_rects, cell);
         // A manually chosen free cell should stay put even if an auto box
         // formerly occupied it: that box can flow around the loose icon.
-        let preferred = if saved.iter().any(Option::is_some) { 
+        let preferred = if saved.iter().any(Option::is_some) {
             let mut preferred = preferred;
             for &(c,r) in saved.iter().flatten() {
                 if c < cols && r < rows && !widget_cells[(c*rows+r) as usize] {
@@ -500,6 +508,8 @@ impl App {
                 background: g.setting.background.clone(),
                 locked: g.setting.locked,
                 auto_hide: g.setting.auto_hide,
+                rename: self.fence_rename.as_ref().filter(|edit| edit.hwnd == desk.id() && edit.key == g.group.key())
+                    .map(|edit| edit.editor.clone()),
             });
         }
         (icons, fences)
@@ -614,6 +624,113 @@ impl App {
         if DeskGroup::from_key(key).is_some() {
             self.edit_fence(key, |f| f.set_title(title));
         }
+    }
+
+    fn begin_fence_rename(&mut self, i: usize, key: &str) {
+        let Some(group) = DeskGroup::from_key(key) else { return; };
+        let title = group.display_label(self.config.desktop.fences.get(key)).to_string();
+        self.finish_fence_rename(false);
+        self.finish_note();
+        let Some(desk) = self.desks.get_mut(i) else { return; };
+        desk.set_activatable(true);
+        let hwnd = desk.id();
+        self.fence_rename = Some(FenceRename { hwnd, key: key.into(), editor: widgets::FenceEdit::new(&title), pressed: None });
+        super::take_focus(desk.hwnd);
+        if norbanner_shell::tracker::foreground_window() != hwnd {
+            self.finish_fence_rename(false);
+        }
+        self.mark_desks_dirty();
+    }
+
+    pub(super) fn finish_fence_rename(&mut self, save: bool) {
+        let Some(edit) = self.fence_rename.take() else { return; };
+        if let Some(desk) = self.desks.iter_mut().find(|desk| desk.id() == edit.hwnd) {
+            desk.set_activatable(false);
+        }
+        if save && edit.editor.valid() { self.rename_fence(&edit.key, &edit.editor.text); }
+        self.mark_desks_dirty();
+    }
+
+    pub(super) fn cancel_empty_fence_edit(&mut self) {
+        if self.fence_rename.as_ref().is_some_and(|edit| !self.desk_items.iter().any(|item|
+            desk_group(item,&self.config.desktop.icon_categories).key() == edit.key)) {
+            self.finish_fence_rename(false);
+        }
+    }
+
+    pub(super) fn fence_rename_key(&mut self, vk: u16, ctrl: bool) -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        let Some(edit) = &mut self.fence_rename else { return false; };
+        let editor = &mut edit.editor;
+        match VIRTUAL_KEY(vk) {
+            VK_ESCAPE => { self.finish_fence_rename(false); return true; },
+            VK_RETURN => { if editor.valid() { self.finish_fence_rename(true); } return true; },
+            VK_BACK => editor.erase(true),
+            VK_DELETE => editor.erase(false),
+            VK_LEFT => editor.move_to(if editor.all { 0 } else { editor.cursor.saturating_sub(1) }),
+            VK_RIGHT => editor.move_to(if editor.all { editor.text.chars().count() } else { editor.cursor + 1 }),
+            VK_HOME => editor.move_to(0),
+            VK_END => editor.move_to(editor.text.chars().count()),
+            VK_A if ctrl => editor.all = true,
+            VK_V if ctrl => {
+                if let Some(pasted) = super::clipboard_text(self.control) { editor.insert(&pasted); }
+            }
+            VK_C if ctrl && editor.all => super::copy_to_clipboard(self.control, &editor.text),
+            VK_X if ctrl && editor.all => { super::copy_to_clipboard(self.control, &editor.text); editor.erase(true); }
+            _ => {}
+        }
+        self.mark_desks_dirty();
+        true
+    }
+
+    pub(super) fn fence_rename_char(&mut self, c: char) -> bool {
+        let Some(edit) = &mut self.fence_rename else { return false; };
+        if !c.is_control() { edit.editor.insert(&c.to_string()); self.mark_desks_dirty(); }
+        true
+    }
+
+    fn fence_rename_hit(&self, i: usize, at: (f32,f32)) -> Option<u8> {
+        let edit = self.fence_rename.as_ref()?;
+        let desk = self.desks.get(i).filter(|desk| desk.id() == edit.hwnd)?;
+        let (_, rect) = desk.fences.iter().find(|(key, _)| *key == edit.key)?;
+        let (field,ok,cancel) = widgets::fence_edit_rects(*rect,self.config.desktop.icon_size_px());
+        if ok.contains(at.0,at.1) { Some(1) }
+        else if cancel.contains(at.0,at.1) { Some(2) }
+        else if field.contains(at.0,at.1) || widgets::category_header(*rect,self.config.desktop.icon_size_px()).contains(at.0,at.1) { Some(0) }
+        else { None }
+    }
+
+    pub(super) fn fence_rename_down(&mut self, i: usize, at: (f32,f32), right: bool) -> bool {
+        if self.fence_rename.is_none() { return false; }
+        if right { self.finish_fence_rename(false); return false; }
+        let hit = self.fence_rename_hit(i,at);
+        if let Some(hit) = hit {
+            if let Some(edit) = &mut self.fence_rename { edit.pressed = Some(hit); }
+            return true;
+        }
+        // An outside click cancels silently, without applying a half-written name.
+        self.finish_fence_rename(false);
+        false
+    }
+
+    pub(super) fn fence_rename_up(&mut self, i: usize, at: (f32,f32), right: bool) -> bool {
+        if right { return false; }
+        let hit = self.fence_rename_hit(i,at);
+        let Some(edit) = &mut self.fence_rename else { return false; };
+        let Some(pressed) = edit.pressed.take() else { return false; };
+        if hit == Some(pressed) {
+            match pressed {
+                1 if edit.editor.valid() => self.finish_fence_rename(true),
+                2 => self.finish_fence_rename(false),
+                0 => { edit.editor.move_to(edit.editor.text.chars().count()); self.mark_desks_dirty(); },
+                _ => {},
+            }
+        }
+        true
+    }
+
+    pub(super) fn fence_rename_capture_lost(&mut self, hwnd: isize) {
+        if let Some(edit) = &mut self.fence_rename && edit.hwnd == hwnd { edit.pressed = None; }
     }
 
     pub(super) fn save_fences(&mut self) {
@@ -782,8 +899,7 @@ impl App {
             912 => self.edit_fence(key, |f| f.locked = !f.locked),
             913 => self.edit_fence(key, |f| f.auto_hide = !f.auto_hide),
             914 => {
-                // Reuse the existing launcher text entry; no new window or process.
-                self.open_launcher_at(&format!("category {key} "));
+                self.begin_fence_rename(i, key);
             }
             915 => self.rename_fence(key, ""),
             n @ 920..=925 => self.edit_fence(key, |f| {
@@ -1121,6 +1237,7 @@ impl App {
     }
 
     fn set_arrange(&mut self, arrange: &str) {
+        self.finish_fence_rename(false);
         let arrange = arrange.to_string();
         self.save_config(|c| c.desktop.arrange = arrange);
         self.mark_desks_dirty();

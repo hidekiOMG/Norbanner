@@ -1543,6 +1543,7 @@ pub struct App {
     desk_editing: bool,
     /// How far each box is scrolled, by category key (not saved).
     fence_scroll: std::collections::BTreeMap<String, f32>,
+    fence_rename: Option<desk_icons::FenceRename>,
     /// The notes widget being written in.
     desk_note: Option<usize>,
     /// The widget the editor's inspector shows.
@@ -1835,6 +1836,7 @@ impl App {
             desktop_reveal_until: None,
             desk_editing: false,
             fence_scroll: std::collections::BTreeMap::new(),
+            fence_rename: None,
             desk_note: None,
             desk_focus: None,
             desk_panel_scroll: 0.0,
@@ -3272,6 +3274,7 @@ impl App {
         }
         self.config = config;
         if desktop_changed {
+            self.finish_fence_rename(false);
             self.desk_note = None;
             self.sync_desks();
         }
@@ -6363,6 +6366,7 @@ impl App {
                 self.refresh_launcher();
             }
             Action::ToggleDesktopIcons => {
+                self.finish_fence_rename(false);
                 let on = !self.config.desktop.icons;
                 self.save_config(|c| c.desktop.icons = on);
                 self.request_desk_items();
@@ -6787,8 +6791,14 @@ impl App {
                 self.desk_scroll(i, x, y, delta);
             }
             Event::Deactivated { hwnd } if self.desk_index(hwnd).is_some() => {
+                if self.fence_rename.as_ref().is_some_and(|edit| edit.hwnd == hwnd)
+                    && tracker::foreground_window() != hwnd {
+                    self.finish_fence_rename(false);
+                }
                 return self.finish_note();
             }
+            Event::Key { vk, ctrl, .. } if self.fence_rename_key(vk, ctrl) => return,
+            Event::Char(c) if self.fence_rename_char(c) => return,
             Event::Key { vk, ctrl, .. } if self.note_key(vk, ctrl) => return,
             Event::Char(c) if self.note_char(c) => return,
             _ => {}
@@ -7074,6 +7084,7 @@ impl App {
                 }
             }
             Event::DisplayChange => {
+                self.finish_fence_rename(false);
                 let synced = self.sync_screens();
                 self.sync_desks();
                 if let Err(error) = synced {

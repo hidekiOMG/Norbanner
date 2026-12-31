@@ -85,6 +85,9 @@ pub fn material_glass(material: SystemMaterial, transparency: f32, colour: Color
     }
     Some((Liquid {
         material: Some((material, transparency.clamp(0.0, 1.0))),
+        // Thin common rim rather than a magnifying frame around large panes.
+        bezel: 9.0,
+        depth: 12.0,
         ..liquid(0.0, colour)
     }, colour))
 }

@@ -94,6 +94,128 @@ pub struct Fence {
     pub locked: bool,
     /// Rolls up unless hovered.
     pub auto_hide: bool,
+    /// Only this header is replaced while its name is being edited.
+    pub rename: Option<FenceEdit>,
+}
+
+/// Single-line editor shared by rendering and keyboard input. The cursor is
+/// a character index, not a byte index, so accented labels remain intact.
+#[derive(Clone, Debug)]
+pub struct FenceEdit {
+    pub text: String,
+    pub cursor: usize,
+    pub all: bool,
+}
+impl FenceEdit {
+    pub fn new(text: &str) -> Self {
+        Self { text: text.to_owned(), cursor: text.chars().count(), all: true }
+    }
+    fn byte(&self, at: usize) -> usize {
+        self.text.char_indices().nth(at).map_or(self.text.len(), |(i, _)| i)
+    }
+    pub fn insert(&mut self, text: &str) {
+        let incoming: String = text.chars().filter(|c| !c.is_control()).collect();
+        if incoming.is_empty() { return; }
+        if self.all { self.text.clear(); self.cursor = 0; self.all = false; }
+        let remaining = 48usize.saturating_sub(self.text.chars().count());
+        let incoming: String = incoming.chars().take(remaining).collect();
+        let at = self.byte(self.cursor);
+        self.text.insert_str(at, &incoming);
+        self.cursor += incoming.chars().count();
+    }
+    pub fn erase(&mut self, back: bool) {
+        if self.all { self.text.clear(); self.cursor = 0; self.all = false; return; }
+        let len = self.text.chars().count();
+        let (a,b) = if back { (self.cursor.saturating_sub(1), self.cursor) } else { (self.cursor, (self.cursor + 1).min(len)) };
+        let (a_byte,b_byte) = (self.byte(a), self.byte(b));
+        self.text.replace_range(a_byte..b_byte, "");
+        self.cursor = a;
+    }
+    pub fn move_to(&mut self, at: usize) {
+        self.cursor = at.min(self.text.chars().count());
+        self.all = false;
+    }
+    pub fn valid(&self) -> bool { !self.text.trim().is_empty() }
+}
+
+/// One layout for drawing and hit testing. The two small controls replace
+/// the usual count and chevron; the category box itself keeps its footprint.
+pub fn fence_edit_rects(rect: Rect, size: u32) -> (Rect, Rect, Rect) {
+    let h = category_header(rect, size);
+    let s = category_scale(size);
+    let pad = (4.0 * s).min(h.w / 10.0).min(h.h / 5.0);
+    let button = (24.0 * s).min(h.h - pad * 2.0).min(h.w / 4.0).max(0.0);
+    let y = h.y + (h.h - button) / 2.0;
+    let cancel = Rect::new(h.right() - pad - button, y, button, button);
+    let save = Rect::new(cancel.x - pad - button, y, button, button);
+    let input = Rect::new(h.x + pad, y, (save.x - h.x - pad * 2.0).max(0.0), button);
+    (input, save, cancel)
+}
+
+fn draw_fence_editor(ui: &mut Ui, r: Rect, edit: &FenceEdit) {
+    let p = *ui.pal;
+    let s = category_scale(ui.config.desktop.icon_size_px());
+    let (input, save, cancel) = fence_edit_rects(r, ui.config.desktop.icon_size_px());
+    // A real opaque field keeps the current name readable over any wall.
+    ui.p.rect(input, 7.0 * s, p.surface_container_high.with_alpha(0.96));
+    let text = Rect::new(input.x + 5.0*s, input.y, (input.w - 10.0*s).max(0.0), input.h);
+    let style = TextStyle::new(13.0 * s).weight(650.0);
+    if edit.all {
+        ui.p.rect(text, 3.0*s, p.primary.with_alpha(0.24));
+        ui.p.text(&edit.text, text, style, p.on_surface);
+    } else {
+        let chars: Vec<char> = edit.text.chars().collect();
+        let cursor = edit.cursor.min(chars.len());
+        let mut start = 0;
+        let mut prefix: String = chars[..cursor].iter().collect();
+        while start < cursor && ui.p.measure(&prefix, style).0 > (text.w - 3.0).max(0.0) {
+            start += 1;
+            prefix = chars[start..cursor].iter().collect();
+        }
+        let shown: String = chars[start..].iter().collect();
+        let caret = text.x + ui.p.measure(&prefix, style).0.min((text.w - 1.0).max(0.0));
+        ui.p.text(&shown, text, style, p.on_surface);
+        ui.p.line((caret,text.y+4.0*s),(caret,text.bottom()-4.0*s),1.4*s,p.primary);
+    }
+    for (box_, glyph, enabled) in [(save, icons::CHECK, edit.valid()),(cancel,icons::CLOSE,true)] {
+        let hovered = ui.hovered(box_) && enabled;
+        ui.p.rect(box_, 7.0*s, if hovered { p.primary.with_alpha(0.24) } else { p.surface_container_high.with_alpha(0.60) });
+        let (x,y) = box_.center();
+        ui.p.icon(glyph,x,y,17.0*s,0.0,if enabled { p.on_surface } else { p.on_surface.with_alpha(0.35) });
+    }
+}
+
+#[cfg(test)]
+mod inline_fence_tests {
+    use super::*;
+    #[test]
+    fn inline_fence_edit_replaces_selection_and_preserves_unicode() {
+        let mut edit = FenceEdit::new("Otros");
+        edit.insert("Música");
+        assert_eq!(edit.text, "Música");
+        edit.move_to(2);
+        edit.erase(true);
+        assert_eq!(edit.text, "Msica");
+        edit.insert("ú");
+        assert_eq!(edit.text, "Música");
+        edit.all = true;
+        edit.erase(false);
+        assert!(!edit.valid());
+        edit.insert(&"á".repeat(80));
+        assert_eq!(edit.text.chars().count(), 48);
+    }
+    #[test]
+    fn inline_fence_controls_stay_inside_header_at_each_icon_size() {
+        for size in [32,46,64,96] {
+            let rect = Rect::new(10.0,15.0,150.0,120.0);
+            let h = category_header(rect,size);
+            let (field,save,cancel) = fence_edit_rects(rect,size);
+            assert!(field.w > 0.0 && field.right() <= save.x && save.right() <= cancel.x);
+            for r in [field,save,cancel] {
+                assert!(r.x >= h.x && r.right() <= h.right() && r.y >= h.y && r.bottom() <= h.bottom());
+            }
+        }
+    }
 }
 
 /// The desktop item layer: the items, their category
@@ -730,6 +852,10 @@ fn draw_fence(ui: &mut Ui, fence: &Fence, bounds: Rect, palettes: DeskPalettes) 
                 p.on_surface.with_alpha(0.0),
             );
         }
+    }
+    if let Some(edit) = &fence.rename {
+        draw_fence_editor(ui, r, edit);
+        return;
     }
     // The corner sizes it: short diagonal lines, as on a widget. Nothing to
     // size while it is locked or rolls itself away.

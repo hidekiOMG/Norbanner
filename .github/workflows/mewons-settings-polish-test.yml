@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Desktop creation and context menus
+name: Mewon's 0.2.10 - Inline category names and refined glass edges
 on:
   push:
     branches: [mewons-wallpaper-sources-materials-0.2.10]
@@ -91,6 +91,11 @@ jobs:
           cargo test --locked --release -p norbanner desktop_menu_scroll
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner-shell menu_new_type
+      - name: Test inline category editing and compile glass shader
+        run: |
+          cargo test --locked --release -p norbanner inline_fence
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner the_shader_compiles
       - name: Compile matching shell and Settings
         run: cargo build --locked --release -p norbanner -p norbanner-settings
       - name: Package checksummed shell and Settings
@@ -110,13 +115,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Desktop-Context-Verification
+          name: Mewons-Glass-Rename-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Desktop-Context-Fix
+          name: Mewons-0.2.10-Glass-Rename
           path: portable/
           if-no-files-found: error
           retention-days: 14

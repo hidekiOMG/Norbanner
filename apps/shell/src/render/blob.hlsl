@@ -229,7 +229,13 @@ float4 sharedGlass(float2 p, float d)
     float dock = dockOwns(p, d) ? 1.0 : 0.0;
     float panel = max(smoothstep(3.0, -3.0, hole) * drawn(p, d), carried(p, hole) * (1.0 - dock));
     float corner = squareCorner(p);
-    float window = liquidHas.y * lerp(panel * (1.0 - dock), 1.0, lone) * (1.0 - corner);
+    float pane = lerp(panel * (1.0 - dock), 1.0, lone);
+    float window = liquidHas.y * pane * (1.0 - corner);
+    // A live drawer above an application has no static backdrop to refract.
+    // Do NOT borrow the desktop wallpaper for its rim: alpha must show the
+    // actual moving window, with the same narrow specular edge as a widget.
+    float livePane = pane * step(0.001, liquidFrame.w) * (1.0 - corner);
+    float wallPresence = liquidHas.x * (1.0 - livePane);
     float bezel = max(liquid.y, 1.0);
     float x = saturate(-d / bezel);
     float k = 1.0 - x;
@@ -248,7 +254,7 @@ float4 sharedGlass(float2 p, float d)
         travel = (pow(flank, 0.25)*bezel*0.5 + liquid.z) * tan(asin(lean) - asin(lean/1.5));
     }
     float3 seen = surfaceColor.rgb;
-    float picture = max(liquidHas.x, window);
+    float picture = max(wallPresence, window);
     [branch]
     if (picture > 0.001)
     {
@@ -278,7 +284,7 @@ float4 sharedGlass(float2 p, float d)
     // The flat middle of a refractive pane is a real live hole, while its
     // edges carry the refracted picture. A captured panel still shows its image.
     if (refract)
-        a = max(window, liquidHas.x * max(corner, 1.0 - smoothstep(0.5, 1.0, x)));
+        a = max(window, wallPresence * max(corner, 1.0 - smoothstep(0.5, 1.0, x)));
     bool dark = liquidTint.y > 0.5;
     float luma = dot(seen, float3(0.2126, 0.7152, 0.0722));
     float clash = dark ? smoothstep(0.2, 0.75, luma) : 1.0 - smoothstep(0.25, 0.8, luma);
@@ -296,9 +302,9 @@ float4 sharedGlass(float2 p, float d)
         float facing = dot(n, normalize(float2(-0.55, -0.83)));
         float edge = saturate(1.0 - abs(-d - 1.1)/1.3);
         float glint = edge*(0.16+0.84*pow(abs(facing),2.5)*(facing>0.0?1.0:0.7));
-        float shine = saturate(glint*0.85+k4*(0.05+0.2*facing*facing))*strength*(1.0-fill);
+        float shine = saturate(glint*0.58+k4*(0.025+0.08*facing*facing))*strength*(1.0-fill);
         result = float4(shine,shine,shine,shine)+result*(1.0-shine);
-        float shade = saturate(1.0-abs(x-0.35)/0.35)*0.08*strength*(1.0-fill);
+        float shade = saturate(1.0-abs(x-0.35)/0.35)*0.045*strength*(1.0-fill);
         result = float4(result.rgb*(1.0-shade),result.a+shade*(1.0-result.a));
     }
     return result;

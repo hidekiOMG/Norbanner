@@ -94,6 +94,7 @@ impl App {
     pub(super) fn sync_desks(&mut self) {
         if !self.desktop_active { return; }
         if !self.config.desktop.enabled {
+            self.finish_fence_rename(false);
             crate::desktop::hide_windows_icons(false);
             self.desks.clear();
             self.desk_editing = false;
@@ -301,6 +302,7 @@ impl App {
             let _ = self.state.icons.get(&item.id);
         }
         self.desk_items = items;
+        self.cancel_empty_fence_edit();
         self.mark_desks_dirty();
     }
 
@@ -1292,6 +1294,7 @@ impl App {
     pub(super) fn desk_mouse_down(&mut self, i: usize, x: i32, y: i32, right: bool) {
         let (lx, ly) = self.desks[i].to_logical(x, y);
         self.desks[i].pointer = Some((lx, ly));
+        if self.fence_rename_down(i, (lx,ly), right) { return; }
         if right {
             return;
         }
@@ -1423,6 +1426,7 @@ impl App {
     }
 
     pub(super) fn desk_capture_lost(&mut self, i: usize) {
+        self.fence_rename_capture_lost(self.desks[i].id());
         let desk = &mut self.desks[i];
         let moved = desk.drag.take().is_some_and(|drag| drag.moved);
         let mut changed = moved | desk.pressed.take().is_some();
@@ -1456,6 +1460,7 @@ impl App {
 
     pub(super) fn desk_mouse_up(&mut self, i: usize, x: i32, y: i32, right: bool) {
         let (lx, ly) = self.desks[i].to_logical(x, y);
+        if self.fence_rename_up(i,(lx,ly),right) { return; }
         let pressed = self.desks[i].pressed.take();
         self.desks[i].dirty = true;
         if let Some(drag) = self.desks[i].drag.take() {
@@ -2308,6 +2313,7 @@ impl App {
                     .spawn();
             }
             Desk::WriteNote(index) => {
+                self.finish_fence_rename(false);
                 if self.desk_note == Some(index) {
                     return;
                 }
