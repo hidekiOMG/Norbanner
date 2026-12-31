@@ -1716,6 +1716,9 @@ pub struct App {
     start_checks: u8,
     /// The last app in front: opening, Start puts windows of its own there.
     last_app: isize,
+    /// Last external foreground HWND used to invalidate visible glass.
+    /// Name changes of that same window don't trigger another lookup.
+    backdrop_foreground: isize,
     /// When the launcher took the place of Start (see `START_GRACE`).
     start_replaced: Option<Instant>,
     /// The keyboard language just asked for, and the window it was asked of.
@@ -1956,6 +1959,7 @@ impl App {
             previous_front: 0,
             start_checks: 0,
             last_app: 0,
+            backdrop_foreground: 0,
             start_replaced: None,
             language_asked: None,
             first_seen: std::collections::HashMap::new(),
@@ -3038,6 +3042,14 @@ impl App {
         }
     }
 
+    /// Only open glass drawers are marked for a new background decision.
+    /// Closed drawers and non-glass materials need no extra work.
+    fn invalidate_panel_backdrops(&mut self) {
+        for screen in &mut self.screens {
+            screen.invalidate_panel_backdrop();
+        }
+    }
+
     fn refresh_active(&mut self) {
         self.refresh_desktop_dock();
         let foreground = tracker::foreground_window();
@@ -3046,6 +3058,10 @@ impl App {
             || foreground == self.control.0 as isize;
         if own {
             return;
+        }
+        if self.backdrop_foreground != foreground {
+            self.backdrop_foreground = foreground;
+            self.invalidate_panel_backdrops();
         }
         // Straight from the window: one just opened may not be listed yet.
         // SAFETY: Read-only queries on the window in front.
@@ -7392,6 +7408,10 @@ impl App {
                 self.repair_desktop_reveal();
                 self.repair_taskbar_visibility();
                 self.refresh_desktop_dock();
+                // The existing debounced show/hide/minimize events also
+                // cover a desktop reveal where foreground focus did not change.
+                // Do not add a new periodic timer or capture.
+                self.invalidate_panel_backdrops();
             }
             Event::Timer(TIMER_DESKTOP_REVEAL) => self.desktop_reveal_tick(now),
             Event::Timer(TIMER_WALLPAPER_GALLERY) => {

@@ -299,6 +299,78 @@ pub struct PinDrag {
     pub moving: bool,
 }
 
+/// The backdrop decision is cached across frames, not across Windows'
+/// foreground/visibility changes. No extra capture timer or bitmap cache.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum BackdropMode {
+    #[default]
+    Closed,
+    Snapshot,
+    Wallpaper,
+    Live(f32),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct PanelBackdrop {
+    mode: BackdropMode,
+    invalidated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BackdropChange {
+    Keep,
+    Capture,
+    Release,
+}
+
+impl PanelBackdrop {
+    /// Coalesce incoming window events until the next real panel frame.
+    fn invalidate(&mut self) -> bool {
+        if self.mode == BackdropMode::Closed || self.invalidated {
+            return false;
+        }
+        self.invalidated = true;
+        true
+    }
+
+    fn veil(self) -> Option<f32> {
+        match self.mode {
+            BackdropMode::Live(veil) => Some(veil),
+            _ => None,
+        }
+    }
+
+    /// Only opening or invalidation can query Windows. Capturing an
+    /// already visible panel would bake its own text and rim into the new
+    /// image; when returning from live glass, use the existing wallpaper
+    /// texture instead until a fresh opening.
+    fn update(&mut self, visible: bool, probe: impl FnOnce() -> Option<f32>) -> BackdropChange {
+        if !visible {
+            *self = Self::default();
+            return BackdropChange::Release;
+        }
+        let opening = self.mode == BackdropMode::Closed;
+        if !opening && !self.invalidated {
+            return BackdropChange::Keep;
+        }
+        self.invalidated = false;
+        if let Some(veil) = probe() {
+            self.mode = BackdropMode::Live(veil);
+            BackdropChange::Release
+        } else if opening {
+            self.mode = BackdropMode::Snapshot;
+            BackdropChange::Capture
+        } else if matches!(self.mode, BackdropMode::Live(_)) {
+            self.mode = BackdropMode::Wallpaper;
+            BackdropChange::Release
+        } else {
+            // Still the same uncovered desktop; leave its existing picture
+            // in place (including after an unrelated window event).
+            BackdropChange::Keep
+        }
+    }
+}
+
 pub struct Screen {
     pub hwnd: HWND,
     pub monitor: isize,
@@ -309,11 +381,8 @@ pub struct Screen {
     surface: Surface,
     /// What was behind the window when a panel opened, for liquid glass.
     behind: Option<Picture>,
-    /// A panel is open and what is behind it was looked at; and whether it
-    /// shows live through the panel (under this veil) instead of as a
-    /// picture.
-    looked: bool,
-    see_live: Option<f32>,
+    /// Cached classification; invalidated by existing window events.
+    panel_backdrop: PanelBackdrop,
     pub dashboard: Drawer,
     pub launcher: Drawer,
     pub session: Drawer,
@@ -574,8 +643,7 @@ impl Screen {
             scale,
             surface,
             behind: None,
-            looked: false,
-            see_live: None,
+            panel_backdrop: PanelBackdrop::default(),
             dashboard: Drawer::default(),
             launcher: Drawer::default(),
             session: Drawer::default(),
@@ -665,7 +733,7 @@ impl Screen {
         self.placements = Placements::default();
         self.bar_width = Anim::new(-1.0);
         self.behind = None;
-        self.looked = false;
+        self.panel_backdrop = PanelBackdrop::default();
         // SAFETY: Moves our own window.
         unsafe {
             SetWindowPos(
@@ -723,8 +791,7 @@ impl Screen {
             self.folder.close_now();
             self.hits.clear();
             self.behind = None;
-            self.looked = false;
-            self.see_live = None;
+            self.panel_backdrop = PanelBackdrop::default();
             crate::dragdrop::set_zone(self.hwnd, None);
             // No animated slide, and no waiting for unrelated panel or dock
             // animations. Hide the actual overlay immediately.
@@ -1584,7 +1651,7 @@ impl Screen {
             corners: self.corners,
             liquid: glass.as_ref().map(|(look, _)| Liquid {
                 behind: self.behind.clone(),
-                veil: self.see_live.unwrap_or(0.0),
+                veil: self.panel_backdrop.veil().unwrap_or(0.0),
                 // The base frame and floating bar keep their own glass.
                 // Only the drawer and its local junction use its backdrop.
                 shared: 0.0,
@@ -1876,28 +1943,35 @@ impl Screen {
         .collect()
     }
 
-    /// Takes a picture of what is behind the window as a panel starts to
-    /// open, before any of it shows, and drops it once all are closed. The
-    /// lyrics and the update bubble stay for long: they are clear glass
-    /// instead of an old picture. Over anything that may move (the wallpaper,
-    /// an app) every panel shows it live: a picture would stand still.
-    fn look_behind(&mut self, gpu: &Gpu, liquid: bool, moving: bool) {
-        let panel = self.open_panels().next().map(|p| p.content);
-        let Some(panel) = panel.filter(|_| liquid && !self.is_fullscreen) else {
-            self.behind = None;
-            self.looked = false;
-            self.see_live = None;
-            return;
-        };
-        if !self.looked {
-            self.looked = true;
-            self.see_live = crate::ui::live_veil(moving, self.settled(panel));
+    /// A Windows window event may change what is behind an existing panel
+    /// even when its hover state stays exactly the same.
+    pub fn invalidate_panel_backdrop(&mut self) {
+        if self.panel_backdrop.invalidate() {
+            self.dirty = true;
         }
-        if self.see_live.is_some() {
-            self.behind = None;
-        } else if self.behind.is_none() {
-            self.behind = norbanner_shell::wallpaper::snapshot(self.rect)
-                .and_then(|image| gpu.picture(&image, image.width, image.height));
+    }
+
+    /// Snapshot a still desktop only on opening. Over an application use
+    /// real transparency, selected again after a window event. Never
+    /// capture an already displayed panel or run a background capture loop.
+    fn look_behind(&mut self, gpu: &Gpu, liquid: bool, moving: bool) {
+        let visible = liquid && !self.is_fullscreen && self.open_panels().next().is_some();
+        let mut backdrop = self.panel_backdrop;
+        let change = backdrop.update(visible, || {
+            // One backdrop is shared by the drawers on this monitor; an
+            // app under any visible drawer takes precedence over wallpaper.
+            self.open_panels()
+                .filter_map(|panel| crate::ui::live_veil(moving, self.settled(panel.content)))
+                .max_by(f32::total_cmp)
+        });
+        self.panel_backdrop = backdrop;
+        match change {
+            BackdropChange::Keep => {}
+            BackdropChange::Capture => {
+                self.behind = norbanner_shell::wallpaper::snapshot(self.rect)
+                    .and_then(|image| gpu.picture(&image, image.width, image.height));
+            }
+            BackdropChange::Release => self.behind = None,
         }
     }
 
@@ -1926,7 +2000,7 @@ impl Screen {
     /// pixels: the desktop keeps its icons and widgets out of there, so
     /// their words do not mix with the panel's.
     pub fn see_through(&self) -> Vec<Rect> {
-        if self.see_live.is_none() {
+        if self.panel_backdrop.veil().is_none() {
             return Vec::new();
         }
         let inner = self.scene.inner;
@@ -2270,6 +2344,69 @@ mod floating_bar_stability_tests {
         assert_eq!(interpolate_dock_rect(normal, desktop, 0.0), normal);
         assert_eq!(interpolate_dock_rect(normal, desktop, 1.0), desktop);
         assert_eq!(interpolate_dock_rect(normal, desktop, 0.5).h, 738.0);
+    }
+}
+
+#[cfg(test)]
+mod panel_backdrop_events_tests {
+    use super::*;
+
+    #[test]
+    fn panel_backdrop_events_desktop_to_app_without_hover_exit() {
+        let mut state = PanelBackdrop::default();
+        assert_eq!(state.update(true, || None), BackdropChange::Capture);
+        assert_eq!(state.mode, BackdropMode::Snapshot);
+        assert_eq!(state.update(true, || panic!("idle frame queried Windows")), BackdropChange::Keep);
+        assert!(state.invalidate());
+        assert!(!state.invalidate()); // burst is coalesced
+        assert_eq!(state.update(true, || Some(crate::ui::VEIL_APP)), BackdropChange::Release);
+        assert_eq!(state.veil(), Some(crate::ui::VEIL_APP));
+        assert_eq!(state.update(true, || panic!("live frame queried Windows")), BackdropChange::Keep);
+        assert!(state.invalidate());
+        assert_eq!(state.update(true, || Some(crate::ui::VEIL_APP)), BackdropChange::Release);
+        assert_eq!(state.veil(), Some(crate::ui::VEIL_APP));
+    }
+
+    #[test]
+    fn panel_backdrop_events_return_to_desktop_without_capturing_visible_panel() {
+        let mut state = PanelBackdrop::default();
+        assert_eq!(state.update(true, || Some(crate::ui::VEIL_APP)), BackdropChange::Release);
+        assert!(state.invalidate());
+        assert_eq!(state.update(true, || None), BackdropChange::Release);
+        assert_eq!(state.mode, BackdropMode::Wallpaper);
+        assert_eq!(state.veil(), None);
+        assert_eq!(state.update(true, || panic!("idle wallpaper queried Windows")), BackdropChange::Keep);
+        assert!(state.invalidate());
+        assert_eq!(state.update(true, || None), BackdropChange::Keep);
+        assert_eq!(state.update(false, || panic!("closed panel queried Windows")), BackdropChange::Release);
+        assert_eq!(state.mode, BackdropMode::Closed);
+        assert_eq!(state.update(true, || None), BackdropChange::Capture);
+    }
+
+    #[test]
+    fn panel_backdrop_events_closed_and_unaffected_monitor_do_not_capture() {
+        let mut closed = PanelBackdrop::default();
+        let mut other = PanelBackdrop::default();
+        assert!(!closed.invalidate());
+        assert_eq!(closed.update(false, || panic!("closed panel queried Windows")), BackdropChange::Release);
+        assert_eq!(other.update(true, || None), BackdropChange::Capture);
+        assert!(other.invalidate());
+        // Other monitor is still on the desktop: keep its original image.
+        assert_eq!(other.update(true, || None), BackdropChange::Keep);
+        assert_eq!(other.mode, BackdropMode::Snapshot);
+    }
+
+    #[test]
+    fn panel_backdrop_events_live_desktop_to_app_and_back() {
+        let mut state = PanelBackdrop::default();
+        assert_eq!(state.update(true, || Some(crate::ui::VEIL)), BackdropChange::Release);
+        assert_eq!(state.veil(), Some(crate::ui::VEIL));
+        assert!(state.invalidate());
+        assert_eq!(state.update(true, || Some(crate::ui::VEIL_APP)), BackdropChange::Release);
+        assert_eq!(state.veil(), Some(crate::ui::VEIL_APP));
+        assert!(state.invalidate());
+        assert_eq!(state.update(true, || Some(crate::ui::VEIL)), BackdropChange::Release);
+        assert_eq!(state.veil(), Some(crate::ui::VEIL));
     }
 }
 

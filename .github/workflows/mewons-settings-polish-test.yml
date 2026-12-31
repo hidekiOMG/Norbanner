@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Launcher shortcut repair
+name: Mewon's 0.2.10 - Responsive glass backdrop
 on:
   push:
     branches: [mewons-wallpaper-sources-materials-0.2.10]
@@ -116,6 +116,8 @@ jobs:
           cargo test --locked --release -p norbanner icon_recovery
       - name: Test folder repair using the existing launcher catalogue
         run: cargo test --locked --release -p norbanner folder_repair
+      - name: Test foreground-driven glass backdrop changes
+        run: cargo test --locked --release -p norbanner panel_backdrop_events
       - name: Compile matching shell and Settings
         run: cargo build --locked --release -p norbanner -p norbanner-settings
       - name: Package checksummed shell and Settings
@@ -135,13 +137,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Launcher-Shortcut-Repair-Verification
+          name: Mewons-Responsive-Glass-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Launcher-Shortcut-Repair
+          name: Mewons-0.2.10-Responsive-Glass
           path: portable/
           if-no-files-found: error
           retention-days: 14
