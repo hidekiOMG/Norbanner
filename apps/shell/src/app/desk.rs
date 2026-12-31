@@ -1987,7 +1987,9 @@ impl App {
             }
             1 => self.perform(Action::Desk(Desk::Edit(!self.desk_editing))),
             3 => {
+                self.state.icons.retry_missing();
                 self.request_desk_items();
+                self.mark_all_dirty();
                 self.wallpaper_changed(true);
             }
             4 => {

@@ -16,7 +16,7 @@ use std::{
 };
 
 use crate::{
-    icons::{IconError, IconImage, load_icon},
+    icons::{IconError, IconImage, has_visible_pixels, load_icon},
     names::display_name,
 };
 
@@ -67,7 +67,8 @@ impl IconCache {
         let source = id;
         let path = self.entry_path(&format!("{source}|{variant}"), size);
         let stamp = stamp_of(source);
-        if let Some(cached) = fs::read(&path).ok().and_then(|bytes| decode(&bytes, stamp)) {
+        if let Some(cached) = fs::read(&path).ok().and_then(|bytes| decode(&bytes, stamp))
+            .filter(|visual| has_visible_pixels(&visual.icon)) {
             return Ok(cached);
         }
 
@@ -156,6 +157,18 @@ mod tests {
                 bgra: (0..16).collect(),
             },
         }
+    }
+
+    #[test]
+    fn icon_recovery_cache_rejects_empty_art_without_changing_valid_art() {
+        let valid = sample();
+        let cached = decode(&encode(&valid, 7), 7)
+            .filter(|visual| has_visible_pixels(&visual.icon));
+        assert_eq!(cached, Some(valid.clone()));
+        let mut empty = valid;
+        empty.icon.bgra.fill(0);
+        assert!(decode(&encode(&empty, 7), 7)
+            .filter(|visual| has_visible_pixels(&visual.icon)).is_none());
     }
 
     #[test]

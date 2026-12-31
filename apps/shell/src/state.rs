@@ -493,6 +493,27 @@ enum Loaded {
     Launcher(String, Option<IconImage>),
 }
 
+/// A failed Windows lookup is not a permanent answer. Retry at most twice
+/// when the icon is visible, with a cooldown, until the user refreshes.
+#[derive(Clone, Copy)]
+struct IconFailure {
+    attempts: u8,
+    retry_at: Instant,
+}
+
+const ICON_ATTEMPT_LIMIT: u8 = 3;
+
+impl IconFailure {
+    fn next(previous: Option<Self>, now: Instant) -> Self {
+        let attempts = previous.map_or(1, |f| f.attempts.saturating_add(1));
+        Self { attempts, retry_at: now + Duration::from_secs(if attempts == 1 { 5 } else { 15 }) }
+    }
+
+    fn can_retry(self, now: Instant) -> bool {
+        self.attempts < ICON_ATTEMPT_LIMIT && now >= self.retry_at
+    }
+}
+
 /// App icons, loaded off the UI thread (the shell can take a quarter of a
 /// second per app the first time).
 #[derive(Default)]
@@ -500,6 +521,7 @@ pub struct Icons {
     loaded: RefCell<HashMap<String, Arc<IconImage>>>,
     names: RefCell<HashMap<String, String>>,
     requested: RefCell<HashSet<String>>,
+    failures: RefCell<HashMap<String, IconFailure>>,
     launcher_loaded: RefCell<HashMap<String, Option<Arc<IconImage>>>>,
     launcher_used: RefCell<HashMap<String, Instant>>,
     launcher_requested: RefCell<HashSet<String>>,
@@ -523,10 +545,16 @@ impl Icons {
             while let Ok(request) = worker_rx.recv() {
                 let result = match request {
                     IconRequest::Original(id) => {
-                        let icon = cache.get(&id, 64).ok().map(|mut visual| {
-                            norbanner_shell::icons::tidy(&mut visual.icon);
-                            (visual.icon, visual.name)
-                        });
+                        let icon = match cache.get(&id, 64) {
+                            Ok(mut visual) => {
+                                norbanner_shell::icons::tidy(&mut visual.icon);
+                                Some((visual.icon, visual.name))
+                            }
+                            Err(error) => {
+                                norbanner_shell::log::line(&format!("original icon lookup failed: {error}"));
+                                None
+                            }
+                        };
                         Loaded::Original(id, icon)
                     }
                     IconRequest::Launcher(id, original) => {
@@ -565,12 +593,22 @@ impl Icons {
         if let Some(icon) = self.loaded.borrow().get(app_id) {
             return Some(icon.clone());
         }
-        if self.requested.borrow_mut().insert(app_id.to_string())
-            && let Some(tx) = &self.tx
-        {
-            let _ = tx.send(IconRequest::Original(app_id.to_string()));
+        if self.failures.borrow().get(app_id).is_some_and(|f| !f.can_retry(Instant::now())) {
+            return None;
+        }
+        if let Some(tx) = &self.tx {
+            let queued = self.requested.borrow_mut().insert(app_id.to_string());
+            if queued && tx.send(IconRequest::Original(app_id.to_string())).is_err() {
+                self.requested.borrow_mut().remove(app_id);
+            }
         }
         None
+    }
+
+    /// Manual refresh re-enables failed lookups only; keep every original
+    /// already loaded, its name and all existing shortcuts/pins untouched.
+    pub fn retry_missing(&self) {
+        self.failures.borrow_mut().clear();
     }
 
     /// Optimized artwork is only requested when an enabled launcher draws
@@ -614,13 +652,19 @@ impl Icons {
         while let Ok(result) = rx.try_recv() {
             match result {
                 Loaded::Original(id, Some((icon, name))) => {
+                    self.failures.borrow_mut().remove(&id);
                     if !name.is_empty() {
                         self.names.borrow_mut().insert(id.clone(), name);
                     }
                     self.loaded.borrow_mut().insert(id, Arc::new(icon));
                     any = true;
                 }
-                Loaded::Original(_, None) => {}
+                Loaded::Original(id, None) => {
+                    self.requested.borrow_mut().remove(&id);
+                    let mut failed = self.failures.borrow_mut();
+                    let next = IconFailure::next(failed.get(&id).copied(), Instant::now());
+                    failed.insert(id, next);
+                }
                 Loaded::Launcher(id, icon) => {
                     any |= icon.is_some();
                     if icon.is_some() { self.launcher_used.borrow_mut().insert(id.clone(), Instant::now()); }
@@ -705,6 +749,38 @@ impl SystemState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_recovery_retries_only_the_failed_icon_and_is_bounded() {
+        let mut icons = Icons::default();
+        let (tx, requests) = mpsc::channel();
+        let (results, rx) = mpsc::channel();
+        icons.tx = Some(tx);
+        icons.rx = Some(rx);
+        let real = Arc::new(IconImage { width: 1, height: 1, bgra: vec![9, 15, 30, 255] });
+        icons.loaded.borrow_mut().insert("working".into(), real.clone());
+        assert!(icons.get("missing").is_none());
+        assert!(matches!(requests.try_recv(), Ok(IconRequest::Original(id)) if id == "missing"));
+        for attempt in 1..=ICON_ATTEMPT_LIMIT {
+            results.send(Loaded::Original("missing".into(), None)).unwrap();
+            assert!(!icons.receive());
+            assert!(icons.get("missing").is_none());
+            assert!(requests.try_recv().is_err(), "no tight loop");
+            icons.failures.borrow_mut().get_mut("missing").unwrap().retry_at = Instant::now();
+            assert!(icons.get("missing").is_none());
+            if attempt < ICON_ATTEMPT_LIMIT {
+                assert!(matches!(requests.try_recv(), Ok(IconRequest::Original(id)) if id == "missing"));
+            } else { assert!(requests.try_recv().is_err(), "bounded retries"); }
+        }
+        icons.retry_missing();
+        assert!(Arc::ptr_eq(&icons.get("working").unwrap(), &real));
+        assert!(icons.get("missing").is_none());
+        assert!(matches!(requests.try_recv(), Ok(IconRequest::Original(id)) if id == "missing"));
+        results.send(Loaded::Original("missing".into(), Some(((*real).clone(), "Real name".into())))).unwrap();
+        assert!(icons.receive());
+        assert_eq!(*icons.get("missing").unwrap(), *real);
+        assert!(icons.failures.borrow().is_empty());
+    }
 
     #[test]
     fn smart_launcher_icons_opt_in_and_do_not_replace_the_standard_cache() {

@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Desktop and widget locks
+name: Mewon's 0.2.10 - Original app icon recovery
 on:
   push:
     branches: [mewons-wallpaper-sources-materials-0.2.10]
@@ -101,6 +101,19 @@ jobs:
           cargo test --locked --release -p norbanner-config desktop_layout_lock
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner desktop_layout_lock
+      - name: Test recovery of original icons (real custom Windows shortcut)
+        shell: pwsh
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP 'Mewons original icon test.lnk'
+          $shell = New-Object -ComObject WScript.Shell
+          $link = $shell.CreateShortcut($fixture)
+          $link.TargetPath = "$env:WINDIR\System32\cmd.exe"
+          $link.IconLocation = "$env:WINDIR\System32\shell32.dll,3"
+          $link.Save()
+          $env:MEWONS_ICON_TEST_LINK = $fixture
+          cargo test --locked --release -p norbanner-shell icon_recovery -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner icon_recovery
       - name: Compile matching shell and Settings
         run: cargo build --locked --release -p norbanner -p norbanner-settings
       - name: Package checksummed shell and Settings
@@ -120,13 +133,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Desktop-Lock-Verification
+          name: Mewons-Original-Icon-Recovery-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Desktop-Lock
+          name: Mewons-0.2.10-Original-Icon-Recovery
           path: portable/
           if-no-files-found: error
           retention-days: 14

@@ -65,7 +65,34 @@ impl Drop for OwnedIcon {
     }
 }
 
+/// Real pixels, not a corrupt or entirely transparent cache entry.
+pub fn has_visible_pixels(image: &IconImage) -> bool {
+    image.width > 0 && image.height > 0
+        && (image.width as usize).checked_mul(image.height as usize)
+            .and_then(|n| n.checked_mul(4)) == Some(image.bgra.len())
+        && image.bgra.chunks_exact(4).any(|pixel| pixel[3] != 0)
+}
+
 pub fn load_icon(parsing_name: &str, size: u32) -> Result<IconImage, IconError> {
+    recover_icon(parsing_name, load_original_icon(parsing_name, size),
+        || native_item_icon(parsing_name, size))
+}
+
+/// Never replace a successfully loaded original. Only a genuine failure
+/// (including an empty bitmap) tries the exact same item through Explorer.
+fn recover_icon(
+    name: &str, original: Result<IconImage, IconError>,
+    fallback: impl FnOnce() -> Option<IconImage>,
+) -> Result<IconImage, IconError> {
+    let error = match original {
+        Ok(image) if has_visible_pixels(&image) => return Ok(image),
+        Ok(_) => IconError::Pixels(name.to_owned()),
+        Err(error) => error,
+    };
+    fallback().filter(has_visible_pixels).ok_or(error)
+}
+
+fn load_original_icon(parsing_name: &str, size: u32) -> Result<IconImage, IconError> {
     // A program's icon comes from its own resources, as on the taskbar. The
     // shell's image factory gives a blank page instead for some valid icons:
     // one whose small sizes are PNG images, as some Electron tools write.
@@ -99,6 +126,66 @@ pub fn load_icon(parsing_name: &str, size: u32) -> Result<IconImage, IconError> 
     };
 
     read_pixels(&bitmap).ok_or_else(|| IconError::Pixels(parsing_name.to_owned()))
+}
+
+/// Read the same item's Windows system icon, without synthetic attributes,
+/// guessing by label, altering shortcuts or selecting the target's brand.
+/// SHGetFileInfo also handles the icon location configured on a .lnk/.url.
+fn native_item_icon(parsing_name: &str, size: u32) -> Option<IconImage> {
+    use windows::{
+        Win32::{
+            Storage::FileSystem::FILE_ATTRIBUTE_NORMAL,
+            UI::Shell::{Common::ITEMIDLIST, ILFree, SHGetFileInfoW, SHParseDisplayName,
+                SHFILEINFOW, SHGFI_ICON, SHGFI_PIDL, SHGFI_SMALLICON, SHGFI_LARGEICON},
+        },
+        core::PCWSTR,
+    };
+    let requested = if size <= 16 { SHGFI_SMALLICON } else { SHGFI_LARGEICON };
+    let get = |name: PCWSTR, flags| {
+        let mut info = SHFILEINFOW::default();
+        // SAFETY: name is either a live UTF-16 path or PIDL as specified
+        // by flags. A successful call yields an icon we own and release.
+        let result = unsafe { SHGetFileInfoW(name, FILE_ATTRIBUTE_NORMAL,
+            Some(&mut info), size_of::<SHFILEINFOW>() as u32, flags | SHGFI_ICON | requested) };
+        if result == 0 || info.hIcon.is_invalid() { return None; }
+        let icon = OwnedIcon(info.hIcon);
+        icon_image(icon.0).filter(has_visible_pixels)
+    };
+
+    // A filesystem path is already an exact item. Do not pass
+    // SHGFI_USEFILEATTRIBUTES, which would return a generic type icon.
+    let path = std::path::Path::new(parsing_name);
+    if path.is_absolute() && path.exists() {
+        let name = HSTRING::from(path.as_os_str());
+        if let Some(image) = get(PCWSTR(name.as_ptr()), SHGFI_LARGEICON) {
+            return Some(image);
+        }
+    }
+
+    // An AppsFolder/AUMID or other shell namespace item is resolved by
+    // Windows itself. It must be the same parsing identifier.
+    let mut list: *mut ITEMIDLIST = std::ptr::null_mut();
+    let parsed = unsafe { SHParseDisplayName(&HSTRING::from(parsing_name),
+        None, &mut list, 0, None) };
+    let result = if parsed.is_ok() && !list.is_null() {
+        get(PCWSTR(list.cast()), SHGFI_PIDL)
+    } else { None };
+    if !list.is_null() {
+        // SAFETY: The Shell allocated the PIDL; the icon is independent.
+        unsafe { ILFree(Some(list)); }
+    }
+    result.or_else(|| {
+        // Some classic AppsFolder identifiers contain the original,
+        // absolute file path itself. Only that exact existing file may
+        // be used; never match another program by name or search the disk.
+        let prefix = crate::tracker::APPS_FOLDER;
+        let (head, entry) = parsing_name.split_at_checked(prefix.len())?;
+        if !head.eq_ignore_ascii_case(prefix) { return None; }
+        let file = std::path::Path::new(entry);
+        if !file.is_absolute() || !file.is_file() { return None; }
+        let name = HSTRING::from(file.as_os_str());
+        get(PCWSTR(name.as_ptr()), SHGFI_LARGEICON)
+    })
 }
 
 /// Only actual package AUMIDs, never an executable or arbitrary shell path.
@@ -729,6 +816,35 @@ fn read_bits(bitmap: &OwnedBitmap) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_recovery_preserves_success_and_recovers_only_missing_pixels() {
+        let original = IconImage { width: 2, height: 1, bgra: vec![15, 30, 60, 255, 0, 0, 0, 0] };
+        assert_eq!(recover_icon("exact item", Ok(original.clone()), || panic!("must not replace a valid icon")).unwrap(), original);
+        let missing = IconImage { width: 1, height: 1, bgra: vec![0; 4] };
+        assert!(!has_visible_pixels(&missing));
+        assert_eq!(recover_icon("exact item", Ok(missing), || Some(original.clone())).unwrap(), original);
+        assert!(recover_icon("missing item", Err(IconError::Pixels("missing item".into())), || None).is_err());
+    }
+
+    #[test]
+    fn icon_recovery_reads_the_real_custom_shortcut_not_its_target() {
+        // The Windows workflow supplies a temporary .lnk pointing to cmd.exe
+        // with an explicitly different icon from shell32.dll. No installed
+        // programs or user shortcuts are created/changed.
+        let Some(link) = std::env::var_os("MEWONS_ICON_TEST_LINK") else { return; };
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        let name = link.to_string_lossy();
+        let icon = recover_icon(&name, Err(IconError::Pixels(name.to_string())),
+            || native_item_icon(&name, 64)).expect("actual Windows shortcut icon");
+        let target = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap())
+            .join("System32").join("cmd.exe");
+        let target_icon = native_item_icon(&target.to_string_lossy(), 64).expect("target Windows icon");
+        if initialized { unsafe { CoUninitialize(); } }
+        assert!(has_visible_pixels(&icon));
+        assert_ne!(icon, target_icon, "custom shortcut icon must not be replaced by its target");
+    }
 
     #[test]
     fn tidy_removes_the_ring_and_bright_edges() {
