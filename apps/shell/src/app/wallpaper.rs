@@ -29,6 +29,34 @@ use crate::{
 /// to be read, so nothing else shows in between.
 const HANDOVER: Duration = Duration::from_secs(3);
 
+fn add_sources(paths: &mut norbanner_config::Paths, folder: bool, picked: &[String]) {
+    let existing = if folder { &mut paths.wallpaper_dirs } else { &mut paths.wallpaper_files };
+    let mut known: std::collections::HashSet<_> = existing.iter().map(|p| p.to_lowercase()).collect();
+    if folder {
+        known.insert(paths.wallpaper_dir.to_lowercase());
+    }
+    for path in picked {
+        if path.is_empty() || !known.insert(path.to_lowercase()) {
+            continue;
+        }
+        if folder && paths.wallpaper_dir.is_empty() {
+            paths.wallpaper_dir.clone_from(path);
+        } else {
+            existing.push(path.clone());
+        }
+    }
+}
+
+#[test]
+fn gallery_lyrics_sources_append_without_replacing_or_duplicating() {
+    let mut paths = norbanner_config::Paths::default();
+    add_sources(&mut paths, true, &["A".into(), "B".into(), "a".into()]);
+    add_sources(&mut paths, false, &["loose.jpg".into(), "LOOSE.jpg".into()]);
+    assert_eq!(paths.wallpaper_dir, "A");
+    assert_eq!(paths.wallpaper_dirs, ["B"]);
+    assert_eq!(paths.wallpaper_files, ["loose.jpg"]);
+}
+
 impl App {
     /// Says what happened: in the launcher while it is open, and in a notice
     /// when it is not or there is more to say.
@@ -242,6 +270,9 @@ impl App {
             return;
         }
         self.save_live(String::new());
+        if let Some(gallery) = &mut self.launcher.gallery {
+            gallery.stopped();
+        }
         self.read_wallpaper();
         self.sync_live();
         self.tell(
@@ -293,24 +324,67 @@ impl App {
         }
     }
 
-    /// Asks for the folder the gallery lists, and shows what is in it.
-    pub(super) fn choose_wallpaper_folder(&mut self, owner: HWND) {
-        let Some(path) = crate::picker::folder(owner, word("wall_choose_folder")) else {
+    pub(super) fn pick_wallpaper_sources(&mut self, folder: bool) {
+        if self.wallpaper_picker.is_some() {
             return;
-        };
-        self.config.paths.wallpaper_dir.clone_from(&path);
-        self.save_config(|c| c.paths.wallpaper_dir.clone_from(&path));
-        self.open_launcher_at("wallpaper ");
-        self.launcher
-            .set_status(Status::Done(word("wall_folder_set").into()));
+        }
+        self.wallpaper_picker = Some((
+            self.launcher.query.clone(),
+            self.launcher.gallery.as_ref().is_some_and(|g| g.animated),
+            self.launcher.selected,
+            self.launcher.first,
+        ));
+        self.close_keyboard_drawers();
+        for screen in &mut self.screens {
+            screen.launcher.close_now();
+            screen.update_transparency(None);
+        }
+        let tx = self.work_tx.clone();
+        let control = self.control.0 as isize;
+        let title = word(if folder { "wall_choose_folder" } else { "wall_library" }).to_owned();
+        let started = thread::Builder::new().name("wallpaper-picker".into()).spawn(move || {
+            // SAFETY: only this thread creates and uses the shell dialog.
+            let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+                .is_ok().then(|| super::WallpaperCom);
+            let paths = com.and_then(|_guard| crate::picker::wallpapers(folder, &title).ok());
+            let _ = tx.send(Work::WallpaperPicked(folder, paths));
+            wake(control);
+        });
+        if started.is_err() {
+            self.wallpaper_picked(folder, None);
+        }
     }
 
-    /// The next wallpaper of the folder, after the last one round again.
+    pub(super) fn wallpaper_picked(&mut self, folder: bool, result: Option<Vec<String>>) {
+        let Some((query, animated, selected, first)) = self.wallpaper_picker.take() else { return };
+        let failed = result.is_none();
+        let picked = result.unwrap_or_default();
+        let added = !picked.is_empty();
+        if added {
+            self.save_config(|c| add_sources(&mut c.paths, folder, &picked));
+        }
+        self.open_launcher_at("wallpaper ");
+        if !added {
+            self.launcher.query = query;
+            self.launcher.selected = selected;
+            self.launcher.first = first;
+        }
+        if let Some(gallery) = &mut self.launcher.gallery {
+            gallery.animated = if added {
+                gallery.tab_for_sources(folder, &picked, animated)
+            } else {
+                animated
+            };
+        }
+        self.refresh_launcher();
+        if failed {
+            self.tell(Kind::Failed, word("wall_pick_error"), "");
+        }
+    }
+
+    /// Cycle the same deduplicated library used by the picker.
     pub(super) fn next_wallpaper(&mut self) {
-        let files = wallpaper::folder(&self.config.paths.wallpaper_dir)
-            .path()
-            .map(wallpaper::list)
-            .unwrap_or_default();
+        let (_, files) = crate::modules::gallery::library(&self.config);
         let now = self.wall_setting.clone().or_else(|| {
             if self.config.desktop.live_wallpaper.is_empty() {
                 wallpaper::current()

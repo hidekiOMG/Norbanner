@@ -297,9 +297,20 @@ impl LauncherState {
         }
     }
 
+    /// Mouse selection should not move the viewport or restart animations
+    /// when a pointer is polled repeatedly in the same cell.
+    pub fn hover_wallpaper(&mut self, index: usize) -> bool {
+        if self.in_gallery() && index < self.items.len() && index != self.selected {
+            self.selected = index;
+            self.follow_selection();
+            return true;
+        }
+        false
+    }
+
     /// Whether the wallpaper cards show instead of rows.
     pub fn in_gallery(&self) -> bool {
-        self.gallery.as_ref().is_some_and(|g| !g.is_empty())
+        self.gallery.is_some()
     }
 
     /// The wheel: the rows move, and the selection stays among them.
@@ -1927,6 +1938,11 @@ mod tests {
         launcher.refresh(&[], &config);
         assert!(launcher.in_gallery());
         assert_eq!(launcher.items.len(), 23);
+        assert!(launcher.hover_wallpaper(3));
+        assert_eq!(launcher.selected, 3);
+        assert!(!launcher.hover_wallpaper(3));
+        assert!(!launcher.hover_wallpaper(99));
+        assert!(launcher.hover_wallpaper(0));
         // Wheel: a row of cards at a time, down to the last one.
         for _ in 0..10 {
             launcher.scroll(1);

@@ -2512,8 +2512,17 @@ fn style_sized(style: TextStyle, size: f32) -> TextStyle {
 /// to fit, resting at the bottom.
 fn lyrics(ui: &mut Ui, widget: &Widget, card: Rect, r: Rect) {
     let t = *ui.t;
-    let p = *ui.pal;
+    let mut p = *ui.pal;
     let (main, _, _) = accent(ui, widget);
+    if widget.color.eq_ignore_ascii_case("#ffffff") {
+        p.on_surface = main;
+        p.on_surface_variant = main;
+    }
+    let backdrop = if widget.background != "none" && ui.p.glass.is_some() {
+        "liquid"
+    } else {
+        widget.background.as_str()
+    };
     if widget.style == "beautiful"
         && super::lyric_fx::widget(
             ui,
@@ -2521,7 +2530,7 @@ fn lyrics(ui: &mut Ui, widget: &Widget, card: Rect, r: Rect) {
             r,
             t.rounding.extra_large,
             &widget.font,
-            &widget.background,
+            backdrop,
             norbanner_config::parse_hex(&widget.color).map(Color::from_u32),
         )
     {
@@ -2708,7 +2717,7 @@ fn lyrics(ui: &mut Ui, widget: &Widget, card: Rect, r: Rect) {
                         let base = if sung {
                             main
                         } else {
-                            p.on_surface.with_alpha(0.5)
+                            p.on_surface.with_alpha(if backdrop == "liquid" { 0.72 } else { 0.5 })
                         };
                         painter.text(&word.text, rect, style, base);
                         if active {
@@ -2902,10 +2911,24 @@ fn transport(
     }
 }
 
+fn allows_cover_wash(background: &str, theme_glass: bool) -> bool {
+    !theme_glass && !matches!(background, "none" | "liquid")
+}
+
+#[test]
+fn gallery_lyrics_glass_keeps_only_the_lens() {
+    assert!(!allows_cover_wash("liquid", false));
+    assert!(!allows_cover_wash("none", false));
+    assert!(!allows_cover_wash("solid", true));
+    assert!(allows_cover_wash("solid", false));
+    assert_eq!(norbanner_config::parse_hex("#ffffff"), Some(0xffffff));
+}
+
 /// The song's cover as a soft wash of colour over the card (never its
 /// shapes or letters), then the theme's surface over it so text reads.
 fn ambient_wash(ui: &mut Ui, widget: &Widget, card: Rect, amount: f32) {
-    if widget.background == "none" {
+    // A second album-colour surface would obscure the wallpaper lens.
+    if !allows_cover_wash(&widget.background, ui.p.glass.is_some()) {
         return;
     }
     let Some((id, wash)) = ui.state.ambient.clone() else {

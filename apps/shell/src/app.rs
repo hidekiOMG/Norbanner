@@ -322,6 +322,7 @@ enum Work {
     ShelfThumb(PathBuf, Option<IconImage>),
     /// A wallpaper's picture for the launcher's gallery.
     WallThumb(PathBuf, Option<IconImage>),
+    WallpaperPicked(bool, Option<Vec<String>>),
     /// A wallpaper was set (or not).
     WallpaperSet(PathBuf, bool),
     /// What the Desktop folder holds, and (the first time) where Windows'
@@ -1742,6 +1743,8 @@ pub struct App {
     shortcuts_taken: Vec<String>,
     /// The picture being set in Windows now: shown before it answers.
     wall_setting: Option<PathBuf>,
+    /// Search, tab and cursor to restore on cancellation. Also guards reentry.
+    wallpaper_picker: Option<(String, bool, usize, usize)>,
     /// Since when the wallpaper's picture is being read.
     wall_reading: Option<Instant>,
     /// Whether liquid glass was on when the colours were last worked out.
@@ -1952,6 +1955,7 @@ impl App {
             shortcuts: Vec::new(),
             shortcuts_taken: Vec::new(),
             wall_setting: None,
+            wallpaper_picker: None,
             wall_reading: None,
             liquid: false,
             music_tick: Instant::now(),
@@ -3467,11 +3471,7 @@ impl App {
             // The bar's menu swaps the app icons and the app's name.
             saved.bar.entries.clone_from(&config.bar.entries);
             saved.launcher.settings_seen = config.launcher.settings_seen;
-            // The wallpapers folder, chosen from the gallery.
-            saved
-                .paths
-                .wallpaper_dir
-                .clone_from(&config.paths.wallpaper_dir);
+            saved.paths.clone_from(&config.paths);
             // The neon frame's switch (the desktop's menu, `>neon`).
             saved.appearance.neon_frame = config.appearance.neon_frame;
             // The desktop is the shell's to keep (widgets, icon places).
@@ -3523,7 +3523,7 @@ impl App {
                 self.config.bar.folders = saved.bar.folders;
                 self.config.bar.entries = saved.bar.entries;
                 self.config.launcher.settings_seen = saved.launcher.settings_seen;
-                self.config.paths.wallpaper_dir = saved.paths.wallpaper_dir;
+                self.config.paths = saved.paths;
                 self.config.appearance.neon_frame = saved.appearance.neon_frame;
             }
             Err(error) => {
@@ -3534,7 +3534,7 @@ impl App {
                 self.config.bar.folders = config.bar.folders;
                 self.config.bar.entries = config.bar.entries;
                 self.config.launcher.settings_seen = config.launcher.settings_seen;
-                self.config.paths.wallpaper_dir = config.paths.wallpaper_dir;
+                self.config.paths = config.paths;
                 self.config.appearance.neon_frame = config.appearance.neon_frame;
                 self.config.desktop.widgets = config.desktop.widgets;
                 self.config.desktop.icons = config.desktop.icons;
@@ -6300,9 +6300,15 @@ impl App {
                 self.pick_live_wallpaper(self.control);
             }
             Action::StopLiveWallpaper => self.stop_live_wallpaper(),
-            Action::ChooseWallpaperFolder => {
-                self.close_keyboard_drawers();
-                self.choose_wallpaper_folder(self.control);
+            Action::ChooseWallpaperFolder => self.pick_wallpaper_sources(true),
+            Action::AddWallpaperFiles => self.pick_wallpaper_sources(false),
+            Action::FilterWallpapers(animated) => {
+                if let Some(gallery) = &mut self.launcher.gallery && gallery.animated != animated {
+                    gallery.animated = animated;
+                    self.launcher.selected = 0;
+                    self.launcher.first = 0;
+                    self.refresh_launcher();
+                }
             }
             Action::ToggleDesktopIcons => {
                 let on = !self.config.desktop.icons;
@@ -7698,6 +7704,7 @@ impl App {
                         self.mark_all_dirty();
                     }
                 }
+                Work::WallpaperPicked(folder, paths) => self.wallpaper_picked(folder, paths),
                 Work::WallThumb(path, image) => {
                     if let Some(gallery) = &mut self.launcher.gallery {
                         gallery.arrived(&path, image);
@@ -8252,6 +8259,15 @@ impl App {
             .and_then(|(x, y)| screen.hit_at(x, y, |_| true).map(|h| h.rect));
         let hit = pointer.and_then(|(x, y)| screen.hit_at(x, y, |_| true).map(|h| h.rect));
         if previous_hit != hit {
+            screen.dirty = true;
+        }
+        // Polling a stationary mouse must not undo arrow or wheel navigation.
+        if screen.launcher.wanted && self.launcher.in_gallery() && screen.pointer != pointer
+            && let Some((x, y)) = pointer
+            && let Some(hit) = screen.hit_at(x, y, |k| matches!(k, HitKind::Click(_)))
+            && let HitKind::Click(Action::LauncherRun(i)) = &hit.kind
+            && self.launcher.hover_wallpaper(*i)
+        {
             screen.dirty = true;
         }
         screen.pointer = pointer;

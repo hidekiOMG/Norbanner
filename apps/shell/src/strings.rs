@@ -447,6 +447,14 @@ pub fn word(key: &str) -> &str {
 
 /// English, Spanish, French, Portuguese.
 const WORDS: &[(&str, [&str; 4])] = &[
+    ("white", ["White", "Blanco", "Blanc", "Branco"]),
+    ("wall_stills", ["Static", "Estáticos", "Fixes", "Estáticos"]),
+    ("wall_motion", ["Animated", "Animados", "Animés", "Animados"]),
+    ("wall_files", ["+ Files", "+ Archivos", "+ Fichiers", "+ Arquivos"]),
+    ("wall_folder_add", ["+ Folder", "+ Carpeta", "+ Dossier", "+ Pasta"]),
+    ("wall_stop", ["Stop", "Detener", "Arrêter", "Parar"]),
+    ("wall_library", ["My wallpapers", "Mis fondos", "Mes fonds", "Meus fundos"]),
+    ("wall_pick_error", ["Could not open the picker", "No se pudo abrir el selector", "Sélecteur indisponible", "Não foi possível abrir o seletor"]),
     ("recycle_bin", ["Recycle Bin", "Papelera de reciclaje", "Corbeille", "Lixeira"]),
     (
         "wall_choose_folder",

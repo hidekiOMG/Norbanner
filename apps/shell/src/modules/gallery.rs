@@ -46,7 +46,8 @@ enum Thumb {
 pub struct Gallery {
     /// Where the wallpapers come from, and the setting it was read from.
     pub folder: Folder,
-    configured: String,
+    configured: norbanner_config::Paths,
+    pub animated: bool,
     files: Vec<PathBuf>,
     /// The wallpaper on the desktop now, marked in the grid.
     pub current: Option<PathBuf>,
@@ -72,15 +73,36 @@ fn same_file(a: &Path, b: &Path) -> bool {
     a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
 }
 
+/// Keep the original folder first, then additional folders and loose files.
+/// Only paths are collected here. Previews and playback stay lazy.
+pub fn library(config: &Config) -> (Folder, Vec<PathBuf>) {
+    let paths = &config.paths;
+    let folder = wallpaper::folder(&paths.wallpaper_dir);
+    let mut files = folder.path().map(wallpaper::list).unwrap_or_default();
+    for dir in &paths.wallpaper_dirs {
+        files.extend(wallpaper::list(Path::new(dir)));
+    }
+    files.extend(paths.wallpaper_files.iter().map(PathBuf::from)
+        .filter(|p| media(p).is_some() && p.is_file()));
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|p| seen.insert(p.to_string_lossy().replace('/', "\\").to_lowercase()));
+    (folder, files)
+}
+
+fn initial_tab(files: &[PathBuf], live: bool) -> bool {
+    let has = |moves| files.iter().any(|p| media(p).is_some_and(|m| m.moves() == moves));
+    has(true) && (live || !has(false))
+}
+
 impl Gallery {
     /// Lists the wallpapers folder of `config`.
     pub fn open(config: &Config) -> Self {
-        let folder = wallpaper::folder(&config.paths.wallpaper_dir);
-        let files = folder.path().map(wallpaper::list).unwrap_or_default();
+        let (folder, files) = library(config);
         let live = &config.desktop.live_wallpaper;
         Self {
             folder,
-            configured: config.paths.wallpaper_dir.clone(),
+            configured: config.paths.clone(),
+            animated: initial_tab(&files, !live.is_empty()),
             files,
             current: if live.is_empty() {
                 wallpaper::current()
@@ -93,13 +115,28 @@ impl Gallery {
         }
     }
 
-    /// Whether it was listed from the folder `config` names now.
-    pub fn is_of(&self, config: &Config) -> bool {
-        self.configured == config.paths.wallpaper_dir
+    /// Prefer the user's tab in mixed imports, and switch when necessary.
+    pub fn tab_for_sources(&self, folder: bool, picked: &[String], preferred: bool) -> bool {
+        let keys: std::collections::HashSet<_> = picked.iter().map(|s| s.to_lowercase()).collect();
+        let mut available = [false; 2];
+        for path in &self.files {
+            let key = if folder { path.parent() } else { Some(path.as_path()) };
+            if let Some(key) = key && keys.contains(&key.to_string_lossy().to_lowercase())
+                && let Some(kind) = media(path)
+            {
+                available[kind.moves() as usize] = true;
+            }
+        }
+        match available {
+            [true, false] => false,
+            [false, true] => true,
+            _ => preferred,
+        }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.files.is_empty()
+    /// Whether it was listed from the folder `config` names now.
+    pub fn is_of(&self, config: &Config) -> bool {
+        self.configured == config.paths
     }
 
     /// `path` is on the desktop now.
@@ -114,23 +151,15 @@ impl Gallery {
         self.current = wallpaper::current();
     }
 
-    /// The wallpapers whose name matches `filter`; without any in the
-    /// folder, what to do about it.
+    /// Keep both source buttons available even when a tab is empty.
     pub fn items(&self, filter: &str) -> Vec<Item> {
-        if self.files.is_empty() {
-            return vec![Item {
-                kind: Kind::Run(Action::ChooseWallpaperFolder),
-                title: word("wall_choose_folder").into(),
-                subtitle: self.notice().unwrap_or_default(),
-                glyph: icons::FOLDER,
-                tag: "",
-                group: 0,
-            }];
-        }
         let query = fuzzy::fold(filter.trim());
         self.files
             .iter()
             .filter_map(|path| {
+                if media(path)?.moves() != self.animated {
+                    return None;
+                }
                 let name = path.file_stem()?.to_string_lossy().to_string();
                 fuzzy::score(&query, &fuzzy::fold(&name))?;
                 Some(Item {
@@ -155,6 +184,9 @@ impl Gallery {
 
     /// What is wrong with the folder, if something is.
     fn notice(&self) -> Option<String> {
+        if !self.files.is_empty() {
+            return None;
+        }
         match &self.folder {
             Folder::Missing(path) => {
                 Some(word("wall_folder_missing").replace("{}", &path.to_string_lossy()))
@@ -257,7 +289,7 @@ pub fn height(d: f32) -> f32 {
     (HEADER + ROWS as f32 * (CARD_H + GAP)) * d
 }
 
-const HEADER: f32 = 34.0;
+const HEADER: f32 = 66.0;
 const CARD_H: f32 = 112.0;
 const GAP: f32 = 10.0;
 
@@ -268,7 +300,7 @@ pub fn draw(ui: &mut Ui, area: Rect, d: f32, launcher: &LauncherState, gallery: 
     let selected = launcher.items.get(launcher.selected).and_then(path_of);
     header(
         ui,
-        Rect::new(area.x, area.y, area.w, (HEADER - 6.0) * d),
+        Rect::new(area.x, area.y, area.w, 28.0 * d),
         d,
         launcher,
         gallery,
@@ -330,38 +362,35 @@ fn header(
     let t = *ui.t;
     let pal = *ui.pal;
     let style = TextStyle::new(t.font.small).weight(600.0);
-    // The folder button.
-    let label = word("wall_choose_folder");
-    let (lw, _) = ui.p.measure(label, style);
-    let button = Rect::new(r.right() - lw - 40.0 * d, r.y, lw + 40.0 * d, r.h);
-    ui.p.rect(button, r.h / 2.0, pal.primary.with_alpha(0.14));
-    ui.button(
-        button,
-        r.h / 2.0,
-        pal.primary,
-        Action::ChooseWallpaperFolder,
-    );
-    ui.p.icon(
-        icons::FOLDER,
-        button.x + 16.0 * d,
-        button.center().1,
-        16.0 * d,
-        1.0,
-        pal.primary,
-    );
-    ui.p.text(
-        label,
-        Rect::new(button.x + 28.0 * d, button.y, lw + 8.0 * d, button.h),
-        style,
-        pal.primary,
-    );
+    let gap = 6.0 * d;
+    let mut x = r.x;
+    let cell = (r.w - 4.0 * gap) / 5.0;
+    for (label, active, action) in [
+        ("wall_stills", !gallery.animated, Action::FilterWallpapers(false)),
+        ("wall_motion", gallery.animated, Action::FilterWallpapers(true)),
+        ("wall_stop", false, Action::StopLiveWallpaper),
+        ("wall_files", false, Action::AddWallpaperFiles),
+        ("wall_folder_add", false, Action::ChooseWallpaperFolder),
+    ] {
+        let button = Rect::new(x, r.y, cell, r.h);
+        x += cell + gap;
+        if label == "wall_stop" && ui.config.desktop.live_wallpaper.is_empty() {
+            continue;
+        }
+        let ink = if active { pal.on_primary } else { pal.primary };
+        let fill = if active { pal.primary } else { pal.primary.with_alpha(0.12) };
+        ui.p.rect(button, r.h / 2.0, fill);
+        ui.button(button, r.h / 2.0, ink, action);
+        ui.p.text(word(label), button, style.center(), ink);
+    }
+    let r = Rect::new(r.x, r.y + 32.0 * d, r.w, r.h);
     let count = format!(
         "{} / {}",
         (launcher.selected + 1).min(launcher.items.len()),
         launcher.items.len()
     );
     let (cw, _) = ui.p.measure(&count, style);
-    let count_r = Rect::new(button.x - cw - 14.0 * d, r.y, cw + 6.0 * d, r.h);
+    let count_r = Rect::new(r.right() - cw - 10.0 * d, r.y, cw + 6.0 * d, r.h);
     ui.p.text(&count, count_r, style, pal.on_surface_variant);
     // What the user should know, the most pressing first.
     let moves = selected.and_then(media).is_some_and(Media::moves);
@@ -376,12 +405,8 @@ fn header(
     } else if moves {
         (word("wall_plays").to_string(), pal.on_surface_variant)
     } else {
-        let name = gallery
-            .folder
-            .path()
-            .and_then(Path::file_name)
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let name = selected.and_then(Path::parent).and_then(Path::file_name)
+            .map_or_else(|| word("wall_library").to_owned(), |n| n.to_string_lossy().into_owned());
         (name, pal.on_surface)
     };
     ui.p.text(
@@ -505,7 +530,8 @@ mod tests {
     fn gallery(count: usize) -> (Gallery, Vec<Item>) {
         let gallery = Gallery {
             folder: Folder::Chosen(PathBuf::from("C:/walls")),
-            configured: "C:/walls".into(),
+            configured: Default::default(),
+            animated: false,
             files: (0..count)
                 .map(|i| PathBuf::from(format!("C:/walls/wall-{i:03}.jpg")))
                 .collect(),
@@ -574,7 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_or_missing_folder_offers_to_choose_one() {
+    fn an_empty_or_missing_folder_keeps_the_toolbar() {
         let (mut gallery, _) = gallery(0);
         for folder in [
             Folder::Chosen(PathBuf::from("C:/walls")),
@@ -583,8 +609,34 @@ mod tests {
         ] {
             gallery.folder = folder;
             let items = gallery.items("");
-            assert_eq!(items[0].kind, Kind::Run(Action::ChooseWallpaperFolder));
-            assert!(!items[0].subtitle.is_empty());
+            assert!(items.is_empty());
+            assert!(gallery.notice().is_some());
         }
+    }
+
+    #[test]
+    fn gallery_lyrics_mixed_sources_and_search() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("mewons-mixed-{}", std::process::id()));
+        let second = root.join("other");
+        std::fs::create_dir_all(&second)?;
+        for file in ["blue.png", "other/red.GIF", "other/blue.MP4", "skip.txt"] {
+            std::fs::write(root.join(file), b"x")?;
+        }
+        let mut config = Config::default();
+        config.paths.wallpaper_dir = root.to_string_lossy().into_owned();
+        config.paths.wallpaper_dirs.push(second.to_string_lossy().into_owned());
+        config.paths.wallpaper_files.push(root.join("blue.png").to_string_lossy().into_owned());
+        let (_, files) = library(&config);
+        assert_eq!(files.len(), 3);
+        assert!(!initial_tab(&files, false));
+        assert!(initial_tab(&files, true));
+        assert!(initial_tab(&[PathBuf::from("a.gif")], false));
+        let (mut grid, _) = gallery(0);
+        grid.files = files;
+        assert_eq!(grid.items("").len(), 1);
+        grid.animated = true;
+        assert_eq!(grid.items("").len(), 2);
+        assert_eq!(grid.items("blue").len(), 1);
+        std::fs::remove_dir_all(root)
     }
 }

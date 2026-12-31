@@ -61,16 +61,40 @@ export function WallpaperFolderCard({ t, config, change }: Props) {
   const text = !folder ? "…"
     : (folder.kind === "chosen" ? t.folderFiles : folder.kind === "missing" ? t.folderMissing : t.folderUnset)
       .replace("{path}", folder.path).replace("{count}", String(folder.count));
-  const set = (wallpaperDir: string) => change({ paths: { wallpaperDir } });
+  const dirs = config.paths.wallpaperDirs ?? [];
+  const files = config.paths.wallpaperFiles ?? [];
+  const add = (path: string) => {
+    if ([configured, ...dirs].some((item) => item.toLowerCase() === path.toLowerCase())) return;
+    change({ paths: configured ? { wallpaperDirs: [...dirs, path] } : { wallpaperDir: path } });
+  };
+  const remove = (path: string, file: boolean) => {
+    if (file) change({ paths: { wallpaperFiles: files.filter((p) => p !== path) } });
+    else if (path === configured) change({ paths: { wallpaperDir: dirs[0] ?? "", wallpaperDirs: dirs.slice(1) } });
+    else change({ paths: { wallpaperDirs: dirs.filter((p) => p !== path) } });
+  };
+  const source = (path: string, file: boolean) => <div key={path} className="folder-actions">
+    <span title={path} style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+      {file ? fileName(path) : path}
+    </span>
+    <button type="button" className="text-link" aria-label={t.wallpaperAnimatedOff + " " + path}
+      onClick={() => remove(path, file)}>{t.wallpaperAnimatedOff}</button>
+  </div>;
   return <Card id="wallpaper-dir" title={t.wallpaperDir} hint={t.wallpaperDirHint}>
     <div className="folder-status" data-kind={folder?.kind} role="status">{text}</div>
     <div className="folder-actions">
-      {configured ? <button type="button" className="text-link" onClick={() => set("")}>{t.folderDefault}</button> : null}
+      {configured ? <button type="button" className="text-link" onClick={() => remove(configured, false)}>
+        {dirs.length ? t.wallpaperAnimatedOff : t.folderDefault}
+      </button> : null}
       <button type="button" className="tonal-button"
-        onClick={() => { pickFolder().then((path) => { if (path) set(path); }).catch(() => {}); }}>
-        {t.folderChoose}
+        onClick={() => { pickFolder().then((path) => { if (path) add(path); }).catch(() => {}); }}>
+        + {t.folderChoose}
       </button>
     </div>
+    {dirs.map((dir) => source(dir, false))}
+    {files.length > 0 && <details>
+      <summary>{t.wallpaperFiles} ({files.length})</summary>
+      <div style={{ maxHeight: 208, overflowY: "auto" }}>{files.map((file) => source(file, true))}</div>
+    </details>}
   </Card>;
 }
 

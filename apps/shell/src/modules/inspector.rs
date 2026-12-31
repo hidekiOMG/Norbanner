@@ -470,6 +470,7 @@ fn colour(ui: &mut Ui, x: f32, y: f32, index: usize, widget: &Widget) -> f32 {
         ("primary", p.primary),
         ("secondary", p.secondary),
         ("tertiary", p.tertiary),
+        ("#ffffff", Color::rgba(1.0, 1.0, 1.0, 1.0)),
     ];
     let now = norbanner_config::parse_hex(&widget.color).map_or_else(
         || {
@@ -508,10 +509,12 @@ fn colour(ui: &mut Ui, x: f32, y: f32, index: usize, widget: &Widget) -> f32 {
         small,
         p.on_surface_variant,
     );
-    for (n, (key, c)) in roles.into_iter().enumerate() {
-        let r = Rect::new(left + 2.0 + n as f32 * 35.0, y + 21.0, 26.0, 26.0);
+    let count = if widget.kind == "lyrics" { 4 } else { 3 };
+    let step = ((w - 31.0) / (count - 1) as f32).min(35.0);
+    for (n, (key, c)) in roles.into_iter().take(count).enumerate() {
+        let r = Rect::new(left + 2.0 + n as f32 * step, y + 21.0, 26.0, 26.0);
         let (dx, dy) = r.center();
-        if widget.color == key {
+        if widget.color.eq_ignore_ascii_case(key) {
             ui.p.circle(dx, dy, 15.5, p.on_surface);
         }
         ui.p.circle(dx, dy, 13.0, c);

@@ -40,7 +40,7 @@ impl Drop for ComApartment {
     }
 }
 
-const COLORS: [&str; 3] = ["primary", "secondary", "tertiary"];
+const COLORS: [&str; 4] = ["primary", "secondary", "tertiary", "#ffffff"];
 const BACKGROUNDS: [&str; 4] = ["glass", "liquid", "solid", "none"];
 /// Icons of the widget kinds, in `widgets::KINDS` order.
 const WIDGET_GLYPHS: [char; widgets::KINDS.len()] = [
@@ -1623,8 +1623,12 @@ impl App {
             crate::icons::PALETTE,
             COLORS
                 .iter()
+                .take(if widget.kind == "lyrics" { 4 } else { 3 })
                 .enumerate()
-                .map(|(n, c)| Entry::Check(300 + n as u32, word(c).into(), widget.color == *c))
+                .map(|(n, &c)| {
+                    let label = if c == "#ffffff" { "white" } else { c };
+                    Entry::Check(300 + n as u32, word(label).into(), widget.color.eq_ignore_ascii_case(c))
+                })
                 .collect(),
         ));
         entries.push(Entry::SubIcon(
@@ -1870,21 +1874,10 @@ impl App {
             Entry::Icon(3, word("refresh").into(), crate::icons::CACHED),
             Entry::Icon(4, word("open_desktop_folder").into(), crate::icons::FOLDER),
             Entry::Icon(6, word("wallpapers").into(), crate::icons::WALLPAPER),
-            Entry::Icon(12, word("live_wallpaper").into(), crate::icons::WALLPAPER),
             Entry::Icon(8, word("norbanner_settings").into(), crate::icons::SETTINGS),
         ];
         // With more than one arrangement of screens saved: copy this one.
         let mut entries = entries;
-        if !self.config.desktop.live_wallpaper.is_empty()
-            && let Some(at) = entries
-                .iter()
-                .position(|e| matches!(e, Entry::Icon(12, ..)))
-        {
-            entries.insert(
-                at + 1,
-                Entry::Icon(13, word("live_wallpaper_off").into(), crate::icons::CLOSE),
-            );
-        }
         if self
             .config
             .desktop
@@ -1941,11 +1934,6 @@ impl App {
             9 => self.sync_layouts(),
             11 => self.perform(Action::ToggleNeon),
             14 => self.perform(Action::ToggleLiquidGlass),
-            // An animated wallpaper: a GIF or a video, behind everything.
-            12 => {
-                self.pick_live_wallpaper(self.desks[i].hwnd);
-            }
-            13 => self.stop_live_wallpaper(),
             _ => {}
         }
     }

@@ -38,13 +38,46 @@ pub fn animation(owner: HWND, title: &str) -> Option<String> {
     )
 }
 
-/// Asks for a folder and returns its path, or `None` when cancelled. Blocks
-/// until the picker closes; needs COM.
-pub fn folder(owner: HWND, title: &str) -> Option<String> {
-    // SAFETY: A COM call on this (COM) thread.
-    let dialog: IFileOpenDialog =
-        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }.ok()?;
-    show(&dialog, owner, title, FOS_PICKFOLDERS)
+/// An independent STA owns the entire dialog. Never disable or parent it
+/// to the shell's invisible control window or its topmost launcher.
+pub fn wallpapers(folder: bool, title: &str) -> windows::core::Result<Vec<String>> {
+    use windows::Win32::UI::Shell::FOS_ALLOWMULTISELECT;
+    let title = HSTRING::from(title);
+    // SAFETY: all interfaces live on this COM thread. Strings passed to
+    // the shell outlive Show, and each allocated name is freed here.
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let mode = if folder {
+            FOS_PICKFOLDERS
+        } else {
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                pszName: w!("Wallpapers"),
+                pszSpec: w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.jxr;*.tif;*.tiff;*.jfif;*.gif;*.mp4;*.m4v;*.webm;*.mkv;*.mov;*.wmv;*.avi"),
+            }])?;
+            FOS_FILEMUSTEXIST
+        };
+        dialog.SetOptions(dialog.GetOptions()? | mode | FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT)?;
+        dialog.SetTitle(PCWSTR(title.as_ptr()))?;
+        if let Err(error) = dialog.Show(None) {
+            // HRESULT_FROM_WIN32(ERROR_CANCELLED): X, Cancel and Escape.
+            if error.code().0 as u32 == 0x800704C7 {
+                return Ok(Vec::new());
+            }
+            return Err(error);
+        }
+        let items = dialog.GetResults()?;
+        let mut paths = Vec::new();
+        for i in 0..items.GetCount()? {
+            let name = items.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path = name.to_string();
+            CoTaskMemFree(Some(name.0 as _));
+            if let Ok(path) = path && !path.is_empty() {
+                paths.push(path);
+            }
+        }
+        Ok(paths)
+    }
 }
 
 fn pick(owner: HWND, title: &str, kind: PCWSTR, spec: PCWSTR) -> Option<String> {

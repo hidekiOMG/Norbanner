@@ -222,7 +222,7 @@ fn draw_line(
     let p = *ui.pal;
     let line_h = style.size * 1.25;
     let lit = ink.tint.unwrap_or(p.on_surface);
-    let dim = p.on_surface.with_alpha(0.3);
+    let dim = lit.with_alpha(if ink.glass { 0.55 } else { 0.3 });
     for spot in placed {
         let word = &words[spot.word];
         let row_x = if centred {

@@ -528,6 +528,9 @@ section!(Services {
 section!(Paths {
     /// Folder the wallpaper switcher lists; empty means Pictures\Wallpapers.
     wallpaper_dir: String = String::new(),
+    /// Extra sources are references, never copies of the media.
+    wallpaper_dirs: Vec<String> = Vec::new(),
+    wallpaper_files: Vec<String> = Vec::new(),
 });
 
 section!(

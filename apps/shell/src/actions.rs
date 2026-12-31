@@ -186,6 +186,8 @@ pub enum Action {
     StopLiveWallpaper,
     /// Asks for the folder the wallpaper gallery lists.
     ChooseWallpaperFolder,
+    AddWallpaperFiles,
+    FilterWallpapers(bool),
     /// Shows or hides the desktop's icons.
     ToggleDesktopIcons,
     SetVariant(String),
