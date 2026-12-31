@@ -389,7 +389,7 @@ fn depth_clock() -> Result<()> {
                 targets: &[],
                 drop_fence: None,
                 drop_fade: 0.0,
-                palettes: (palette, palette, true),
+                palettes: widgets::DeskPalettes { theme: palette, other: palette, dark: true, solid: palette },
             };
             let bounds = Rect::new(0.0, 0.0, w as f32, h as f32);
             widgets::draw(&mut ui, bounds, std::slice::from_ref(widget), view, extras);
@@ -500,9 +500,8 @@ fn glass_widgets() -> Result<()> {
     config.desktop.icon_size = "large".into();
     config.desktop.wallpaper = true;
     config.theme.liquid_glass = true;
-    let palette = Theme::from_source(0x0020_80e0, true, Variant::Fidelity)
-        .palette
-        .liquid(true);
+    let solid = Theme::from_source(0x0020_80e0, true, Variant::Fidelity).palette;
+    let palette = solid.liquid(true);
     let light = Theme::from_source(0x0020_80e0, false, Variant::Fidelity).palette;
     let (w, h) = (1920, 1080);
     for (name, engine, themed) in [
@@ -569,7 +568,7 @@ fn glass_widgets() -> Result<()> {
                 targets: &[],
                 drop_fence: None,
                 drop_fade: 0.0,
-                palettes: (palette, light, true),
+                palettes: widgets::DeskPalettes { theme: palette, other: light, dark: true, solid },
             };
             let bounds = Rect::new(0.0, 0.0, w as f32, h as f32);
             widgets::draw(
@@ -720,7 +719,7 @@ fn drip_widget() -> Result<()> {
                     targets: &[],
                     drop_fence: None,
                     drop_fade: 0.0,
-                    palettes: (palette, light, true),
+                    palettes: widgets::DeskPalettes { theme: palette, other: light, dark: true, solid: palette },
                 };
                 let bounds = Rect::new(0.0, 0.0, w as f32, h as f32);
                 widgets::draw(
@@ -1003,7 +1002,7 @@ fn desktop() -> Result<()> {
             targets: &[],
             drop_fence: None,
             drop_fade: 0.0,
-            palettes: (palette, palette, true),
+            palettes: widgets::DeskPalettes { theme: palette, other: palette, dark: true, solid: palette },
         };
         widgets::draw(
             &mut ui,

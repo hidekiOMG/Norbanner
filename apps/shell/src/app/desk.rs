@@ -1005,7 +1005,7 @@ impl App {
         }
         desk.tick = false;
         let tokens = Tokens::for_viewport(config, scale, (bounds.w, bounds.h));
-        let mut glass = crate::ui::glass(config, &palettes.0);
+        let mut glass = crate::ui::glass(config, &palettes.theme);
         if let Some((look, _)) = &mut glass
             && crate::ui::still_wallpaper(config, state)
         {
@@ -1023,7 +1023,7 @@ impl App {
                 p.glass = glass;
                 let mut ui = Ui {
                     p,
-                    pal: &palettes.0,
+                    pal: &palettes.theme,
                     t: &tokens,
                     config,
                     state,
@@ -1031,7 +1031,7 @@ impl App {
                     pointer,
                     pressed: false,
                     now,
-                    layer: palettes.0.surface_container,
+                    layer: palettes.theme.surface_container,
                 };
                 widgets::draw_moving(&mut ui, bounds, &config.desktop.widgets, &moving, palettes);
             });

@@ -49,6 +49,7 @@ fn cost(gpu: &Gpu, name: &str, mut frame: impl FnMut(u32)) {
 struct Stage {
     config: Config,
     palette: Palette,
+    solid_palette: Palette,
     launcher: LauncherState,
     state: SystemState,
 }
@@ -70,7 +71,8 @@ fn stage() -> Result<Stage> {
         .and_then(|path| wallpaper::full(&path, w as u32))
         .context("no wallpaper")?;
     let source = norbanner_theme::source_from_pixels(&wallpaper::pixels_of(&wall)).unwrap_or(0);
-    let mut palette = Theme::from_source(source, true, Variant::Fidelity).palette;
+    let solid_palette = Theme::from_source(source, true, Variant::Fidelity).palette;
+    let mut palette = solid_palette;
     if config.theme.liquid_glass {
         palette = palette.liquid(true);
     }
@@ -118,6 +120,7 @@ fn stage() -> Result<Stage> {
     Ok(Stage {
         config,
         palette,
+        solid_palette,
         launcher,
         state,
     })
@@ -130,6 +133,7 @@ fn frame_cost() -> Result<()> {
     let Stage {
         config,
         palette,
+        solid_palette,
         launcher,
         mut state,
     } = stage()?;
@@ -218,7 +222,7 @@ fn frame_cost() -> Result<()> {
                         targets: &[],
                         drop_fence: None,
                         drop_fade: 0.0,
-                        palettes: (palette, palette, true),
+                        palettes: widgets::DeskPalettes { theme: palette, other: palette, dark: true, solid: solid_palette },
                     },
                 );
             });
@@ -257,7 +261,7 @@ fn frame_cost() -> Result<()> {
                 now: Instant::now(),
                 layer: palette.surface_container,
             };
-            widgets::draw_moving(&mut ui, bounds, &all, &moving, (palette, palette, true));
+            widgets::draw_moving(&mut ui, bounds, &all, &moving, widgets::DeskPalettes { theme: palette, other: palette, dark: true, solid: solid_palette });
         });
     });
     // Drawn in parts or whole, the picture is the same: a still moment of a
@@ -300,7 +304,7 @@ fn frame_cost() -> Result<()> {
                     now: still,
                     layer: palette.surface_container,
                 };
-                let palettes = (palette, palette, true);
+                let palettes = widgets::DeskPalettes { theme: palette, other: palette, dark: true, solid: solid_palette };
                 if whole || n < 2 {
                     let extras = widgets::DeskExtras {
                         icons: &[],
@@ -375,6 +379,7 @@ fn memory_held() -> Result<()> {
     let Stage {
         config,
         palette,
+        solid_palette,
         launcher,
         mut state,
     } = stage()?;
@@ -439,7 +444,7 @@ fn memory_held() -> Result<()> {
                         targets: &[],
                         drop_fence: None,
                         drop_fade: 0.0,
-                        palettes: (palette, palette, true),
+                        palettes: widgets::DeskPalettes { theme: palette, other: palette, dark: true, solid: solid_palette },
                     },
                 );
             })?;
