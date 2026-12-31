@@ -224,6 +224,8 @@ impl App {
             return;
         }
         self.desk_items_stamp = desktop_items::stamp();
+        self.desk_scan_generation = self.desk_scan_generation.wrapping_add(1);
+        let generation = self.desk_scan_generation;
         let tx = self.work_tx.clone();
         let control = self.control.0 as isize;
         let first = self.config.desktop.icon_cells.is_empty();
@@ -245,7 +247,7 @@ impl App {
                 } else {
                     Vec::new()
                 };
-                let _ = tx.send(Work::DeskItems(items, layout));
+                let _ = tx.send(Work::DeskItems(items, layout, generation));
                 wake(control);
             });
     }
@@ -257,6 +259,21 @@ impl App {
         items: Vec<DesktopItem>,
         layout: &[(String, i32, i32)],
     ) {
+        // Only new physical entries are left outside categories; the initial
+        // inventory and every explicit category preference are preserved.
+        let known = items.iter().filter(|item| item.path.is_some())
+            .map(|item| item.id.to_lowercase()).collect::<std::collections::BTreeSet<_>>();
+        if let Some(previous) = &self.desk_known {
+            let loose = super::desk_icons::new_loose_items(previous, &known, &self.config.desktop.icon_categories);
+            if !loose.is_empty() {
+                self.save_config(|c| {
+                    for id in loose {
+                        c.desktop.icon_categories.insert(id, crate::modules::categories::LOOSE_CATEGORY.into());
+                    }
+                });
+            }
+        }
+        self.desk_known = Some(known);
         if !layout.is_empty()
             && self.config.desktop.icon_cells.is_empty()
             && let Some(main) = (0..self.desks.len()).find(|&i| self.desk_number(i) == 0)
@@ -1901,6 +1918,14 @@ impl App {
                 entries.len() - 1,
                 Entry::Icon(9, word("sync_layouts").into(), crate::icons::CACHED),
             );
+        }
+        // If icons were hidden on startup, snapshot just the names (no
+        // thumbnails) before a native background command can create a file.
+        if self.desk_known.is_none() {
+            self.desk_known = Some(desktop_items::folders().iter()
+                .filter_map(|dir| std::fs::read_dir(dir).ok())
+                .flatten().filter_map(Result::ok)
+                .map(|entry| entry.path().to_string_lossy().to_lowercase()).collect());
         }
         let choice = crate::menu::show_shell(
             self.menu_ctx(),

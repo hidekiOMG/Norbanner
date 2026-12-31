@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Global materials and settings sync
+name: Mewon's 0.2.10 - Desktop creation and context menus
 on:
   push:
     branches: [mewons-wallpaper-sources-materials-0.2.10]
@@ -84,6 +84,13 @@ jobs:
           cargo test --locked --release -p norbanner bar_logo_size
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner bar_app_icon_sizes
+      - name: Test ungrouped desktop items, scrollable menus and file association icons
+        run: |
+          cargo test --locked --release -p norbanner desktop_new
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner desktop_menu_scroll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner-shell menu_new_type
       - name: Compile matching shell and Settings
         run: cargo build --locked --release -p norbanner -p norbanner-settings
       - name: Package checksummed shell and Settings
@@ -103,13 +110,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Global-Materials-Verification
+          name: Mewons-Desktop-Context-Verification
           path: antivirus-report/
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Global-Materials
+          name: Mewons-0.2.10-Desktop-Context-Fix
           path: portable/
           if-no-files-found: error
           retention-days: 14

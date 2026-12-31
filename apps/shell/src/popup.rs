@@ -31,7 +31,7 @@ use windows::{
                 MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassW,
                 SW_SHOWNOACTIVATE, SetLayeredWindowAttributes, ShowWindow, TranslateMessage,
                 WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
-                WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
+                WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
                 WM_RBUTTONUP, WM_SYSKEYDOWN, WNDCLASSW, WS_EX_LAYERED,
                 WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
@@ -89,6 +89,7 @@ const SHADOW: f32 = 18.0;
 const PAD: f32 = 6.0;
 const ROW: f32 = 34.0;
 const GAP: f32 = 9.0;
+const SCROLL_EDGE: f32 = 22.0;
 const RADIUS: f32 = 14.0;
 const FONT: f32 = 13.0;
 const MIN_W: f32 = 210.0;
@@ -109,6 +110,9 @@ struct Level {
     card: RECT,
     scale: f32,
     hover: Option<usize>,
+    /// First displayed row. A long menu stays within the monitor.
+    first: usize,
+    scrolling: bool,
     /// The row in the preceding level whose submenu this actually is.
     /// Hover can move to a different row before this child closes.
     parent_row: Option<usize>,
@@ -276,7 +280,11 @@ impl Menu<'_> {
             (info.rcWork, dpi as f32 / 96.0)
         };
         let (w, h) = self.measure(&items);
-        let (cw, ch) = ((w * scale).round() as i32, (h * scale).round() as i32);
+        let cw = ((w * scale).round() as i32).min((work.right - work.left).max(1));
+        let full_height = (h * scale).round() as i32;
+        // Reserve a little space so the shadow stays inside the work area.
+        let ch = full_height.min((work.bottom - work.top - (SHADOW * scale * 2.0) as i32).max(1));
+        let scrolling = full_height > ch;
         // Place the card: below-right of the point, or beside the parent
         // item; flipped where the screen ends.
         let (mut left, mut top) = match parent {
@@ -361,6 +369,8 @@ impl Menu<'_> {
             card,
             scale,
             hover: None,
+            first: 0,
+            scrolling,
             parent_row: parent.map(|(_, row)| row),
             opened: Instant::now(),
             dirty: true,
@@ -393,27 +403,91 @@ impl Menu<'_> {
         (width, height)
     }
 
-    /// Where each row of a level sits on screen (physical pixels).
-    fn rows(level: &Level) -> Vec<RECT> {
+    /// Visible complete rows, with their actual item indices. Drawing and
+    /// hit testing use the same viewport, never the hidden rows.
+    fn rows(level: &Level) -> Vec<(usize, RECT)> {
         let s = level.scale;
-        let mut y = level.card.top as f32 + PAD * s;
-        level
-            .items
-            .iter()
-            .map(|item| {
-                let h = if item.separator { GAP } else { ROW } * s;
-                let r = RECT {
-                    left: level.card.left + (PAD * s) as i32,
-                    top: y as i32,
-                    right: level.card.right - (PAD * s) as i32,
-                    bottom: (y + h) as i32,
-                };
-                y += h;
-                r
-            })
-            .collect()
+        let edge = if level.scrolling { SCROLL_EDGE } else { 0.0 };
+        let available = ((level.card.bottom - level.card.top) as f32 / s - PAD * 2.0 - edge * 2.0).max(ROW);
+        let mut y = level.card.top as f32 + (PAD + edge) * s;
+        visible_rows(&level.items, level.first, available).map(|i| {
+            let h = row_height(&level.items[i]) * s;
+            let r = RECT { left: level.card.left + (PAD * s) as i32, top: y as i32,
+                right: level.card.right - (PAD * s) as i32, bottom: (y + h) as i32 };
+            y += h;
+            (i, r)
+        }).collect()
     }
+
+    fn available(level: &Level) -> f32 {
+        ((level.card.bottom - level.card.top) as f32 / level.scale
+            - PAD * 2.0 - if level.scrolling { SCROLL_EDGE * 2.0 } else { 0.0 }).max(ROW)
+    }
+
+    fn scroll_edge(level: &Level, point: POINT) -> i32 {
+        if !level.scrolling { return 0; }
+        let margin = ((PAD + SCROLL_EDGE) * level.scale) as i32;
+        if point.y < level.card.top + margin { -1 }
+        else if point.y >= level.card.bottom - margin { 1 }
+        else { 0 }
+    }
+
+    fn scroll(&mut self, depth: usize, by: i32) {
+        let level = &mut self.levels[depth];
+        if !level.scrolling { return; }
+        let last = last_page_start(&level.items, Self::available(level));
+        let first = (level.first as i64 + i64::from(by)).clamp(0, last as i64) as usize;
+        if first != level.first {
+            level.first = first;
+            level.hover = None; // a wheel does not select a different action
+            level.dirty = true;
+            self.pending = None;
+            self.levels.truncate(depth + 1);
+        }
+    }
+
+    fn reveal_row(&mut self, depth: usize, row: usize) {
+        let level = &mut self.levels[depth];
+        if !level.scrolling { return; }
+        let available = Self::available(level);
+        let previous = level.first;
+        if row < level.first { level.first = row; }
+        while !visible_rows(&level.items, level.first, available).contains(&row) && level.first < row {
+            level.first += 1;
+        }
+        level.first = level.first.min(last_page_start(&level.items, available));
+        if previous != level.first { level.dirty = true; }
+    }
+
 }
+
+fn row_height(item: &Node) -> f32 { if item.separator { GAP } else { ROW } }
+
+fn visible_rows(items: &[Node], start: usize, available: f32) -> std::ops::Range<usize> {
+    let start = start.min(items.len());
+    let mut height = 0.0;
+    let mut end = start;
+    while end < items.len() {
+        let row = row_height(&items[end]);
+        if end > start && height + row > available + 0.01 { break; }
+        height += row;
+        end += 1;
+    }
+    start..end
+}
+
+fn last_page_start(items: &[Node], available: f32) -> usize {
+    let mut height = 0.0;
+    let mut first = items.len();
+    while first > 0 {
+        let row = row_height(&items[first - 1]);
+        if first < items.len() && height + row > available + 0.01 { break; }
+        height += row;
+        first -= 1;
+    }
+    first
+}
+
 
 fn draw(gpu: &Gpu, look: Look, level: &mut Level) {
     level.dirty = false;
@@ -432,6 +506,10 @@ fn draw(gpu: &Gpu, look: Look, level: &mut Level) {
     let shift = (1.0 - ease) * -6.0;
     let items = level.items.clone();
     let hover = level.hover;
+    let scrolling = level.scrolling;
+    let visible = visible_rows(&items, level.first, Menu::available(level));
+    let has_before = visible.start > 0;
+    let has_after = visible.end < items.len();
     let glass = crate::ui::material_glass(look.material, look.transparency, pal.surface)
         .map(|(material, colour)| {
             (Liquid { behind: level.behind.clone(), veil: level.veil, ..material }, colour)
@@ -459,8 +537,10 @@ fn draw(gpu: &Gpu, look: Look, level: &mut Level) {
                     pal.on_surface.with_alpha(0.0),
                 );
             }
-            let mut y = card.y + PAD;
-            for (i, item) in items.iter().enumerate() {
+            let edge = if scrolling { SCROLL_EDGE } else { 0.0 };
+            let mut y = card.y + PAD + edge;
+            for i in visible.clone() {
+                let item = &items[i];
                 if item.separator {
                     p.rect(
                         Rect::new(card.x + 14.0, y + GAP / 2.0 - 0.5, card.w - 28.0, 1.0),
@@ -533,6 +613,17 @@ fn draw(gpu: &Gpu, look: Look, level: &mut Level) {
                 }
                 y += ROW;
             }
+            if scrolling {
+                let x = card.center().0;
+                let top = card.y + PAD + SCROLL_EDGE / 2.0;
+                let bottom = card.bottom() - PAD - SCROLL_EDGE / 2.0;
+                for (cy, up, enabled) in [(top, true, has_before), (bottom, false, has_after)] {
+                    let ink = pal.on_surface_variant.with_alpha(if enabled { 0.95 } else { 0.22 });
+                    let sign = if up { -1.0 } else { 1.0 };
+                    p.line((x - 5.0, cy - 2.5 * sign), (x, cy + 2.5 * sign), 1.75, ink);
+                    p.line((x, cy + 2.5 * sign), (x + 5.0, cy - 2.5 * sign), 1.75, ink);
+                }
+            }
         });
     });
 }
@@ -545,7 +636,8 @@ impl Menu<'_> {
             if point.x >= c.left && point.x < c.right && point.y >= c.top && point.y < c.bottom {
                 let row = Self::rows(level)
                     .iter()
-                    .position(|r| point.y >= r.top && point.y < r.bottom)
+                    .find(|(_, r)| point.y >= r.top && point.y < r.bottom)
+                    .map(|(i, _)| *i)
                     .filter(|&i| level.items[i].selectable());
                 return Some((l, row));
             }
@@ -577,7 +669,7 @@ impl Menu<'_> {
         if children.is_empty() {
             return;
         }
-        let rect = Self::rows(&self.levels[level])[row];
+        let Some((_, rect)) = Self::rows(&self.levels[level]).into_iter().find(|(i, _)| *i == row) else { return; };
         let _ = self.open(
             children,
             POINT {
@@ -619,6 +711,10 @@ impl Menu<'_> {
             }
             WM_LBUTTONUP | WM_RBUTTONUP => {
                 self.pending = None;
+                if let Some((level, None)) = hit {
+                    let direction = Self::scroll_edge(&self.levels[level], point);
+                    if direction != 0 { self.scroll(level, direction * 3); return Step::Stay; }
+                }
                 match hit {
                     Some((level, Some(row))) => {
                         self.set_hover(level, Some(row));
@@ -665,6 +761,7 @@ impl Menu<'_> {
             VK_DOWN | VK_UP => {
                 let current = self.levels[level].hover;
                 let next = step(current, vk == VK_DOWN, &self.levels[level].items);
+                if let Some(row) = next { self.reveal_row(level, row); }
                 self.set_hover(level, next);
                 Step::Stay
             }
@@ -677,6 +774,7 @@ impl Menu<'_> {
                     let deeper = self.levels.len() - 1;
                     if deeper > level {
                         let first = step(None, true, &self.levels[deeper].items);
+                        if let Some(row) = first { self.reveal_row(deeper, row); }
                         self.set_hover(deeper, first);
                     }
                     Step::Stay
@@ -720,6 +818,13 @@ impl Menu<'_> {
                         // Use the queued event's screen position, not the
                         // latest cursor position for every older message.
                         Some(self.pointer(m, msg.pt, fill))
+                    }
+                    WM_MOUSEWHEEL if self.ours(msg.hwnd) => {
+                        if let Some((depth, _)) = self.at(msg.pt) {
+                            let delta = (msg.wParam.0 >> 16) as i16 as i32;
+                            if delta != 0 { self.scroll(depth, -delta.signum() * ((delta.abs() / 120).max(1) * 3)); }
+                        }
+                        Some(Step::Stay)
                     }
                     WM_KEYDOWN | WM_SYSKEYDOWN if self.ours(msg.hwnd) => {
                         Some(self.key(msg.wParam.0 as u16, fill))
@@ -825,5 +930,25 @@ mod submenu_hover_tests {
         let child_target = submenu_target(1, Some(1), false, None);
         schedule_submenu(&mut pending, child_target, now + Duration::from_millis(50));
         assert_eq!(due_submenu(&mut pending, now + SUBMENU_DELAY), None);
+    }
+}
+
+#[cfg(test)]
+mod menu_scroll_tests {
+    use super::*;
+    #[test]
+    fn desktop_menu_scroll_reaches_last_commands_without_partial_rows() {
+        let mut items = (1..=28).map(|id| Node::item(id, id.to_string())).collect::<Vec<_>>();
+        items.insert(3, Node::separator());
+        let available = ROW * 9.0 + GAP;
+        assert_eq!(visible_rows(&items, 0, available), 0..10);
+        let end = last_page_start(&items, available);
+        let last = visible_rows(&items, end, available);
+        assert_eq!(last.end, items.len());
+        assert_eq!(items[last.end - 1].id, 28);
+        for start in 0..=end {
+            let view = visible_rows(&items, start, available);
+            assert!(view.map(|i| row_height(&items[i])).sum::<f32>() <= available + 0.01);
+        }
     }
 }

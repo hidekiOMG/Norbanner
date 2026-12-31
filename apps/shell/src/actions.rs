@@ -182,6 +182,8 @@ pub enum Action {
     CreateFolder(String),
     /// Changes only an existing desktop category label.
     RenameDeskCategory { key: String, title: String },
+    /// Rename the physical desktop entry selected in its context menu.
+    RenameDeskItem(String),
     /// Something done to the desktop's widgets.
     Desk(Desk),
     CalendarMonth(i32),

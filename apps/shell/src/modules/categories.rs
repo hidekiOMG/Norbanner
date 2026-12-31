@@ -335,6 +335,8 @@ pub enum DeskGroup {
     Folders,
     Files,
     System,
+    /// Intentionally outside every category. Never creates a fence.
+    Unassigned,
 }
 
 /// Desktop groups in the order the desktop shows them.
@@ -367,6 +369,7 @@ impl DeskGroup {
             Self::Folders => "folders",
             Self::Files => "files",
             Self::System => "system",
+            Self::Unassigned => LOOSE_CATEGORY,
         }
     }
 
@@ -380,6 +383,7 @@ impl DeskGroup {
             Self::Folders => crate::strings::word("group_folders"),
             Self::Files => crate::strings::word("group_files"),
             Self::System => crate::strings::word("group_system"),
+            Self::Unassigned => crate::strings::word("remove_from_category"),
         }
     }
 
@@ -395,8 +399,16 @@ impl DeskGroup {
             Self::Folders => icons::FOLDER,
             Self::Files => icons::CONTENT_PASTE,
             Self::System => icons::SETTINGS,
+            Self::Unassigned => icons::APPS,
         }
     }
+}
+
+pub const LOOSE_CATEGORY: &str = "loose";
+
+/// Files with this durable preference stay on the desktop outside boxes.
+pub fn is_loose(id: &str, chosen: &std::collections::BTreeMap<String, String>) -> bool {
+    chosen.get(&id.to_lowercase()).is_some_and(|key| key == LOOSE_CATEGORY)
 }
 
 /// Where a desktop item belongs: the user's choice, or a guess from what
@@ -406,6 +418,7 @@ pub fn desk_group(
     chosen: &std::collections::BTreeMap<String, String>,
 ) -> DeskGroup {
     use norbanner_shell::desktop_items::Kind;
+    if is_loose(&item.id, chosen) { return DeskGroup::Unassigned; }
     if let Some(group) = chosen
         .get(&item.id.to_lowercase())
         .and_then(|key| DeskGroup::from_key(key))

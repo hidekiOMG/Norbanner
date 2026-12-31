@@ -1069,6 +1069,9 @@ const WORDS: &[(&str, [&str; 4])] = &[
             "Mover para categoria",
         ],
     ),
+    ("remove_from_category", ["Remove from category", "Sacar de la categoría", "Retirer de la catégorie", "Retirar da categoria"]),
+    ("desk_rename", ["Rename", "Cambiar nombre", "Renommer", "Renomear"]),
+    ("desk_rename_failed", ["Could not rename: check the name and permissions.", "No se pudo cambiar el nombre. Revisa el nombre y los permisos.", "Impossible de renommer. Vérifiez le nom et les autorisations.", "Não foi possível renomear. Verifique o nome e as permissões."]),
     (
         "guess_category",
         [

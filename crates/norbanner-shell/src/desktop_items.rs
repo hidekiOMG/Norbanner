@@ -352,6 +352,28 @@ pub fn recycle_paths(owner: isize, paths: &[PathBuf]) -> bool {
     }
 }
 
+/// Rename only the selected physical entry, within its existing directory.
+pub fn rename_path(path: &Path, name: &str) -> Option<PathBuf> {
+    use std::path::Component;
+    let name_path = Path::new(name);
+    let mut parts = name_path.components();
+    if name.is_empty() || name.ends_with([' ', '.'])
+        || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || !matches!(parts.next(), Some(Component::Normal(_))) || parts.next().is_some()
+        || !path.is_absolute() || !path.exists() {
+        return None;
+    }
+    let target = path.with_file_name(name);
+    if path == target { return Some(target); }
+    // MoveFileW never replaces another existing file. Keep the original
+    // exactly where it is when Windows refuses the new name.
+    let result = unsafe {
+        windows::Win32::Storage::FileSystem::MoveFileW(
+            &HSTRING::from(path.as_os_str()), &HSTRING::from(target.as_os_str()))
+    };
+    result.ok().map(|_| target)
+}
+
 /// A double-null-terminated list of paths, as the shell's file operations
 /// take them.
 fn path_list<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Vec<u16> {

@@ -201,6 +201,7 @@ pub fn show_shell(
         };
         let mut items = nodes(ours, OURS);
         let windows_menu = CreatePopupMenu().ok();
+        let mut new_submenu = None;
         if let (Some(shell), Some(menu)) = (&shell, windows_menu) {
             let flags = if can_rename {
                 CMF_NORMAL | CMF_CANRENAME
@@ -209,7 +210,16 @@ pub fn show_shell(
             };
             let _ = shell.QueryContextMenu(menu, 0, 1, OURS - 1, flags);
             ACTIVE.with(|active| *active.borrow_mut() = shell.cast::<IContextMenu2>().ok());
-            let theirs = read(menu);
+            let mut theirs = read(menu);
+            if matches!(target, ShellTarget::Background) {
+                new_submenu = theirs.iter().find(|node| node.lazy.is_some() &&
+                    is_new_label(&node.label)).and_then(|node| node.lazy);
+            } else if ours.iter().any(|entry| matches!(entry, Entry::Icon(701, _, _))) {
+                // The physical-item menu already has a visible recycle action.
+                // Keep the rest of Windows' own commands, including extensions.
+                theirs.retain(|node| node.id == 0 || node.id >= OURS || node.lazy.is_some()
+                    || node.separator || command_verb(shell, (node.id - 1) as usize).as_deref() != Some("delete"));
+            }
             if !items.is_empty() && !theirs.is_empty() {
                 items.push(Node::separator());
             }
@@ -234,7 +244,18 @@ pub fn show_shell(
                         handle(menu, 0x0117, WPARAM(sub as usize), LPARAM(0));
                     }
                 });
-                read(HMENU(sub as *mut _))
+                let mut rows = read(HMENU(sub as *mut _));
+                if Some(sub) == new_submenu {
+                    for row in rows.iter_mut().filter(|row| !row.separator) {
+                        let missing = row.image.as_ref().is_none_or(|image| image.bgra.chunks_exact(4)
+                            .all(|px| px[3] == 0 || px[..3] == [0, 0, 0]));
+                        if missing {
+                            row.image = norbanner_shell::icons::new_menu_icon(&row.label).map(Arc::new);
+                            if row.image.is_none() { row.glyph = Some(crate::icons::CONTENT_PASTE); }
+                        }
+                    }
+                }
+                rows
             },
         );
         ACTIVE.with(|active| *active.borrow_mut() = None);
@@ -277,24 +298,24 @@ unsafe fn several(ids: &[String]) -> Option<IContextMenu> {
     }
 }
 
+fn is_new_label(label: &str) -> bool {
+    matches!(label.trim().to_lowercase().as_str(),
+        "new" | "nuevo" | "nouveau" | "novo" | "neu" | "nuovo" | "新建" | "جديد" | "新規作成" | "नया" | "নতুন")
+}
+
+unsafe fn command_verb(shell: &IContextMenu, command: usize) -> Option<String> {
+    let mut verb = [0u16; 64];
+    // SAFETY: The buffer has the length passed; the command is the shell's.
+    unsafe { shell.GetCommandString(command, GCS_VERBW, None, PSTR(verb.as_mut_ptr().cast()), verb.len() as u32) }.ok()?;
+    Some(String::from_utf16_lossy(&verb[..verb.iter().position(|&c| c == 0).unwrap_or(verb.len())]).to_lowercase())
+}
+
 /// Runs a Windows command (its offset in the shell's menu).
 unsafe fn invoke(shell: &IContextMenu, owner: HWND, command: u32, at: POINT) -> ShellChoice {
     let command = command as usize;
-    let mut verb = [0u16; 64];
-    // SAFETY: The buffer has the length passed; the command is the shell's.
+    // SAFETY: This command is from the active Windows shell menu.
     unsafe {
-        let named = shell
-            .GetCommandString(
-                command,
-                GCS_VERBW,
-                None,
-                PSTR(verb.as_mut_ptr().cast()),
-                verb.len() as u32,
-            )
-            .is_ok();
-        let verb =
-            String::from_utf16_lossy(&verb[..verb.iter().position(|&c| c == 0).unwrap_or(0)]);
-        if named && verb.eq_ignore_ascii_case("rename") {
+        if command_verb(shell, command).as_deref() == Some("rename") {
             return ShellChoice::Rename;
         }
         let info = CMINVOKECOMMANDINFOEX {

@@ -17,7 +17,7 @@ use crate::{
     desktop::DesktopLayer,
     menu::Entry,
     modules::{
-        categories::{DESK_GROUPS, DeskGroup, desk_group},
+        categories::{DESK_GROUPS, DeskGroup, LOOSE_CATEGORY, desk_group, is_loose},
         widgets::{self, DeskIcon, FENCE_HEAD, Fence},
     },
     strings::word,
@@ -175,6 +175,39 @@ fn ctrl_held() -> bool {
     unsafe { GetKeyState(i32::from(VK_CONTROL.0)) < 0 }
 }
 
+/// Existing entries and manual assignments are never changed on refresh.
+pub(super) fn new_loose_items(
+    before: &std::collections::BTreeSet<String>,
+    after: &std::collections::BTreeSet<String>,
+    choices: &std::collections::BTreeMap<String, String>,
+) -> Vec<String> {
+    after.difference(before).filter(|id| !choices.contains_key(*id)).cloned().collect()
+}
+
+/// Keep as many loose items visible as possible on crowded desktops. Prefer
+/// not moving previous categories, then spare widget-free cells, then
+/// unused cells in front of widgets just as category boxes may do.
+fn place_loose_cells(
+    cols: u32, rows: u32, preferred: &[bool], widgets_only: &[bool],
+    saved: &[Option<(u32, u32)>],
+) -> Vec<Option<(u32, u32)>> {
+    let mut placed = widgets::place_icons(cols, rows, preferred, saved);
+    let all_open = vec![false; (cols * rows) as usize];
+    for blocked in [widgets_only, all_open.as_slice()] {
+        if placed.iter().all(Option::is_some) { break; }
+        let mut blocked = blocked.to_vec();
+        for (c, r) in placed.iter().flatten() {
+            blocked[(c * rows + r) as usize] = true;
+        }
+        let rest: Vec<usize> = placed.iter().enumerate().filter_map(|(i, cell)| cell.is_none().then_some(i)).collect();
+        let wishes: Vec<_> = rest.iter().map(|&i| saved[i]).collect();
+        for (i, cell) in rest.into_iter().zip(widgets::place_icons(cols, rows, &blocked, &wishes)) {
+            placed[i] = cell;
+        }
+    }
+    placed
+}
+
 impl App {
     fn grouped(&self) -> bool {
         self.config.desktop.arrange == "categories"
@@ -242,7 +275,38 @@ impl App {
         let fence_gap = FENCE_GAP * category_scale;
         let (bounds, _) = self.widget_space(desk);
         let widget_rects = self.widget_obstacles(desk);
+        let cols = (work.w / cell.0).floor().max(1.0) as u32;
+        let rows = (work.h / cell.1).floor().max(1.0) as u32;
+        let loose: Vec<_> = self.desk_items.iter()
+            .filter(|item| is_loose(&item.id, &self.config.desktop.icon_categories)).collect();
+        let saved: Vec<_> = loose.iter().map(|item| self.config.desktop.icon_cells
+            .get(&item.id.to_lowercase()).map(|[c,r]| (*c,*r))).collect();
+        let mut avoid = widget_rects.clone();
+        avoid.extend(desk.fences.iter().map(|(_, rect)| *rect));
+        let preferred = widgets::blocked_cells((work.x, work.y), cols, rows, &avoid, cell);
+        let widget_cells = widgets::blocked_cells((work.x, work.y), cols, rows, &widget_rects, cell);
+        // A manually chosen free cell should stay put even if an auto box
+        // formerly occupied it: that box can flow around the loose icon.
+        let preferred = if saved.iter().any(Option::is_some) { 
+            let mut preferred = preferred;
+            for &(c,r) in saved.iter().flatten() {
+                if c < cols && r < rows && !widget_cells[(c*rows+r) as usize] {
+                    preferred[(c*rows+r) as usize] = false;
+                }
+            }
+            preferred
+        } else { preferred };
+        let loose_icons: Vec<DeskIcon> = loose.into_iter()
+            .zip(place_loose_cells(cols, rows, &preferred, &widget_cells, &saved))
+            .filter_map(|(item, cell_at)| {
+                let (c,r) = cell_at?;
+                Some(DeskIcon { id: item.id.clone(), name: item.name.clone(),
+                    rect: cell_rect(work, cell, c, r), selected: selected(&item.id),
+                    folder: item.kind == desktop_items::Kind::Folder })
+            }).collect();
+        let loose_rects: Vec<Rect> = loose_icons.iter().map(|icon| icon.rect).collect();
         let mut taken = widget_rects.clone();
+        taken.extend(loose_rects.iter().copied());
         // Each group's members and box size.
         struct Group<'a> {
             group: DeskGroup,
@@ -320,7 +384,7 @@ impl App {
             })
             .collect();
         let mut rects: Vec<Option<(Rect, u32)>> = vec![None; groups.len()];
-        let mut reserved = Vec::new();
+        let mut reserved = loose_rects.clone();
         let (mut x, mut y, mut column_w) = (work.x + fence_pad, work.y + fence_pad, 0.0_f32);
         // Explicit placements get first choice. Automatic boxes follow.
         let order = (0..groups.len()).filter(|&n| groups[n].setting.x >= 0.0 && groups[n].setting.y >= 0.0)
@@ -356,8 +420,9 @@ impl App {
         // On crowded displays, give every category a compact scrollable
         // slot rather than letting earlier large boxes consume all space.
         if rects.iter().any(Option::is_none) {
-            reserved.clear();
+            reserved = loose_rects.clone();
             taken = widget_rects;
+            taken.extend(loose_rects.iter().copied());
             for (n, g) in groups.iter().enumerate() {
                 let compact = Rect::new(work.x + fence_pad, work.y + fence_pad,
                     (cell.0 + 2.0 * fence_pad).max(120.0),
@@ -381,7 +446,7 @@ impl App {
                 }
             }
         }
-        let mut icons = Vec::new();
+        let mut icons = loose_icons;
         let mut fences = Vec::new();
         for (g, rect) in groups.iter().zip(rects) {
             let Some((reserved_rect, cols)) = rect else { continue };
@@ -587,21 +652,20 @@ impl App {
                 .iter()
                 .find(|(_, r)| r.contains(pointer.0, pointer.1))
                 .map(|(key, _)| key.clone());
-            return (Vec::new(), Vec::new(), fence, fade);
+            if fence.is_some() {
+                return (Vec::new(), Vec::new(), fence, fade);
+            }
         }
         let work = self.icon_area(&self.desks[i]);
         let cell = widgets::icon_cell(self.config.desktop.icon_size_px());
         let cols = (work.w / cell.0).floor().max(1.0) as u32;
         let rows = (work.h / cell.1).floor().max(1.0) as u32;
-        let mut free: Vec<bool> = self
-            .widget_cells(&self.desks[i], work, cols, rows)
-            .iter()
-            .map(|b| !b)
-            .collect();
+        let mut free = self.free_desktop_cells(i, work, cols, rows, cell);
         let icons = &self.desks[i].icons;
         for (id, r) in icons {
             let (c, row) = cell_of_rect(work, cell, r);
-            if !drag.ids.contains(id) && c < i64::from(cols) && row < i64::from(rows) {
+            if (!self.grouped() || is_loose(id, &self.config.desktop.icon_categories))
+                && !drag.ids.contains(id) && c < i64::from(cols) && row < i64::from(rows) {
                 free[(c as u32 * rows + row as u32) as usize] = false;
             }
         }
@@ -917,8 +981,8 @@ impl App {
                 .map(|(key, _)| key.clone());
             if let Some(key) = fence {
                 self.set_category(&drag.ids, Some(&key));
+                return;
             }
-            return;
         }
         let work = self.icon_area(&self.desks[i]);
         let cell = widgets::icon_cell(self.config.desktop.icon_size_px());
@@ -935,14 +999,10 @@ impl App {
         let target = cell_at_point(work, cell, at, cols, rows);
         let delta = (target.0 - anchor.0, target.1 - anchor.1);
         // What stays put holds its cell; widgets hold theirs.
-        let mut free: Vec<bool> = self
-            .widget_cells(&self.desks[i], work, cols, rows)
-            .iter()
-            .map(|b| !b)
-            .collect();
+        let mut free = self.free_desktop_cells(i, work, cols, rows, cell);
         let index = |c: i64, r: i64| (c as u32 * rows + r as u32) as usize;
         for (id, r) in &current {
-            if !drag.ids.contains(id) {
+            if !drag.ids.contains(id) && (!self.grouped() || is_loose(id, &self.config.desktop.icon_categories)) {
                 let (c, r) = cell_of_rect(work, cell, r);
                 if c < i64::from(cols) && r < i64::from(rows) {
                     free[index(c, r)] = false;
@@ -956,12 +1016,14 @@ impl App {
             .collect();
         moving.sort_by_key(|(_, (c, r))| (*c, *r));
         for (id, r) in &current {
+            if self.grouped() && !is_loose(id, &self.config.desktop.icon_categories) { continue; }
             let (c, row) = cell_of_rect(work, cell, r);
             self.config
                 .desktop
                 .icon_cells
                 .insert(id.to_lowercase(), [c as u32, row as u32]);
         }
+        let mut detached = Vec::new();
         for (id, (c, r)) in moving {
             let want = (
                 (c + delta.0).clamp(0, i64::from(cols) - 1),
@@ -973,6 +1035,7 @@ impl App {
                 widgets::nearest_free((want.0 as u32, want.1 as u32), rows, &free)
             };
             if let Some((c, r)) = spot {
+                detached.push(id.clone());
                 free[(c * rows + r) as usize] = false;
                 self.config
                     .desktop
@@ -980,21 +1043,28 @@ impl App {
                     .insert(id.to_lowercase(), [c, r]);
             }
         }
+        if self.grouped() && !detached.is_empty() {
+            self.set_category(&detached, Some(LOOSE_CATEGORY));
+        }
         self.save_icon_cells();
         self.mark_desks_dirty();
+    }
+
+    fn free_desktop_cells(&self, i: usize, work: Rect, cols: u32, rows: u32, cell: (f32, f32)) -> Vec<bool> {
+        let mut obstacles = self.widget_obstacles(&self.desks[i]);
+        if self.grouped() {
+            obstacles.extend(self.desks[i].fences.iter().map(|(_, rect)| *rect));
+        }
+        widgets::blocked_cells((work.x, work.y), cols, rows, &obstacles, cell)
+            .iter().map(|b| !b).collect()
     }
 
     /// Gives items a category (`None`: back to the guessed one).
     fn set_category(&mut self, ids: &[String], key: Option<&str>) {
         for id in ids {
             let lower = id.to_lowercase();
-            let guessed = self
-                .desk_items
-                .iter()
-                .find(|item| item.id == *id)
-                .map(|item| desk_group(item, &std::collections::BTreeMap::new()).key());
             match key {
-                Some(key) if Some(key) != guessed => {
+                Some(key) => {
                     self.config
                         .desktop
                         .icon_categories
@@ -1083,6 +1153,53 @@ impl App {
         true
     }
 
+    /// Reuse the launcher's text editor; the target comes only from the
+    /// menu of the selected physical item, never from arbitrary typed paths.
+    fn start_desk_rename(&mut self, id: &str) {
+        let Some(name) = self.desk_items.iter().find(|item| item.id == id)
+            .and_then(|item| item.path.as_ref())
+            .and_then(|path| path.file_name()).map(|name| name.to_string_lossy().to_string()) else { return; };
+        if !self.config.launcher.enabled {
+            // Explorer remains available if the user disabled our editor.
+            if let Some(folder) = PathBuf::from(id).parent() {
+                super::desk::open_item(folder.to_string_lossy().to_string());
+            }
+            return;
+        }
+        self.open_launcher_at(&format!("renamefile {name}"));
+        self.desk_renaming = Some(id.to_string());
+    }
+
+    pub(super) fn finish_desk_rename(&mut self, name: &str) {
+        let Some(id) = self.desk_renaming.take() else { return; };
+        let Some(path) = self.desk_items.iter().find(|item| item.id == id)
+            .and_then(|item| item.path.clone()) else { return; };
+        if let Some(target) = desktop_items::rename_path(&path, name) {
+            let old = id.to_lowercase();
+            let new = target.to_string_lossy().to_lowercase();
+            if old != new {
+                self.save_config(|config| {
+                    if let Some(category) = config.desktop.icon_categories.remove(&old) {
+                        config.desktop.icon_categories.insert(new.clone(), category);
+                    }
+                    if let Some(cell) = config.desktop.icon_cells.remove(&old) {
+                        config.desktop.icon_cells.insert(new.clone(), cell);
+                    }
+                });
+                if let Some(known) = &mut self.desk_known {
+                    known.remove(&old);
+                    known.insert(new);
+                }
+            }
+            self.close_keyboard_drawers();
+            self.request_desk_items();
+        } else {
+            self.desk_renaming = Some(id);
+            self.launcher.set_status(crate::modules::launcher::Status::Failed(word("desk_rename_failed").into()));
+            self.mark_all_dirty();
+        }
+    }
+
     /// The menu of the selected items: Windows' own (Open with, Send to,
     /// Copy, Delete…), with "Move to category" when they are grouped.
     pub(super) fn icon_menu(&mut self, i: usize, at: (i32, i32)) {
@@ -1091,6 +1208,12 @@ impl App {
             return;
         }
         let mut ours = Vec::new();
+        const RECYCLE: u32 = 701;
+        const REMOVE_CATEGORY: u32 = 898;
+        let physical = self.files_of(&ids).len() == ids.len();
+        if physical {
+            ours.push(Entry::Icon(RECYCLE, word("delete").into(), crate::icons::DELETE));
+        }
         if self.grouped() {
             let mut groups: Vec<Entry> = DESK_GROUPS
                 .iter()
@@ -1102,6 +1225,9 @@ impl App {
                 ))
                 .collect();
             groups.push(Entry::Separator);
+            if ids.iter().any(|id| !is_loose(id, &self.config.desktop.icon_categories)) {
+                groups.push(Entry::Icon(REMOVE_CATEGORY, word("remove_from_category").into(), crate::icons::OPEN_IN_NEW));
+            }
             groups.push(Entry::Icon(
                 899,
                 word("guess_category").into(),
@@ -1143,7 +1269,9 @@ impl App {
             true,
         );
         match choice {
-            crate::menu::ShellChoice::Rename => desktop_items::properties(&ids[0]),
+            crate::menu::ShellChoice::Rename if physical && ids.len() == 1 => self.start_desk_rename(&ids[0]),
+            crate::menu::ShellChoice::Ours(RECYCLE) if physical => self.put_in_recycle_bin(i, &ids),
+            crate::menu::ShellChoice::Ours(REMOVE_CATEGORY) => self.set_category(&ids, Some(LOOSE_CATEGORY)),
             crate::menu::ShellChoice::Ours(899) => self.set_category(&ids, None),
             crate::menu::ShellChoice::Ours(PIN) => self.pin_path(&ids[0]),
             crate::menu::ShellChoice::Ours(n)
@@ -1280,5 +1408,26 @@ mod tests {
 
         assert_eq!(cell_at_point(work, cell, (0.0, 0.0), 4, 4), (0, 0));
         assert_eq!(cell_at_point(work, cell, (900.0, 900.0), 4, 4), (3, 3));
+    }
+}
+
+#[cfg(test)]
+mod desktop_new_tests {
+    use super::*;
+    #[test]
+    fn desktop_new_only_marks_new_entries_without_an_explicit_choice() {
+        let before = ["old.docx".to_string(), "oldfolder".to_string()].into_iter().collect();
+        let after = ["old.docx".to_string(), "oldfolder".to_string(), "newfolder".to_string(), "manual.lnk".to_string(), "new.txt".to_string()].into_iter().collect();
+        let choices = [("manual.lnk".to_string(), "games".to_string())].into_iter().collect();
+        assert_eq!(new_loose_items(&before, &after, &choices), vec!["new.txt".to_string(), "newfolder".to_string()]);
+    }
+    #[test]
+    fn desktop_new_loose_slots_do_not_overlap_and_recover_when_crowded() {
+        let cells = place_loose_cells(2, 2, &[true, false, true, true], &[true, false, true, false], &[None, None, None]);
+        assert_eq!(cells[0], Some((0,1)));
+        assert_eq!(cells[1], Some((1,1)));
+        assert!(cells[2].is_some());
+        assert_ne!(cells[2], cells[0]);
+        assert_ne!(cells[2], cells[1]);
     }
 }

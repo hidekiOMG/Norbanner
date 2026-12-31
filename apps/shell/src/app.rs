@@ -330,6 +330,7 @@ enum Work {
     DeskItems(
         Vec<norbanner_shell::desktop_items::DesktopItem>,
         Vec<(String, i32, i32)>,
+        u64,
     ),
 }
 
@@ -1559,6 +1560,10 @@ pub struct App {
     /// What the Desktop folder holds, and when its folders last changed.
     desk_items: Vec<norbanner_shell::desktop_items::DesktopItem>,
     desk_items_stamp: Vec<Option<SystemTime>>,
+    /// The inventory known before newly discovered desktop files arrive.
+    desk_known: Option<std::collections::BTreeSet<String>>,
+    desk_scan_generation: u64,
+    desk_renaming: Option<String>,
     /// The selected desktop item, the last click on one (for double
     /// clicks) and an item being dragged.
     desk_selected: Vec<String>,
@@ -1839,6 +1844,9 @@ impl App {
             solid_palette: Theme::default().palette,
             desk_items: Vec::new(),
             desk_items_stamp: Vec::new(),
+            desk_known: None,
+            desk_scan_generation: 0,
+            desk_renaming: None,
             desk_selected: Vec::new(),
             desk_band: None,
             desk_click: None,
@@ -4588,6 +4596,7 @@ impl App {
     }
 
     fn close_keyboard_drawers(&mut self) {
+        self.desk_renaming = None;
         let now = Instant::now();
         let scale = self.config.appearance.anim();
         self.close_keyboard_languages();
@@ -6288,6 +6297,7 @@ impl App {
                 self.close_keyboard_drawers();
                 self.mark_desks_dirty();
             }
+            Action::RenameDeskItem(name) => self.finish_desk_rename(&name),
             Action::Desk(action) => self.desk_perform(action),
             Action::CalendarMonth(delta) => {
                 for screen in &mut self.screens {
@@ -7752,7 +7762,9 @@ impl App {
                         self.mark_desks_dirty();
                     }
                 }
-                Work::DeskItems(items, layout) => self.desk_items_arrived(items, &layout),
+                Work::DeskItems(items, layout, generation) => {
+                    if generation == self.desk_scan_generation { self.desk_items_arrived(items, &layout); }
+                },
                 Work::ShelfThumb(path, image) => {
                     if let Some(image) = image
                         && self.state.shelf.items.contains(&path)

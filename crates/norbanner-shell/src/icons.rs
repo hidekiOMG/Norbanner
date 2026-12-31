@@ -583,6 +583,73 @@ pub fn tidy(image: &mut IconImage) {
     }
 }
 
+/// Windows' New submenu may use owner-drawn icons rather than HBITMAPs.
+/// Resolve its common file types through the installed shell associations:
+/// no template file is created or opened to get the picture.
+fn menu_new_type_hint(label: &str) -> Option<&'static str> {
+    let label = label.to_lowercase();
+    let label = label.trim();
+    if label.contains("winrar") { return Some(if label.contains("zip") { ".zip" } else { ".rar" }); }
+    for (name, ext) in [
+        ("word", ".docx"), ("excel", ".xlsx"), ("powerpoint", ".pptx"),
+        ("project", ".mpp"), ("visio", ".vsdx"), ("bitmap", ".bmp"),
+        ("mapa de bits", ".bmp"), ("texto enriquecido", ".rtf"),
+        ("rich text", ".rtf"), ("documento de texto", ".txt"),
+        ("text document", ".txt"), ("acceso directo", ".lnk"),
+        ("shortcut", ".lnk"), ("carpeta", "/"), ("folder", "/"),
+    ] {
+        if label.contains(name) { return Some(ext); }
+    }
+    None
+}
+
+#[must_use]
+pub fn new_menu_icon(label: &str) -> Option<IconImage> {
+    use windows::Win32::{
+        Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL},
+        UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES},
+    };
+    // Match the localized type name if the familiar labels differ. The
+    // shortlist is only consulted for missing icons in the actual New menu.
+    let extension = menu_new_type_hint(label).or_else(|| {
+        [".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".mpp",
+            ".vsdx", ".vsd", ".rar", ".zip", ".rtf", ".txt", ".bmp", ".lnk", ".url",
+            ".odt", ".ods", ".odp", ".pdf", ".md", ".csv", ".html"].into_iter().find(|ext| {
+            let mut info = SHFILEINFOW::default();
+            // SAFETY: A synthetic filename and attributes, with no access to a real file.
+            let ok = unsafe { SHGetFileInfoW(&HSTRING::from(format!("mewons{ext}")), FILE_ATTRIBUTE_NORMAL,
+                Some(&mut info), size_of::<SHFILEINFOW>() as u32, SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) };
+            ok != 0 && String::from_utf16_lossy(&info.szTypeName).trim_end_matches('\0').eq_ignore_ascii_case(label)
+        })
+    })?;
+    let (name, attr) = if extension == "/" {
+        ("mewons-folder".to_owned(), FILE_ATTRIBUTE_DIRECTORY)
+    } else { (format!("mewons{extension}"), FILE_ATTRIBUTE_NORMAL) };
+    let mut info = SHFILEINFOW::default();
+    // SAFETY: The shell supplies an owned icon and we immediately take ownership.
+    let ok = unsafe { SHGetFileInfoW(&HSTRING::from(name), attr, Some(&mut info),
+        size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) };
+    if ok == 0 || info.hIcon.is_invalid() { return None; }
+    let icon = OwnedIcon(info.hIcon);
+    icon_image(icon.0)
+}
+
+#[cfg(test)]
+mod menu_new_type_tests {
+    use super::*;
+    #[test]
+    fn menu_new_type_common_installed_associations() {
+        for (label, extension) in [
+            ("Documento de Microsoft Word", ".docx"), ("Microsoft Project Document", ".mpp"),
+            ("Microsoft Visio Drawing", ".vsdx"), ("Hoja de cálculo de Microsoft Excel", ".xlsx"),
+            ("Archivo WinRAR ZIP", ".zip"), ("Archivo WinRAR", ".rar"),
+            ("Documento de texto", ".txt"), ("Formato de texto enriquecido", ".rtf"),
+            ("Carpeta", "/"), ("Acceso directo", ".lnk"), ("Imagen de mapa de bits", ".bmp"),
+        ] { assert_eq!(menu_new_type_hint(label), Some(extension)); }
+        assert_eq!(menu_new_type_hint("Custom type"), None);
+    }
+}
+
 /// The picture of a menu item (`hbmpItem`), which stays the menu's: it is
 /// read, not freed. `None` for the system's placeholder values.
 #[must_use]

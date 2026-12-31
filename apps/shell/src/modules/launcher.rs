@@ -1048,6 +1048,16 @@ fn commands(rest: &str, config: &Config) -> Vec<Item> {
                     }))
             }];
         }
+        (name, Some(argument)) if name == "renamefile" => {
+            let name = argument.trim();
+            return vec![if name.is_empty() {
+                command(word("category_type_name"), word("desk_rename"), icons::EDIT,
+                    Kind::Complete("renamefile ".into()))
+            } else {
+                command(name, word("desk_rename"), icons::EDIT,
+                    Kind::Run(Action::RenameDeskItem(name.to_string())))
+            }];
+        }
         (name, Some(argument)) if name == "variant" => {
             return norbanner_theme::Variant::ALL
                 .iter()
