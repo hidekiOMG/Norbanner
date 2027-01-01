@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Clean desktop: settings and default transparency
+name: "Mewon's 0.2.10 - Clean desktop settings and default transparency"
 on:
   push:
     branches: [mewons-clean-desktop-0.2.10]
