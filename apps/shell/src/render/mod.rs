@@ -29,6 +29,8 @@ use windows::{
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
                 D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
                 ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D,
+                D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC,
+                D3D11_USAGE_DEFAULT,
             },
             DirectComposition::{
                 DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget,
@@ -59,6 +61,7 @@ pub use paint::Painter;
 pub struct Gpu {
     pub d3d: ID3D11Device,
     pub ctx: ID3D11DeviceContext,
+    hardware: bool,
     dxgi_factory: IDXGIFactory2,
     pub d2d_factory: ID2D1Factory1,
     pub dc: ID2D1DeviceContext,
@@ -122,12 +125,13 @@ pub fn wait_for_hardware() {
 
 impl Gpu {
     pub fn new() -> Result<Self> {
-        let (d3d, ctx) = create_device(D3D_DRIVER_TYPE_HARDWARE)
+        let (d3d, ctx, hardware) = create_device(D3D_DRIVER_TYPE_HARDWARE)
+            .map(|(d3d, ctx)| (d3d, ctx, true))
             .or_else(|error| {
                 norbanner_shell::log::line(&format!(
                     "no graphics card to draw with ({error:#}); using the processor"
                 ));
-                create_device(D3D_DRIVER_TYPE_WARP)
+                create_device(D3D_DRIVER_TYPE_WARP).map(|(d3d, ctx)| (d3d, ctx, false))
             })
             .context("could not create a Direct3D 11 device")?;
         let dxgi: IDXGIDevice = d3d.cast()?;
@@ -150,6 +154,7 @@ impl Gpu {
             Ok(Self {
                 d3d,
                 ctx,
+                hardware,
                 dxgi_factory,
                 d2d_factory,
                 dc,
@@ -197,6 +202,8 @@ impl Gpu {
                 _target: target,
                 _visual: visual,
                 views: None,
+                widget_layer: None,
+                widget_cache_retry: None,
                 width: desc.Width,
                 height: desc.Height,
                 steady: 0,
@@ -310,6 +317,104 @@ impl Gpu {
         };
         shown.ok().context("could not present")?;
         Ok(())
+    }
+
+    /// No full-screen overlay bitmap in software mode; that would use RAM
+    /// and make the CPU render both layers. Never downscale the cached UI.
+    pub fn hardware_widget_cache(&self) -> bool {
+        self.hardware
+    }
+
+    /// One GPU-native premultiplied target for an idle desktop's widgets.
+    /// It has no staging texture, no CPU pixels, and no second swap chain.
+    fn create_widget_layer(&self, width: u32, height: u32) -> Result<WidgetLayer> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        // SAFETY: All resources belong to our rendering device, on its UI thread.
+        unsafe {
+            let mut texture = None;
+            self.d3d.CreateTexture2D(&desc, None, Some(&mut texture))?;
+            let texture = texture.context("no widget target texture")?;
+            let mut rtv = None;
+            self.d3d.CreateRenderTargetView(&texture, None, Some(&mut rtv))?;
+            let dxgi: IDXGISurface = texture.cast()?;
+            let bitmap = self.dc.CreateBitmapFromDxgiSurface(&dxgi, Some(&D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                ..Default::default()
+            }))?;
+            Ok(WidgetLayer {
+                rtv: rtv.context("no widget render target view")?,
+                bitmap,
+                valid: false,
+                used: std::time::Instant::now(),
+            })
+        }
+    }
+
+    /// Rebuild the transparent widgets only when their own state changed.
+    /// Custom glass shaders use the same target and the original pixel size.
+    /// The layer is drawn onto, never sampled while bound as the target.
+    pub fn draw_widget_layer(
+        &self, surface: &mut Surface, dpi: f32, now: std::time::Instant,
+        content: impl FnOnce(&mut Painter),
+    ) -> Result<ID2D1Bitmap1> {
+        if surface.widget_layer.is_none() {
+            surface.widget_layer = Some(self.create_widget_layer(surface.width, surface.height)?);
+        }
+        let layer = surface.widget_layer.as_mut().context("no widget layer")?;
+        self.render_widget_layer(layer, surface.width, surface.height, dpi, now, content)
+    }
+
+    fn render_widget_layer(
+        &self, layer: &mut WidgetLayer, width: u32, height: u32, dpi: f32,
+        now: std::time::Instant, content: impl FnOnce(&mut Painter),
+    ) -> Result<ID2D1Bitmap1> {
+        layer.valid = false;
+        unsafe {
+            self.ctx.ClearRenderTargetView(&layer.rtv, &[0.0; 4]);
+            self.dc.SetTarget(&layer.bitmap);
+            self.dc.SetDpi(dpi, dpi);
+            self.dc.BeginDraw();
+        }
+        *self.target.borrow_mut() = Some((layer.rtv.clone(), width, height));
+        {
+            let mut painter = Painter::new(self, dpi);
+            content(&mut painter);
+        }
+        *self.target.borrow_mut() = None;
+        let result = unsafe { self.dc.EndDraw(None, None) };
+        unsafe { self.dc.SetTarget(None); }
+        result.context("could not render widget layer")?;
+        layer.valid = true;
+        layer.used = now;
+        Ok(layer.bitmap.clone())
+    }
+
+    /// Drop the sharp *still* wallpaper lens as soon as a moving wallpaper
+    /// has a real frame. The CPU poster still exists for seamless handover.
+    /// Do not flush the shared D3D device or touch the decoder.
+    pub fn release_still_lens(&self) {
+        drop(self.wallpaper.borrow_mut().take());
+    }
+
+    pub fn reclaim_cold_ui_images(&self) {
+        paint::with_cache(paint::Cache::reclaim_cold_images);
     }
 
     /// The sharp wallpaper over a `w`×`h` target, for liquid glass.
@@ -450,12 +555,22 @@ struct Views {
     target: ID2D1Bitmap1,
 }
 
+/// No CPU pixel copy or additional composition window.
+struct WidgetLayer {
+    rtv: ID3D11RenderTargetView,
+    bitmap: ID2D1Bitmap1,
+    valid: bool,
+    used: std::time::Instant,
+}
+
 /// One screen's swap chain.
 pub struct Surface {
     swapchain: IDXGISwapChain1,
     _target: IDCompositionTarget,
     _visual: IDCompositionVisual,
     views: Option<Views>,
+    widget_layer: Option<WidgetLayer>,
+    widget_cache_retry: Option<std::time::Instant>,
     pub width: u32,
     pub height: u32,
     /// How many whole frames in a row hold the same still content, the
@@ -466,6 +581,38 @@ pub struct Surface {
 }
 
 impl Surface {
+    pub fn widget_cache_available(&self, now: std::time::Instant) -> bool {
+        self.widget_cache_retry.is_none_or(|at| now >= at)
+    }
+
+    pub fn widget_cache_failed(&mut self, now: std::time::Instant) {
+        self.discard_widget_layer();
+        // An unsupported device or allocation pressure must not cause
+        // repeated allocation attempts on every video frame.
+        self.widget_cache_retry = Some(now + std::time::Duration::from_secs(30));
+    }
+
+    pub fn cached_widget_layer(&mut self, now: std::time::Instant) -> Option<ID2D1Bitmap1> {
+        let layer = self.widget_layer.as_mut().filter(|layer| layer.valid)?;
+        layer.used = now;
+        Some(layer.bitmap.clone())
+    }
+
+    /// Short animations can reuse the allocation after they end, but no
+    /// stale pixels may be presented. Drop it if the desktop stays dynamic.
+    pub fn invalidate_widget_layer(&mut self, now: std::time::Instant) {
+        if let Some(layer) = &mut self.widget_layer {
+            layer.valid = false;
+            if now.saturating_duration_since(layer.used) >= std::time::Duration::from_secs(5) {
+                self.widget_layer = None;
+            }
+        }
+    }
+
+    pub fn discard_widget_layer(&mut self) {
+        self.widget_layer = None;
+    }
+
     /// Whether the next frame can draw only `parts`, the rest being what
     /// it was. `fresh`: something else changed too. There are two buffers,
     /// used in turns: both must hold the still content first, drawn at
@@ -564,6 +711,8 @@ impl Surface {
             return Ok(());
         }
         self.views = None;
+        self.discard_widget_layer();
+        self.widget_cache_retry = None;
         self.steady = 0;
         // SAFETY: Every view of the old buffers was just released.
         unsafe {
@@ -580,4 +729,83 @@ impl Surface {
         self.height = height;
         self.create_views(gpu)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn live_widget_cache_composite_matches_combined_rendering() -> Result<()> {
+    use norbanner_config::SystemMaterial;
+    use norbanner_core::geom::Rect;
+    use norbanner_theme::Color;
+    use windows::Win32::{
+        Graphics::Direct3D11::{
+            D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+            D3D11_USAGE_STAGING,
+        },
+        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
+    };
+
+    // This is an offscreen test; it never attaches to or replaces Explorer.
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let gpu = Gpu::new()?;
+    let (w, h) = (96, 64);
+    let now = std::time::Instant::now();
+    let mut layer = gpu.create_widget_layer(w, h)?;
+    let mut combined = gpu.create_widget_layer(w, h)?;
+    let mut separated = gpu.create_widget_layer(w, h)?;
+    let bounds = Rect::new(0.0, 0.0, w as f32, h as f32);
+    let background = |p: &mut Painter| {
+        p.rect(bounds, 0.0, Color::rgba(0.3, 0.6, 0.8, 1.0));
+        p.rect(Rect::new(0.0, 0.0, 48.0, 64.0), 0.0, Color::rgba(0.7, 0.15, 0.5, 1.0));
+    };
+    let widgets = |p: &mut Painter| {
+        p.glass = crate::ui::material_glass(
+            SystemMaterial::Liquid, 0.75, Color::rgba(0.08, 0.08, 0.1, 1.0),
+        );
+        assert!(p.lens(Rect::new(12.0, 8.0, 72.0, 46.0), 8.0));
+        p.rect(Rect::new(25.0, 23.0, 36.0, 10.0), 3.0, Color::rgba(0.9, 0.8, 0.9, 0.85));
+    };
+    gpu.render_widget_layer(&mut combined, w, h, 96.0, now, |p| {
+        background(p);
+        widgets(p);
+    })?;
+    let overlay = gpu.render_widget_layer(&mut layer, w, h, 96.0, now, widgets)?;
+    gpu.render_widget_layer(&mut separated, w, h, 96.0, now, |p| {
+        background(p);
+        p.bitmap_cover(&overlay, bounds);
+    })?;
+
+    let read = |layer: &WidgetLayer| -> Result<Vec<u8>> {
+        // Staging readback is only used in this test, never at runtime.
+        unsafe {
+            let texture: ID3D11Texture2D = layer.rtv.GetResource()?.cast()?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            texture.GetDesc(&mut desc);
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            desc.MiscFlags = 0;
+            let mut staging = None;
+            gpu.d3d.CreateTexture2D(&desc, None, Some(&mut staging))?;
+            let staging = staging.context("no test readback texture")?;
+            gpu.ctx.CopyResource(&staging, &texture);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            gpu.ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                let row = mapped.pData.cast::<u8>().add((y * mapped.RowPitch) as usize);
+                pixels.extend_from_slice(std::slice::from_raw_parts(row, (w * 4) as usize));
+            }
+            gpu.ctx.Unmap(&staging, 0);
+            Ok(pixels)
+        }
+    };
+    let reference = read(&combined)?;
+    let actual = read(&separated)?;
+    assert!(reference.chunks_exact(4).all(|pixel| pixel[3] == 255));
+    let max_difference = reference.iter().zip(&actual)
+        .map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+    // Premultiplied 8-bit layers can differ by a few rounding units.
+    assert!(max_difference <= 3, "pixel difference: {max_difference}");
+    Ok(())
 }

@@ -249,9 +249,12 @@ impl Cache {
         self.kept.clear();
         self.ramps.clear();
         self.tilt_pool.clear();
-        // Keep recently drawn textures, but release cold uploads when the UI
-        // is already resting. No extra timer, forced working-set trim or
-        // reduced quality: the CPU owners still provide visible images.
+        self.reclaim_cold_images();
+    }
+
+    /// Safe even while Media Foundation is decoding: only discard our unused
+    /// UI bitmap references, without flushing D3D or resetting the device.
+    pub(super) fn reclaim_cold_images(&mut self) {
         let before = self.image_bytes;
         prune_cold_images(&mut self.images, &mut self.image_order, &mut self.image_bytes,
             Instant::now(), IMAGE_IDLE_AGE);

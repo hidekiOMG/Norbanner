@@ -1359,6 +1359,35 @@ fn player_match_rank(app_id: &str, source: &str) -> u8 {
     }
 }
 
+/// A whole-config comparison prevents the fast path from swallowing a
+/// concurrent preference written together with the transparency slider.
+fn material_only_change(before: &Config, after: &Config) -> bool {
+    if before.theme.material == after.theme.material
+        && before.theme.material_transparency == after.theme.material_transparency
+        && before.theme.liquid_glass == after.theme.liquid_glass {
+        return false;
+    }
+    let mut prior = before.clone();
+    prior.theme.material = after.theme.material;
+    prior.theme.material_transparency = after.theme.material_transparency;
+    prior.theme.liquid_glass = after.theme.liquid_glass;
+    prior == *after
+}
+
+#[cfg(test)]
+#[test]
+fn live_widget_cache_material_only_reload_preserves_other_edits() {
+    let before = Config::default();
+    let mut after = before.clone();
+    assert!(!material_only_change(&before, &after));
+    after.theme.material_transparency = 0.37;
+    assert!(material_only_change(&before, &after));
+    after.theme.select_material(norbanner_config::SystemMaterial::Liquid);
+    assert!(material_only_change(&before, &after));
+    after.desktop.live_wallpaper = "new-video.mp4".into();
+    assert!(!material_only_change(&before, &after));
+}
+
 fn slider_fraction(offset: f32, length: f32, inset: f32) -> f32 {
     let inset = inset.clamp(0.0, (length - 1.0).max(0.0) / 2.0);
     ((offset - inset) / (length - 2.0 * inset).max(1.0)).clamp(0.0, 1.0)
@@ -3219,6 +3248,22 @@ impl App {
         let (config, error) = norbanner_config::load_or_default(&self.config_path);
         if let Some(error) = error {
             norbanner_shell::log::line(&format!("{error}; keeping the previous configuration"));
+            return;
+        }
+        if material_only_change(&self.config, &config) {
+            let changed_palette = self.config.effective_material() != config.effective_material();
+            self.config = config;
+            self.config_stamp = std::fs::metadata(&self.config_path)
+                .and_then(|m| m.modified()).ok();
+            // A slider changes its shader uniforms, not the desktop, fonts,
+            // app catalogue, hotkeys or Explorer. Only a switch to/from a
+            // different effective material needs a new palette.
+            if changed_palette {
+                self.recompute_theme();
+            } else {
+                self.mark_all_dirty();
+            }
+            self.rest_at = Some(Instant::now() + REST_AFTER);
             return;
         }
         // The floating option is visual only. Do not reconfigure Explorer,
@@ -8231,6 +8276,10 @@ impl App {
             // Reclaim caches only without an active GPU video decoder.
             if self.live.as_ref().is_none_or(crate::live_wallpaper::Live::safe_to_trim) {
                 self.gpu.rest();
+            } else {
+                // Direct2D/driver-wide ClearState and Trim would contend with
+                // the media engine. Cold UI bitmap references are independent.
+                self.gpu.reclaim_cold_ui_images();
             }
             norbanner_shell::power::release_heap();
             // Observe real process usage after reclamation, not an artificial

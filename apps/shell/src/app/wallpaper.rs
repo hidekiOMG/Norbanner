@@ -517,6 +517,21 @@ impl App {
         let shown = live.shown();
         if self.state.live != shown {
             self.state.live = shown;
+            if shown {
+                // The video now supplies the actual pixels. Retire only the
+                // duplicate still wallpaper GPU uploads, not the CPU poster
+                // (used during handover), and never flush the active decoder.
+                self.drop_old_wallpaper();
+                self.gpu.release_still_lens();
+                if let Some((generation, _)) = &self.state.wallpaper {
+                    crate::render::paint::forget_image(crate::state::image_key(
+                        &format!("desk-wallpaper:{generation}"),
+                    ));
+                }
+                self.forget_subject();
+                self.mark_desks_dirty();
+                self.rest_at = Some(now + super::REST_AFTER);
+            }
             self.invalidate_panel_wallpapers();
         }
         changed

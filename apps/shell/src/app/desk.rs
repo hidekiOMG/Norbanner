@@ -88,6 +88,42 @@ fn desktop_item_layer_covers_only_its_visible_rectangles() {
     assert!(!item_layer_contains(&icons, &fences, 120.0, 60.0));
 }
 
+// Cap the TOTAL additional GPU allocation, not the video or widget resolution.
+// A 1366x768 screen takes ~4 MiB; 1080p ~7.9 MiB. 4K and excess monitors use
+// the existing renderer, with all pixels and the same frame pacing.
+const LIVE_WIDGET_CACHE_BUDGET: u64 = 8 * 1024 * 1024;
+
+fn reserve_live_widget_cache(width: u32, height: u32, remaining: &mut u64) -> bool {
+    let Some(bytes) = u64::from(width).checked_mul(u64::from(height)).and_then(|n| n.checked_mul(4)) else {
+        return false;
+    };
+    if bytes == 0 || bytes > *remaining {
+        return false;
+    }
+    *remaining -= bytes;
+    true
+}
+
+fn video_only_tick(dirty: bool, widget_tick: bool, video_tick: bool) -> bool {
+    video_tick && !dirty && !widget_tick
+}
+
+#[cfg(test)]
+#[test]
+fn live_widget_cache_budget_and_frame_dispatch() {
+    let mut budget = LIVE_WIDGET_CACHE_BUDGET;
+    assert!(reserve_live_widget_cache(1366, 768, &mut budget));
+    assert!(!reserve_live_widget_cache(1920, 1080, &mut budget));
+    let mut full = LIVE_WIDGET_CACHE_BUDGET;
+    assert!(!reserve_live_widget_cache(3840, 2160, &mut full));
+    assert!(reserve_live_widget_cache(1920, 1080, &mut full));
+    assert!(!reserve_live_widget_cache(0, 1080, &mut budget));
+    assert!(video_only_tick(false, false, true));
+    assert!(!video_only_tick(true, false, true));
+    assert!(!video_only_tick(false, true, true));
+    assert!(!video_only_tick(false, false, false));
+}
+
 impl App {
     /// Creates, moves or removes desktop layers to match the screens (none
     /// while the desktop is turned off).
@@ -554,12 +590,15 @@ impl App {
         }
         // The timer runs faster than a video or a GIF has frames: without a
         // new one, and with nothing else moving, there is nothing to draw.
-        if self.live.is_some() && !self.advance_live(now) && !self.desk_moves_besides_live(now) {
+        let changed = self.live.is_some() && self.advance_live(now);
+        let widgets = self.live.is_none() || self.desk_moves_besides_live(now);
+        if !changed && !widgets {
             return;
         }
         for desk in &mut self.desks {
             if !desk.covered || desk.raised() {
-                desk.tick = true;
+                desk.video_tick |= changed;
+                desk.tick |= widgets;
             }
         }
     }
@@ -645,7 +684,7 @@ impl App {
     pub(super) fn desk_wants_frame(&self) -> bool {
         self.desks
             .iter()
-            .any(|d| (d.dirty || d.tick) && (!d.covered || d.raised()))
+            .any(|d| (d.dirty || d.tick || d.video_tick) && (!d.covered || d.raised()))
     }
 
     /// Drops the wallpaper's cut out subject, its copy on the card too.
@@ -775,6 +814,56 @@ impl App {
 
     /// Draws the layers that changed and show.
     pub(super) fn draw_desks(&mut self, now: Instant) {
+        // Keep the original combined rendering while widgets animate, in
+        // editing mode or on a software GPU. For a quiet desktop, one bounded
+        // GPU bitmap lets video advance without laying out or painting widgets.
+        let cache_video = self.state.live
+            && matches!(self.live.as_ref(), Some(crate::live_wallpaper::Live::Video(_)))
+            && self.gpu.hardware_widget_cache();
+        let quiet = !self.desk_moves_besides_live(now)
+            && self.state.overlay.is_none() && !self.desk_editing
+            && self.desk_note.is_none() && self.desk_band.is_none();
+        let mut budget = LIVE_WIDGET_CACHE_BUDGET;
+        let mut cache_allowed = Vec::with_capacity(self.desks.len());
+        for desk in &mut self.desks {
+            let shown = !desk.covered && !desk.raised();
+            let keep = cache_video && shown && reserve_live_widget_cache(
+                (desk.rect.right - desk.rect.left).max(0) as u32,
+                (desk.rect.bottom - desk.rect.top).max(0) as u32,
+                &mut budget,
+            );
+            if !keep {
+                desk.surface().discard_widget_layer();
+            } else if !quiet {
+                desk.surface().invalidate_widget_layer(now);
+            }
+            let allowed = keep && quiet && desk.surface().widget_cache_available(now);
+            cache_allowed.push(allowed);
+            if allowed && video_only_tick(desk.dirty, desk.tick, desk.video_tick)
+                && let Some(bitmap) = desk.surface().cached_widget_layer(now)
+                && let Some(video) = self.live.as_ref()
+            {
+                let scale = desk.scale;
+                let bounds = desk.bounds();
+                let result = self.gpu.frame_clear(desk.surface(), 96.0 * scale, |p| {
+                    video.paint(p, bounds);
+                    p.bitmap_cover(&bitmap, bounds);
+                });
+                if result.is_ok() {
+                    // All hit regions/positions are unchanged. No UI rebuild.
+                    desk.video_tick = false;
+                } else {
+                    desk.surface().widget_cache_failed(now);
+                    desk.dirty = true;
+                }
+            }
+        }
+
+        // The video-only path already presented every eligible frame.
+        // Avoid allocating the desktop layout and hit targets at video FPS.
+        if !self.desk_wants_frame() {
+            return;
+        }
         let view = DeskView {
             editing: self.desk_editing,
             note: self.desk_note,
@@ -795,7 +884,7 @@ impl App {
         let drawn: Vec<bool> = self
             .desks
             .iter()
-            .map(|desk| (desk.dirty || desk.tick) && (!desk.covered || desk.raised()))
+            .map(|desk| (desk.dirty || desk.tick || desk.video_tick) && (!desk.covered || desk.raised()))
             .collect();
         if !drawn.contains(&true) {
             return;
@@ -875,6 +964,7 @@ impl App {
             });
             desk.dirty = false;
             desk.tick = false;
+            desk.video_tick = false;
             let tokens = Tokens::for_viewport(&self.config, desk.scale, desk.logical_size());
             let bounds = desk.bounds();
             let pointer = desk.pointer;
@@ -901,10 +991,13 @@ impl App {
                 let (w, h) = (surface.width, surface.height);
                 look.wallpaper = self.gpu.wallpaper_picture(&state.wallpaper, w, h);
             }
-            let drawn = self.gpu.frame_clear(desk.surface(), 96.0 * scale, |p| {
-                p.glass = glass;
-                // The animated wallpaper first, under everything.
-                if let Some(live) = live {
+            let mut draw_widgets = |p: &mut crate::render::Painter, separate: bool| {
+                hits.clear();
+                placed.clear();
+                p.glass = glass.clone();
+                // When cached, the video is painted directly on the final
+                // target; the widgets go on a transparent GPU layer.
+                if !separate && let Some(live) = live {
                     live.paint(p, bounds);
                 }
                 let mut ui = Ui {
@@ -952,14 +1045,38 @@ impl App {
                 for &part in &under_glass {
                     ui.p.wipe(part);
                     ui.p.clip(part);
-                    if let Some(live) = live {
-                        live.paint(ui.p, bounds);
-                    } else if config.desktop.wallpaper && !state.engine {
-                        widgets::wallpaper(&mut ui, bounds);
+                    if !separate {
+                        if let Some(live) = live {
+                            live.paint(ui.p, bounds);
+                        } else if config.desktop.wallpaper && !state.engine {
+                            widgets::wallpaper(&mut ui, bounds);
+                        }
                     }
                     ui.p.unclip();
                 }
-            });
+            };
+            let mut result = None;
+            if cache_allowed[i] && let Some(video) = live {
+                let layer = self.gpu.draw_widget_layer(
+                    desk.surface(), 96.0 * scale, now, |p| draw_widgets(p, true),
+                );
+                if let Ok(bitmap) = layer {
+                    if self.gpu.frame_clear(desk.surface(), 96.0 * scale, |p| {
+                        video.paint(p, bounds);
+                        p.bitmap_cover(&bitmap, bounds);
+                    }).is_ok() {
+                        result = Some(Ok(()));
+                    }
+                }
+                if result.is_none() {
+                    // Preserve the original rendering if the GPU cannot
+                    // allocate the layer or its presentation fails.
+                    desk.surface().widget_cache_failed(now);
+                }
+            }
+            let drawn = result.unwrap_or_else(|| self.gpu.frame_clear(
+                desk.surface(), 96.0 * scale, |p| draw_widgets(p, false),
+            ));
             desk.icons = icons
                 .iter()
                 .map(|icon| (icon.id.clone(), icon.rect))
@@ -1024,6 +1141,7 @@ impl App {
             return false;
         }
         desk.tick = false;
+        desk.video_tick = false;
         let tokens = Tokens::for_viewport(config, scale, (bounds.w, bounds.h));
         let mut glass = crate::ui::glass(config, &palettes.theme);
         if let Some((look, _)) = &mut glass

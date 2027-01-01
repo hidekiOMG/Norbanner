@@ -78,6 +78,8 @@ pub struct DesktopLayer {
     pub dirty: bool,
     /// Only what moves on its own has to be drawn again.
     pub tick: bool,
+    /// A new video/GIF frame, not necessarily a new widget frame.
+    pub video_tick: bool,
     /// Windows cover the whole screen: nothing to draw.
     pub covered: bool,
     /// Click regions of the last frame (logical pixels).
@@ -154,6 +156,7 @@ impl DesktopLayer {
             scale,
             dirty: true,
             tick: false,
+            video_tick: false,
             covered: false,
             hits: Vec::new(),
             placed: Vec::new(),
@@ -203,7 +206,9 @@ impl DesktopLayer {
                 SWP_NOACTIVATE | windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER,
             )?;
         }
+        self.surface.discard_widget_layer();
         self.surface.resize(gpu, w as u32, h as u32)?;
+        self.video_tick = false;
         self.dirty = true;
         Ok(())
     }
