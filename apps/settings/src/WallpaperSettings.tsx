@@ -1,44 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Card } from "./controls";
-import { pickAnimation, pickFolder, wallpaperFolder, type Config, type Patch, type WallpaperFolder } from "./config";
+import { pickFolder, wallpaperFolder, type Config, type Patch, type WallpaperFolder } from "./config";
 import type { Texts } from "./i18n";
 
 interface Props { t: Texts; config: Config; change: (patch: Patch<Config>) => void }
-
-/** The video or GIF the desktop plays: chosen by hand, one thing at a time
- * with the picture. */
-export function AnimatedWallpaper({ t, config, change }: Props) {
-  const playing = config.desktop.liveWallpaper ?? "";
-  const [picking, setPicking] = useState(false);
-  const pickingRef = useRef(false);
-  const [pickError, setPickError] = useState(false);
-  const set = (liveWallpaper: string) => { setPickError(false); change({ desktop: { liveWallpaper } }); };
-  const choose = async () => {
-    if (pickingRef.current) return;
-    pickingRef.current = true;
-    setPicking(true);
-    setPickError(false);
-    try {
-      const path = await pickAnimation(t.wallpaperAnimated);
-      if (path) set(path);
-    } catch {
-      setPickError(true);
-    } finally {
-      pickingRef.current = false;
-      setPicking(false);
-    }
-  };
-  return <Card id="wallpaper-animated" title={t.wallpaperAnimated} hint={t.wallpaperAnimatedHint}>
-    <div className="folder-status" title={playing || undefined}>{playing ? fileName(playing) : t.hotkeyNone}</div>
-    <div className="folder-actions">
-      {playing ? <button type="button" className="text-link" disabled={picking} onClick={() => set("")}>{t.wallpaperAnimatedOff}</button> : null}
-      <button type="button" className="tonal-button" disabled={picking} onClick={() => void choose()}>
-        {t.wallpaperAnimatedChoose}
-      </button>
-    </div>
-    {pickError ? <p role="alert">{t.wallpaperApplyError}</p> : null}
-  </Card>;
-}
 
 /** Where the launcher's `>wallpaper` looks, and whether it has been chosen. */
 export function WallpaperFolderCard({ t, config, change }: Props) {
@@ -68,16 +33,16 @@ export function WallpaperFolderCard({ t, config, change }: Props) {
     <span title={path} style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
       {file ? fileName(path) : path}
     </span>
-    <button type="button" className="text-link" aria-label={t.wallpaperAnimatedOff + " " + path}
-      onClick={() => remove(path, file)}>{t.wallpaperAnimatedOff}</button>
+    <button type="button" className="text-link" aria-label={t.wallpaperRemoveSource + " " + path}
+      onClick={() => remove(path, file)}>{t.wallpaperRemoveSource}</button>
   </div>;
   return <Card id="wallpaper-dir" title={t.wallpaperDir} hint={t.wallpaperDirHint}>
     <div className="folder-status" data-kind={folder?.kind} role="status">{text}</div>
     <div className="folder-actions">
       {configured ? <button type="button" className="text-link" onClick={() => remove(configured, false)}>
-        {t.wallpaperAnimatedOff}
+        {t.wallpaperRemoveSource}
       </button> : <button type="button" className="text-link" onClick={() => change({ paths: { wallpaperDefaultDisabled: !disabled } })}>
-        {disabled ? t.folderDefault : t.wallpaperAnimatedOff}
+        {disabled ? t.folderDefault : t.wallpaperRemoveSource}
       </button>}
       <button type="button" className="tonal-button"
         onClick={() => { pickFolder().then((path) => { if (path) add(path); }).catch(() => {}); }}>

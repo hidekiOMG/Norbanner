@@ -345,9 +345,6 @@ pub struct SystemState {
     /// Wallpaper Engine shows one: its (moving) wallpaper has priority and shows
     /// through Norbanner's desktop.
     pub engine: bool,
-    /// The animated wallpaper (a GIF, a video) has a frame on the desktop:
-    /// the still one is not drawn under it.
-    pub live: bool,
     /// What was just done, or why it could not be.
     pub notice: Option<crate::modules::notice::Notice>,
     /// How that update is going.

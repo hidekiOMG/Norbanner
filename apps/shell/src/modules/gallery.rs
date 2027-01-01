@@ -15,7 +15,7 @@ use norbanner_config::{Config, GalleryStyle};
 use norbanner_core::{fuzzy, geom::Rect};
 use norbanner_shell::{
     icons::IconImage,
-    wallpaper::{self, Folder, Media, media},
+    wallpaper::{self, Folder, media},
 };
 
 use super::launcher::{Item, Kind, LauncherState};
@@ -48,13 +48,10 @@ pub struct Gallery {
     /// Where the wallpapers come from, and the setting it was read from.
     pub folder: Folder,
     configured: norbanner_config::Paths,
-    pub animated: bool,
     pub managing: bool,
     files: Vec<PathBuf>,
     /// The wallpaper on the desktop now, marked in the grid.
     pub current: Option<PathBuf>,
-    /// An animated wallpaper plays: setting a picture takes it off.
-    live: bool,
     thumbs: HashMap<PathBuf, Thumb>,
     selected_changed: Option<Instant>,
 }
@@ -161,49 +158,18 @@ pub fn edit_sources(paths: &mut norbanner_config::Paths, edit: &WallpaperLibrary
     }
 }
 
-fn initial_tab(files: &[PathBuf], live: bool) -> bool {
-    let has = |moves| files.iter().any(|p| media(p).is_some_and(|m| m.moves() == moves));
-    has(true) && (live || !has(false))
-}
-
 impl Gallery {
     /// Lists the wallpapers folder of `config`.
     pub fn open(config: &Config) -> Self {
         let (folder, files) = library(config);
-        let live = &config.desktop.live_wallpaper;
         Self {
             folder,
             configured: config.paths.clone(),
-            animated: initial_tab(&files, !live.is_empty()),
             managing: false,
             files,
-            current: if live.is_empty() {
-                wallpaper::current()
-            } else {
-                Some(PathBuf::from(live))
-            },
-            live: !live.is_empty(),
+            current: wallpaper::current(),
             thumbs: HashMap::new(),
             selected_changed: None,
-        }
-    }
-
-    /// Prefer the user's tab in mixed imports, and switch when necessary.
-    pub fn tab_for_sources(&self, folder: bool, picked: &[String], preferred: bool) -> bool {
-        let keys: std::collections::HashSet<_> = picked.iter().map(|s| s.to_lowercase()).collect();
-        let mut available = [false; 2];
-        for path in &self.files {
-            let key = if folder { path.parent() } else { Some(path.as_path()) };
-            if let Some(key) = key && keys.contains(&key.to_string_lossy().to_lowercase())
-                && let Some(kind) = media(path)
-            {
-                available[kind.moves() as usize] = true;
-            }
-        }
-        match available {
-            [true, false] => false,
-            [false, true] => true,
-            _ => preferred,
         }
     }
 
@@ -214,14 +180,7 @@ impl Gallery {
 
     /// `path` is on the desktop now.
     pub fn applied(&mut self, path: &Path) {
-        self.live = media(path).is_some_and(Media::moves);
         self.current = Some(path.to_path_buf());
-    }
-
-    /// A failed animated selection is no longer the current wallpaper.
-    pub fn stopped(&mut self) {
-        self.live = false;
-        self.current = wallpaper::current();
     }
 
     /// Keep both source buttons available even when a tab is empty.
@@ -233,9 +192,7 @@ impl Gallery {
         self.files
             .iter()
             .filter_map(|path| {
-                if media(path)?.moves() != self.animated {
-                    return None;
-                }
+                media(path)?;
                 let name = path.file_stem()?.to_string_lossy().to_string();
                 fuzzy::score(&query, &fuzzy::fold(&name))?;
                 Some(Item {
@@ -486,27 +443,12 @@ pub fn draw(ui: &mut Ui, area: Rect, d: f32, launcher: &LauncherState, gallery: 
     );
 }
 
-/// Categories and count only. The stop button remains available when a
-/// live wallpaper is playing; the import and manage actions are below.
+/// Static wallpapers and count.
 fn header(ui: &mut Ui, r: Rect, d: f32, launcher: &LauncherState, gallery: &Gallery) {
     let t = *ui.t;
     let pal = *ui.pal;
     let style = TextStyle::new(t.font.small).weight(600.0);
-    let gap = 4.0 * d;
-    let cell = 114.0 * d;
-    ui.p.rect(Rect::new(r.x, r.y, cell * 2.0 + gap, r.h), r.h / 2.0, pal.primary.with_alpha(0.10));
-    for (i, (label, active, action)) in [
-        ("wall_stills", !gallery.managing && !gallery.animated, Action::FilterWallpapers(false)),
-        ("wall_motion", !gallery.managing && gallery.animated, Action::FilterWallpapers(true)),
-    ].into_iter().enumerate() {
-        let button = Rect::new(r.x + i as f32 * (cell + gap), r.y, cell, r.h);
-        let ink = if active { pal.on_primary } else { pal.on_surface_variant };
-        if active {
-            ui.p.rect(button, r.h / 2.0, pal.primary);
-        }
-        ui.button(button, r.h / 2.0, ink, action);
-        ui.p.text(word(label), button, style.center(), ink);
-    }
+    if !gallery.managing { ui.p.text(word("wallpapers"), r, style, pal.on_surface_variant); }
     let count_key = match (gallery.managing, launcher.items.len()) {
         (true, 1) => "wall_source_count_one",
         (true, _) => "wall_source_count",
@@ -517,14 +459,7 @@ fn header(ui: &mut Ui, r: Rect, d: f32, launcher: &LauncherState, gallery: &Gall
     let (cw, _) = ui.p.measure(&count, style);
     let count_r = Rect::new(r.right() - cw - 6.0 * d, r.y, cw + 4.0 * d, r.h);
     ui.p.text(&count, count_r, style, pal.on_surface_variant);
-    if !gallery.managing && !ui.config.desktop.live_wallpaper.is_empty() {
-        let label = word("wall_stop");
-        let (w, _) = ui.p.measure(label, style);
-        let stop = Rect::new(count_r.x - w - 24.0 * d, r.y, w + 16.0 * d, r.h);
-        ui.p.rect(stop, r.h / 2.0, pal.primary.with_alpha(0.12));
-        ui.button(stop, r.h / 2.0, pal.primary, Action::StopLiveWallpaper);
-        ui.p.text(label, stop, style.center(), pal.primary);
-    }
+
 }
 
 /// Only show useful notices, not a description of the selected tab.
@@ -534,12 +469,8 @@ fn gallery_note(ui: &Ui, gallery: &Gallery) -> Option<(String, norbanner_theme::
         Some((word("wall_source_hint").to_owned(), pal.on_surface_variant))
     } else if ui.state.engine {
         Some((word("wall_engine").to_owned(), pal.error))
-    } else if gallery.animated && !ui.config.desktop.enabled {
-        Some((word("wall_needs_desktop").to_owned(), pal.error))
     } else if let Some(problem) = gallery.notice() {
         Some((problem, pal.tertiary))
-    } else if gallery.live && !gallery.animated {
-        Some((word("wall_takes_live_off").to_owned(), pal.tertiary))
     } else {
         None
     }
@@ -696,7 +627,7 @@ fn draw_card(ui: &mut Ui, card: Rect, d: f32, gallery: &Gallery, item: &Item, se
             );
         }
     }
-    // What it is (it plays) and whether it is the one set now.
+    // Whether this is the wallpaper set now.
     let mut x = picture.right() - 4.0 * d;
     let side = 20.0 * d;
     let mut mark = |ui: &mut Ui, glyph: char, back, ink| {
@@ -709,14 +640,6 @@ fn draw_card(ui: &mut Ui, card: Rect, d: f32, gallery: &Gallery, item: &Item, se
         && same_file(path, current)
     {
         mark(ui, icons::CHECK, pal.primary, pal.on_primary);
-    }
-    if path.and_then(media).is_some_and(Media::moves) {
-        mark(
-            ui,
-            icons::PLAY_ARROW,
-            pal.surface_container.fade(0.85),
-            pal.on_surface,
-        );
     }
     ui.p.text(
         &item.title,
@@ -784,13 +707,11 @@ mod tests {
         let gallery = Gallery {
             folder: Folder::Chosen(PathBuf::from("C:/walls")),
             configured: Default::default(),
-            animated: false,
             managing: false,
             files: (0..count)
                 .map(|i| PathBuf::from(format!("C:/walls/wall-{i:03}.jpg")))
                 .collect(),
             current: None,
-            live: false,
             thumbs: HashMap::new(),
             selected_changed: None,
         };
@@ -848,9 +769,6 @@ mod tests {
         let (mut gallery, items) = gallery(5);
         gallery.applied(Path::new("c:/WALLS/wall-003.JPG"));
         assert_eq!(gallery.current_index(&items), Some(3));
-        assert!(!gallery.live);
-        gallery.applied(Path::new("C:/walls/sea.mp4"));
-        assert!(gallery.live);
     }
 
     #[test]
@@ -877,9 +795,9 @@ mod tests {
         std::fs::create_dir_all(&a)?;
         std::fs::create_dir_all(&b)?;
         let image = a.join("personal.png");
-        let movie = a.join("personal.mp4");
+        let second_image = a.join("personal.jpg");
         let wall = b.join("wall.png");
-        for p in [&image, &movie, &wall] { std::fs::write(p, b"x")?; }
+        for p in [&image, &second_image, &wall] { std::fs::write(p, b"x")?; }
         let as_string = |p: &Path| p.to_string_lossy().into_owned();
         let mut config = Config::default();
         config.paths.wallpaper_dir = as_string(&a);
@@ -893,7 +811,7 @@ mod tests {
         assert!(gallery.wanted(&gallery.items(""), 0).is_empty());
         edit_sources(&mut config.paths, &Restore(as_string(&image)));
         assert_eq!(library(&config).1.len(), 3);
-        edit_sources(&mut config.paths, &Hide(as_string(&movie)));
+        edit_sources(&mut config.paths, &Hide(as_string(&second_image)));
         edit_sources(&mut config.paths, &RemoveFolder(as_string(&a)));
         assert_eq!(config.paths.wallpaper_dir, as_string(&b));
         assert!(config.paths.wallpaper_hidden.is_empty());
@@ -905,7 +823,7 @@ mod tests {
         assert_eq!(library(&config).1, vec![image.clone()]);
         edit_sources(&mut config.paths, &RemoveFile(as_string(&image)));
         assert!(library(&config).1.is_empty());
-        assert!(image.is_file() && movie.is_file() && wall.is_file());
+        assert!(image.is_file() && second_image.is_file() && wall.is_file());
         std::fs::remove_dir_all(root)
     }
 
@@ -922,17 +840,10 @@ mod tests {
         config.paths.wallpaper_dirs.push(second.to_string_lossy().into_owned());
         config.paths.wallpaper_files.push(root.join("blue.png").to_string_lossy().into_owned());
         let (_, files) = library(&config);
-        assert_eq!(files.len(), 3);
-        assert!(!initial_tab(&files, false));
-        assert!(initial_tab(&files, true));
-        assert!(initial_tab(&[PathBuf::from("a.gif")], false));
+        assert_eq!(files.len(), 1);
         let (mut grid, _) = gallery(0);
         grid.files = files;
-        assert!(grid.tab_for_sources(true, &config.paths.wallpaper_dirs, false));
-        assert!(!grid.tab_for_sources(false, &config.paths.wallpaper_files, true));
         assert_eq!(grid.items("").len(), 1);
-        grid.animated = true;
-        assert_eq!(grid.items("").len(), 2);
         assert_eq!(grid.items("blue").len(), 1);
         std::fs::remove_dir_all(root)
     }

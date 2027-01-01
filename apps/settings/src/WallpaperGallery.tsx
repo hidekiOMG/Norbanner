@@ -25,16 +25,11 @@ const OFF = -1;
 
 interface GalleryProps {
   texts: WallpaperTexts;
-  /** A video or GIF plays: no picture is the one shown. */
-  animated: boolean;
-  /** A picture (or none) is set: an animated wallpaper has to go. */
   onApplied: (preview: string | null) => void;
-  /** A video or GIF was picked: the shell plays it. */
-  onAnimated: (path: string) => void;
 }
 
 /** Mounted only in Wallpapers. No polling, full-size image decoding or remote URLs. */
-export function WallpaperGallery({ texts, animated, onApplied, onAnimated }: GalleryProps) {
+export function WallpaperGallery({ texts, onApplied }: GalleryProps) {
   const [selected, setSelected] = useState<number | null>(null);
   const [pending, setPending] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
@@ -103,18 +98,13 @@ export function WallpaperGallery({ texts, animated, onApplied, onAnimated }: Gal
       if (mounted.current) setPending(null);
     }
     if (!picked || !mounted.current) return;
-    if (picked.moves) {
-      setSelected(null);
-      onAnimated(picked.path);
-      return;
-    }
     await apply(FROM_PC, async () => { await applyWallpaperFile(picked.path); return loadWallpaperPreview(); });
   };
 
   /** Windows' own desktop again: no wallpaper picture at all. */
   const chooseOff = () => apply(OFF, async () => { await clearWallpaper(); return null; });
 
-  const chosen = animated ? null : selected;
+  const chosen = selected;
 
   return <Card title={texts.wallpaperGalleryTitle}>
     <p className="wallpaper-hint">{texts.wallpaperGalleryHint}</p>

@@ -116,8 +116,7 @@ pub fn liquid(tint: f32, colour: Color) -> Liquid {
 /// Whether the still wallpaper is what shows behind the shell: a moving one
 /// (a GIF, a video, Wallpaper Engine) would not match its own picture.
 pub fn still_wallpaper(config: &Config, state: &SystemState) -> bool {
-    config.desktop.live_wallpaper.is_empty()
-        && (!state.engine || (config.desktop.sample_screen && !config.desktop.wallpaper))
+    !state.engine || (config.desktop.sample_screen && !config.desktop.wallpaper)
 }
 
 /// How much of the theme's colour veils a panel or a menu that shows live

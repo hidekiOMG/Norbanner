@@ -685,7 +685,6 @@ impl LauncherState {
         let gallery = if opened {
             let mut next = Gallery::open(config);
             if let Some(old) = &self.gallery {
-                next.animated = old.animated;
                 next.managing = old.managing;
             }
             self.gallery.insert(next)
@@ -877,24 +876,6 @@ fn catalogue(config: &Config) -> Vec<Item> {
         icons::SKIP_NEXT,
         Kind::Run(Action::NextWallpaper),
     );
-    add(
-        WALLPAPERS,
-        "live",
-        word("cmd_live"),
-        word("cmd_live_desc"),
-        icons::MOVIE,
-        Kind::Run(Action::PickLiveWallpaper),
-    );
-    if !config.desktop.live_wallpaper.is_empty() {
-        add(
-            WALLPAPERS,
-            "still",
-            word("live_wallpaper_off"),
-            word("cmd_still_desc"),
-            icons::CLOSE,
-            Kind::Run(Action::StopLiveWallpaper),
-        );
-    }
     add(
         WALLPAPERS,
         "walls",
@@ -2225,7 +2206,6 @@ mod tests {
         let mut launcher = LauncherState { query: ">wallpaper ".into(), ..Default::default() };
         launcher.refresh(&[], &config);
         launcher.gallery.as_mut().unwrap().managing = true;
-        launcher.gallery.as_mut().unwrap().animated = true;
         launcher.refresh(&[], &config);
         assert_eq!(launcher.gallery_grid(), Some((1, gallery::SOURCE_ROWS)));
         assert_eq!(launcher.items.len(), 22);
@@ -2254,7 +2234,7 @@ mod tests {
         launcher.refresh(&[], &config);
         assert_eq!(launcher.items.len(), 21);
         let gallery = launcher.gallery.as_ref().unwrap();
-        assert!(gallery.managing && gallery.animated);
+        assert!(gallery.managing);
     }
 
     #[test]

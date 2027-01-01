@@ -1210,42 +1210,6 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// Draws a GPU bitmap (a video wallpaper's frame) covering `rect`,
-    /// cropped to keep its aspect.
-    pub fn bitmap_cover(&mut self, bitmap: &ID2D1Bitmap1, rect: Rect) {
-        // SAFETY: The bitmap belongs to this device context.
-        unsafe {
-            let size = bitmap.GetSize();
-            if size.width <= 0.0 || size.height <= 0.0 || rect.w <= 0.0 || rect.h <= 0.0 {
-                return;
-            }
-            let scale = (rect.w / size.width).max(rect.h / size.height);
-            let (sw, sh) = (rect.w / scale, rect.h / scale);
-            let sx = (size.width - sw) / 2.0;
-            let sy = (size.height - sh) / 2.0;
-            let source = D2D_RECT_F {
-                left: sx,
-                top: sy,
-                right: sx + sw,
-                bottom: sy + sh,
-            };
-            let dest = D2D_RECT_F {
-                left: rect.x,
-                top: rect.y,
-                right: rect.right(),
-                bottom: rect.bottom(),
-            };
-            self.gpu.dc.DrawBitmap(
-                bitmap,
-                Some(&dest),
-                self.opacity,
-                windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR,
-                Some(&source),
-                None,
-            );
-        }
-    }
-
     /// Draws `image` fitted inside `rect` without cropping (app icons).
     pub fn image_fit(&mut self, key: u64, image: &IconImage, rect: Rect) {
         let Some(bitmap) = self.bitmap(key, image) else {

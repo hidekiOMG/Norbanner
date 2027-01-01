@@ -322,7 +322,6 @@ struct LifecycleGlass<'a> {
 }
 fn uses_still_glass(config: &norbanner_config::Config, state: &crate::state::SystemState) -> bool {
     crate::ui::still_wallpaper(config, state)
-        && !state.live
         && !state.engine
         && !(config.desktop.sample_screen && !config.desktop.wallpaper)
 }
@@ -529,20 +528,15 @@ mod tests {
         assert_eq!(Overlay::Bye(start).shell_visibility(exit),0.0);
     }
     #[test]
-    fn external_and_live_wallpapers_stay_live_under_glass() {
+    fn external_wallpaper_stays_live_under_glass() {
         let mut config = norbanner_config::Config::default();
-        config.desktop.live_wallpaper.clear();
         config.desktop.sample_screen = false;
         let mut state = crate::state::SystemState::default();
         assert!(uses_still_glass(&config, &state));
         state.engine = true;
         assert!(!uses_still_glass(&config, &state));
         state.engine = false;
-        state.live = true;
-        assert!(!uses_still_glass(&config, &state));
-        state.live = false;
-        config.desktop.live_wallpaper = String::from("moving.mp4");
-        assert!(!uses_still_glass(&config, &state));
+        assert!(uses_still_glass(&config, &state));
     }
     #[test]
     fn startup_jump_lands_exactly_and_stays_inside_each_edge() {

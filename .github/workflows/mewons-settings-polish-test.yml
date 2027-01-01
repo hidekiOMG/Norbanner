@@ -1,7 +1,7 @@
-name: Mewon's 0.2.10 - Startup mascot bounce
+name: Mewon's 0.2.10 - Static wallpapers
 on:
   push:
-    branches: [mewons-startup-bounce-0.2.10]
+    branches: [mewons-static-wallpapers-0.2.10]
   workflow_dispatch:
 permissions:
   contents: read
@@ -50,7 +50,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner-config wallpaper_original
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --release -p norbanner wallpaper_original
+          cargo test --locked --release -p norbanner the_next_wallpaper_goes_round
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner wallpaper_picker_native_close -- --ignored --nocapture
       - name: Test original settings backend
@@ -77,7 +77,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner modules::overlay::tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --release -p norbanner live_wallpaper::tests
+          cargo test --locked --release -p norbanner-shell wallpaper::tests
       - name: Verify Windows taskbar preference restoration
         run: cargo test --locked --release -p norbanner-shell taskbar::tests
       - name: Test category labels and icon sizing
@@ -142,7 +142,7 @@ jobs:
         id: package
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Startup-Bounce
+          name: Mewons-0.2.10-Static-Wallpapers
           path: portable/
           if-no-files-found: error
           retention-days: 14
@@ -176,7 +176,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Startup-Bounce-Verification
+          name: Mewons-Static-Wallpapers-Verification
           path: |
             antivirus-report/
             antivirus-exact/

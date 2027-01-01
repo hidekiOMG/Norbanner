@@ -26,7 +26,7 @@ use windows::{
             },
             Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP},
             Direct3D11::{
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
                 ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D,
             },
@@ -75,13 +75,7 @@ pub struct Gpu {
 }
 
 fn create_device(driver: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
-    // Video support lets the graphics card decode a video wallpaper; a
-    // device without it still draws everything else.
-    create_device_with(
-        driver,
-        D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-    )
-    .or_else(|_| create_device_with(driver, D3D11_CREATE_DEVICE_BGRA_SUPPORT))
+    create_device_with(driver, D3D11_CREATE_DEVICE_BGRA_SUPPORT)
 }
 
 fn create_device_with(
@@ -347,14 +341,6 @@ impl Gpu {
         if let Some(Some(gel)) = self.gel.get() {
             gel.forget_cover(key);
         }
-    }
-
-    /// Once a live wallpaper is gone, its sharp texture and formerly uploaded
-    /// pictures are disposable. The renderer recreates just what is visible.
-    pub fn retire_wallpaper_resources(&self) {
-        drop(self.wallpaper.borrow_mut().take());
-        paint::with_cache(paint::Cache::release_images);
-        self.rest();
     }
 
     /// Gives back what Direct2D and the driver keep only to be quicker next

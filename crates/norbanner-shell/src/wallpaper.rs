@@ -25,43 +25,22 @@ use windows::{
 use crate::icons::IconImage;
 
 const MAX_FILE: u64 = 64 * 1024 * 1024;
-const IMAGE_EXTENSIONS: [&str; 10] = [
-    "jpg", "jpeg", "png", "bmp", "webp", "jxr", "gif", "tif", "tiff", "jfif",
+const IMAGE_EXTENSIONS: [&str; 9] = [
+    "jpg", "jpeg", "png", "bmp", "webp", "jxr", "tif", "tiff", "jfif",
 ];
-const VIDEO_EXTENSIONS: [&str; 7] = ["mp4", "m4v", "webm", "mkv", "mov", "wmv", "avi"];
 
 /// What a file is as a wallpaper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Media {
     /// Set as Windows' own wallpaper.
     Image,
-    /// Played by the shell.
-    Gif,
-    /// Played by the shell.
-    Video,
-}
-
-impl Media {
-    /// Whether the shell plays it, instead of Windows showing it.
-    #[must_use]
-    pub fn moves(self) -> bool {
-        self != Self::Image
-    }
 }
 
 /// What `path` is as a wallpaper, by its extension; `None` for other files.
 #[must_use]
 pub fn media(path: &Path) -> Option<Media> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    if ext == "gif" {
-        Some(Media::Gif)
-    } else if VIDEO_EXTENSIONS.contains(&ext.as_str()) {
-        Some(Media::Video)
-    } else {
-        IMAGE_EXTENSIONS
-            .contains(&ext.as_str())
-            .then_some(Media::Image)
-    }
+    IMAGE_EXTENSIONS.contains(&ext.as_str()).then_some(Media::Image)
 }
 
 /// The wallpaper file of the primary desktop. Windows names the file it was
@@ -193,7 +172,7 @@ fn engine_current(config: &serde_json::Value) -> Option<PathBuf> {
             .or_else(|| selected.values().find_map(|monitor| monitor.get("file")))?
             .as_str()?,
     );
-    if matches!(media(&file), Some(Media::Image | Media::Gif)) && file.is_file() {
+    if (media(&file).is_some() || file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))) && file.is_file() {
         return Some(file);
     }
     // A scene (`.pkg`) or a video has no image to decode: its project's
@@ -310,22 +289,16 @@ fn read_limited(path: &Path) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= MAX_FILE).then_some(bytes)
 }
 
-/// The wallpaper files the user sees, the likeliest first: Wallpaper
-/// Engine's, the animated one the shell plays (`live`, empty for none), then
-/// Windows' own.
+/// The visible external preview and Windows wallpaper.
 #[must_use]
-pub fn visible(live: &str) -> Vec<PathBuf> {
-    let live = (!live.is_empty()).then(|| PathBuf::from(live));
-    [engine(), live, current()].into_iter().flatten().collect()
+pub fn visible() -> Vec<PathBuf> {
+    [engine(), current()].into_iter().flatten().collect()
 }
 
 /// The image scaled to fit `side`×`side`; a video's is the one Explorer
 /// shows for it. Requires COM on the thread.
 #[must_use]
 pub fn thumbnail(path: &Path, side: u32) -> Option<IconImage> {
-    if media(path) == Some(Media::Video) {
-        return crate::icons::file_thumbnail(path, side);
-    }
     crate::imagery::decode(&read_limited(path)?, side, 200_000_000)
 }
 
@@ -341,9 +314,6 @@ pub fn preview(path: &Path, side: u32) -> Option<IconImage> {
 /// screen. Requires COM on the thread.
 #[must_use]
 pub fn full(path: &Path, side: u32) -> Option<IconImage> {
-    if media(path) == Some(Media::Video) {
-        return crate::icons::file_thumbnail(path, side.min(1920));
-    }
     crate::imagery::decode_large(&read_limited(path)?, side, 200_000_000)
 }
 
@@ -599,11 +569,10 @@ mod tests {
     #[test]
     fn files_are_told_apart_by_what_shows_them() {
         assert_eq!(media(Path::new("C:/w/a.JPG")), Some(Media::Image));
-        assert_eq!(media(Path::new("C:/w/a.gif")), Some(Media::Gif));
-        assert_eq!(media(Path::new("C:/w/a.Mp4")), Some(Media::Video));
+        assert_eq!(media(Path::new("C:/w/a.gif")), None);
+        assert_eq!(media(Path::new("C:/w/a.Mp4")), None);
         assert_eq!(media(Path::new("C:/w/a.txt")), None);
         assert_eq!(media(Path::new("C:/w/noext")), None);
-        assert!(Media::Gif.moves() && Media::Video.moves() && !Media::Image.moves());
     }
 
     #[test]
@@ -620,7 +589,7 @@ mod tests {
             .collect();
         std::fs::remove_dir_all(&dir)?;
         assert_eq!(chosen, Folder::Chosen(dir.clone()));
-        assert_eq!(names, ["A.mp4", "b.png", "c.gif"]);
+        assert_eq!(names, ["b.png"]);
         let gone = folder(&dir.to_string_lossy());
         assert_eq!(gone, Folder::Missing(dir));
         assert_eq!(gone.path(), None);

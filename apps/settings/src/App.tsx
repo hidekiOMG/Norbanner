@@ -14,7 +14,7 @@ import { barVisibility, visibleBarEntries, mergeVisibleBarEntries } from "./sett
 import { LANGUAGE_OPTIONS, resolveLanguage, textsFor, type Texts } from "./i18n";
 import { UpdateBanner } from "./UpdateBanner";
 import { WallpaperGallery } from "./WallpaperGallery";
-import { AnimatedWallpaper, WallpaperFolderCard } from "./WallpaperSettings";
+import { WallpaperFolderCard } from "./WallpaperSettings";
 import { CommandShortcuts } from "./CommandShortcuts";
 import { showShortcut } from "./shortcuts";
 import { DesktopThemes } from "./DesktopThemes";
@@ -316,13 +316,12 @@ export function App() {
 
   // The window wears the colours the shell will use.
   const theme = config?.theme;
-  const liveWallpaper = config?.desktop.liveWallpaper ?? "";
   useEffect(() => {
     if (!theme) return;
     let alive = true;
-    schemePreview(theme, liveWallpaper).then((p) => { if (alive) setPalette(p); }).catch(() => {});
+    schemePreview(theme).then((p) => { if (alive) setPalette(p); }).catch(() => {});
     return () => { alive = false; };
-  }, [theme?.source, theme?.sourceColor, theme?.mode, theme?.variant, wallpaper, liveWallpaper]);
+  }, [theme?.source, theme?.sourceColor, theme?.mode, theme?.variant, wallpaper]);
 
   // Liquid glass: the wallpaper bent through every pane.
   const app = useRef<HTMLDivElement>(null);
@@ -350,7 +349,7 @@ export function App() {
   const fill = materialFill(transparency);
   const strength = materialStrength(transparency);
   const liquid = material === "liquid";
-  const still = liveWallpaper === "";
+  const still = true;
   const look: Look = { surface: palette?.surface ?? "#101418", dark: !lightScheme, material, transparency };
   const latestLook = useRef(look);
   latestLook.current = look;
@@ -652,7 +651,6 @@ export function App() {
     { section: "sound", label: t.audioStep, target: "audio", keywords: "audio step paso volumen" },
     { section: "sound", label: t.brightnessStep, target: "audio", keywords: "brightness step paso brillo" },
     { section: "wallpaper", label: t.wallpaperDir, hint: t.wallpaperDirHint, target: "wallpaper-dir", keywords: "wallpaper folder carpeta fondos" },
-    { section: "wallpaper", label: t.wallpaperAnimated, hint: t.wallpaperAnimatedHint, target: "wallpaper-animated", keywords: "live animated video gif mp4 animado vivo fondo" },
     { section: "shortcuts", label: t.launcher, target: "shortcut-main", keywords: "hotkey shortcut atajo tecla windows super launcher lanzador" },
     { section: "shortcuts", label: t.session, target: "shortcut-main", keywords: "hotkey shortcut atajo sesion session" },
     ...Object.entries(t.commandNames as Record<string, string>).map(([id, label]) => ({
@@ -700,15 +698,8 @@ export function App() {
         </div> : null}
       </div>
       <div id="wallpaper">
-        <WallpaperGallery texts={t} animated={liveWallpaper !== ""}
-          onApplied={(preview) => {
-            setWallpaper(preview);
-            // One wallpaper at a time: a picture takes the animated one off.
-            if (liveWallpaper) change({ desktop: { liveWallpaper: "" } });
-          }}
-          onAnimated={(path) => change({ desktop: { liveWallpaper: path } })} />
+        <WallpaperGallery texts={t} onApplied={setWallpaper} />
       </div>
-      <AnimatedWallpaper t={t} config={config} change={change} />
       <WallpaperFolderCard t={t} config={config} change={change} />
       {(config.desktop?.enabled ?? true) && <Card id="desktop-wallpaper">
         <Row label={t.desktopWallpaper}>

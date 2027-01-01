@@ -439,15 +439,7 @@ impl App {
 
     /// Whether something on the desktop moves besides its music widgets.
     fn desk_moving_else(&self, now: Instant) -> bool {
-        self.live
-            .as_ref()
-            .is_some_and(crate::live_wallpaper::Live::moving)
-            || self.desk_effects(now)
-    }
-
-    /// Whether anything but the animated wallpaper moves.
-    fn desk_moves_besides_live(&self, now: Instant) -> bool {
-        self.desk_effects(now) || self.desk_music_moves()
+        self.desk_effects(now)
     }
 
     /// Whether a music widget moves: one that does, while a song plays.
@@ -512,9 +504,6 @@ impl App {
                 .widgets
                 .iter()
                 .any(|w| w.kind == "lyrics" && w.style == "beautiful");
-        // Video presentation obeys the performance profile too: Balanced
-        // normally draws at ~30 fps, Visual at ~60, and Max at ~20. A
-        // smooth lyric animation may still request a faster shared timer.
         let every = self.config.appearance.frame_ms(smooth);
         // Fewer frames while the shell uses too much.
         let every = crate::pace::frame(every);
@@ -543,7 +532,6 @@ impl App {
 
     /// A frame of the desktop's animation: redraw the layers that show.
     pub(super) fn desk_anim_tick(&mut self) {
-        let now = Instant::now();
         if self
             .state
             .wallpaper_before
@@ -551,11 +539,6 @@ impl App {
             .is_some_and(|(_, _, since)| since.elapsed() >= widgets::WALLPAPER_FADE)
         {
             self.drop_old_wallpaper();
-        }
-        // The timer runs faster than a video or a GIF has frames: without a
-        // new one, and with nothing else moving, there is nothing to draw.
-        if self.live.is_some() && !self.advance_live(now) && !self.desk_moves_besides_live(now) {
-            return;
         }
         for desk in &mut self.desks {
             if !desk.covered || desk.raised() {
@@ -722,7 +705,6 @@ impl App {
         {
             self.drop_old_wallpaper();
         }
-        self.sync_live();
         self.keep_subject();
         if self.config.desktop.icons && desktop_items::stamp() != self.desk_items_stamp {
             self.request_desk_items();
@@ -804,7 +786,6 @@ impl App {
         // drawn again.
         let alone = self.state.overlay.is_none()
             && !self.desk_editing
-            && self.live.is_none()
             && self.desk_note.is_none()
             && self.desk_band.is_none()
             && !self.desk_moving_else(now);
@@ -852,7 +833,6 @@ impl App {
             .as_ref()
             .map(|(id, since)| (id.clone(), 1.0 - fade(since)));
         let dragged_icon = self.desk_icon_drag.clone().filter(|d| d.moved && !self.config.desktop.layout_locked);
-        let live = self.live.as_ref();
         let visibility = self.state.overlay.map_or(1.0, |o| o.shell_visibility(now));
         let allow_recycle_drop = !self.desk_editing && self.config.desktop.icons
             && self.config.desktop.arrange != "categories";
@@ -903,10 +883,6 @@ impl App {
             }
             let drawn = self.gpu.frame_clear(desk.surface(), 96.0 * scale, |p| {
                 p.glass = glass;
-                // The animated wallpaper first, under everything.
-                if let Some(live) = live {
-                    live.paint(p, bounds);
-                }
                 let mut ui = Ui {
                     p,
                     pal: &palette,
@@ -920,8 +896,8 @@ impl App {
                     layer: palette.surface_container,
                 };
                 // Keep the wallpaper in place while the widgets fade in or
-                // out. A live wallpaper is painted above, at full opacity.
-                if visibility < 0.999 && live.is_none() && config.desktop.wallpaper && !state.engine {
+                // out.
+                if visibility < 0.999 && config.desktop.wallpaper && !state.engine {
                     widgets::wallpaper(&mut ui, bounds);
                 }
                 if visibility <= 0.001 { return; }
@@ -952,9 +928,7 @@ impl App {
                 for &part in &under_glass {
                     ui.p.wipe(part);
                     ui.p.clip(part);
-                    if let Some(live) = live {
-                        live.paint(ui.p, bounds);
-                    } else if config.desktop.wallpaper && !state.engine {
+                    if config.desktop.wallpaper && !state.engine {
                         widgets::wallpaper(&mut ui, bounds);
                     }
                     ui.p.unclip();

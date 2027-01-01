@@ -1074,11 +1074,6 @@ section!(
         icon_categories: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new(),
         /// Each category box's place, columns and state, by category key.
         fences: std::collections::BTreeMap<String, FenceSetting> = std::collections::BTreeMap::new(),
-        /// An animated wallpaper behind the icons and widgets: a GIF or a
-        /// video file. Empty: Windows' wallpaper shows. Wallpaper Engine,
-        /// while it runs, always comes first.
-        #[serde(skip_serializing_if = "String::is_empty")]
-        live_wallpaper: String = String::new(),
         /// Arrangements the user saved as themes.
         themes: Vec<DesktopTheme> = Vec::new(),
         /// The widgets of each arrangement of screens (keyed by their sizes,
@@ -1447,7 +1442,6 @@ pub fn apply_shell_shared_preferences(saved: &mut Config, before: &Config, edite
     changed!(desktop, icons);
     changed!(desktop, layout_locked);
     changed!(desktop, arrange);
-    changed!(desktop, live_wallpaper);
     changed!(bar, entries);
 }
 
@@ -1606,7 +1600,6 @@ mod tests {
         saved.appearance.neon_frame = !before.appearance.neon_frame;
         saved.dashboard.lyrics = !before.dashboard.lyrics;
         saved.desktop.arrange = "categories".into();
-        saved.desktop.live_wallpaper = "other.mp4".into();
         saved.bar.entries.reverse();
         let mut edited = before.clone();
         edited.theme.liquid_glass = !before.theme.liquid_glass;
@@ -1621,7 +1614,6 @@ mod tests {
         edited.theme.mode = Mode::Light;
         edited.appearance.neon_frame = !before.appearance.neon_frame;
         edited.desktop.arrange = "categories".into();
-        edited.desktop.live_wallpaper = "test.mp4".into();
         edited.bar.entries.reverse();
         let mut fresh = before.clone();
         apply_shell_shared_preferences(&mut fresh, &before, &edited);
@@ -1695,7 +1687,6 @@ mod tests {
         assert_eq!(classic.widgets[0].tilt_y, -22.0);
         assert!(classic.widgets.iter().all(|w| w.text.is_empty() && w.note == 0));
         assert!(config.desktop.themes.is_empty());
-        assert!(config.desktop.live_wallpaper.is_empty());
     }
 
     #[test]
@@ -1706,7 +1697,6 @@ mod tests {
         assert!(existing.desktop.widgets.is_empty());
         assert_eq!(existing.desktop.arrange, "free");
         assert_eq!(existing.desktop.hover_effect, "tile");
-        assert_eq!(existing.desktop.live_wallpaper, "local.mp4");
         assert_eq!(existing.desktop.themes[0].name, "Custom");
         let partial: Config = serde_json::from_str(r#"{"desktop":{"enabled":false}}"#)?;
         assert!(!partial.desktop.enabled);
@@ -1965,16 +1955,12 @@ mod tests {
     }
 
     #[test]
-    fn wallpaper_original_preserves_legacy_selection_without_quality_modes() {
-        let default: Config = serde_json::from_value(serde_json::json!({"desktop": {"liveWallpaper": "original.mp4"}})).unwrap();
-        assert_eq!(default.desktop.live_wallpaper, "original.mp4");
-        for name in ["performance", "balanced", "original"] {
-            let config: Config = serde_json::from_value(serde_json::json!({"desktop": {"liveWallpaper": "original.mp4", "liveWallpaperQuality": name}})).unwrap();
-            assert_eq!(config.desktop.live_wallpaper, "original.mp4");
-            let saved = serde_json::to_value(config).unwrap();
-            assert_eq!(saved["desktop"]["liveWallpaper"], "original.mp4");
-            assert!(saved["desktop"].get("liveWallpaperQuality").is_none());
-        }
+    fn wallpaper_original_ignores_legacy_video_without_changing_other_preferences() {
+        let config: Config = serde_json::from_value(serde_json::json!({"desktop":{"liveWallpaper":"original.mp4","liveWallpaperQuality":"balanced","wallpaper":false}})).unwrap();
+        assert!(!config.desktop.wallpaper);
+        let saved = serde_json::to_value(config).unwrap();
+        assert!(saved["desktop"].get("liveWallpaper").is_none());
+        assert!(saved["desktop"].get("liveWallpaperQuality").is_none());
     }
 
     #[test]

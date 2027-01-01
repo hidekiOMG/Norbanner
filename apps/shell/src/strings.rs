@@ -467,11 +467,8 @@ const WORDS: &[(&str, [&str; 4])] = &[
     ("wall_source_enable", ["Enable", "Activar", "Activer", "Ativar"]),
     ("wall_source_right_click", ["Right-click to hide a wallpaper.", "Clic derecho para ocultar un fondo.", "Clic droit pour masquer un fond.", "Clique direito para ocultar um fundo."]),
     ("white", ["White", "Blanco", "Blanc", "Branco"]),
-    ("wall_stills", ["Static", "Estáticos", "Fixes", "Estáticos"]),
-    ("wall_motion", ["Animated", "Animados", "Animés", "Animados"]),
     ("wall_files", ["+ Files", "+ Archivos", "+ Fichiers", "+ Arquivos"]),
     ("wall_folder_add", ["+ Folder", "+ Carpeta", "+ Dossier", "+ Pasta"]),
-    ("wall_stop", ["Stop", "Detener", "Arrêter", "Parar"]),
     ("wall_library", ["My wallpapers", "Mis fondos", "Mes fonds", "Meus fundos"]),
     ("wall_pick_error", ["Could not open the picker", "No se pudo abrir el selector", "Sélecteur indisponible", "Não foi possível abrir o seletor"]),
     ("recycle_bin", ["Recycle Bin", "Papelera de reciclaje", "Corbeille", "Lixeira"]),
@@ -514,10 +511,10 @@ const WORDS: &[(&str, [&str; 4])] = &[
     (
         "wall_folder_empty",
         [
-            "No pictures, GIFs or videos in {}",
-            "No hay imágenes, GIF ni vídeos en {}",
-            "Aucune image, GIF ou vidéo dans {}",
-            "Nenhuma imagem, GIF ou vídeo em {}",
+            "No pictures in {}",
+            "No hay imágenes en {}",
+            "Aucune image dans {}",
+            "Nenhuma imagem em {}",
         ],
     ),
     (
@@ -530,201 +527,12 @@ const WORDS: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
-        "wall_plays",
-        [
-            "Plays as an animated wallpaper",
-            "Se reproduce como fondo animado",
-            "Joué comme fond animé",
-            "Reproduzido como fundo animado",
-        ],
-    ),
-    (
-        "wall_takes_live_off",
-        [
-            "Applying it takes the animated wallpaper off",
-            "Al aplicarlo se quita el fondo animado",
-            "L'appliquer retire le fond animé",
-            "Aplicar remove o fundo animado",
-        ],
-    ),
-    (
-        "wall_took_live_off",
-        [
-            "The animated wallpaper was taken off.",
-            "Se quitó el fondo animado.",
-            "Le fond animé a été retiré.",
-            "O fundo animado foi removido.",
-        ],
-    ),
-    (
-        "wall_proxy_preparing",
-        [
-            "Optimizing animated wallpaper",
-            "Optimizando fondo animado",
-            "Optimisation du fond animé",
-            "Otimizando fundo animado",
-        ],
-    ),
-    (
-        "wall_proxy_preparing_body",
-        [
-            "Preparing a local copy in the background. The first time may take a while.",
-            "Preparando una copia local en segundo plano. La primera vez puede tardar.",
-            "Préparation d'une copie locale en arrière-plan. Cela peut prendre un moment.",
-            "Preparando uma cópia local em segundo plano. A primeira vez pode demorar.",
-        ],
-    ),
-    (
-        "wall_proxy_ready",
-        [
-            "Optimized wallpaper ready",
-            "Fondo optimizado listo",
-            "Fond optimisé prêt",
-            "Fundo otimizado pronto",
-        ],
-    ),
-    (
-        "wall_proxy_ready_body",
-        [
-            "The original video has not been modified.",
-            "El vídeo original no se ha modificado.",
-            "La vidéo originale n'a pas été modifiée.",
-            "O vídeo original não foi modificado.",
-        ],
-    ),
-    (
-        "wall_proxy_failed",
-        [
-            "Could not optimize the video",
-            "No se pudo optimizar el vídeo",
-            "Impossible d'optimiser la vidéo",
-            "Não foi possível otimizar o vídeo",
-        ],
-    ),
-    (
-        "wall_proxy_failed_body",
-        [
-            "The Windows wallpaper is restored. Choose another video or select Original quality and choose the video again.",
-            "Se restaura el fondo de Windows. Elige otro vídeo o selecciona calidad Original y vuelve a elegirlo.",
-            "Le fond de Windows est restauré. Choisissez une autre vidéo ou le mode Original, puis resélectionnez-la.",
-            "O fundo do Windows foi restaurado. Escolha outro vídeo ou selecione Original e escolha o vídeo novamente.",
-        ],
-    ),
-    (
-        "wall_proxy_heavy",
-        [
-            "Video too demanding to optimize safely",
-            "Vídeo demasiado exigente para optimizarlo",
-            "Vidéo trop exigeante pour l'optimisation",
-            "Vídeo muito exigente para otimizar",
-        ],
-    ),
-    (
-        "wall_proxy_heavy_body",
-        [
-            "The video exceeds the size, duration or preparation limit. Choose a shorter or smaller video.",
-            "Supera el límite de resolución, duración o preparación. Elige un vídeo más corto o ligero.",
-            "La vidéo dépasse la limite de résolution, durée ou préparation. Choisissez une vidéo plus courte ou légère.",
-            "O vídeo excede o limite de resolução, duração ou preparação. Escolha um vídeo mais curto ou leve.",
-        ],
-    ),
-    (
-        "wall_live_on",
-        [
-            "Animated wallpaper on",
-            "Fondo animado activado",
-            "Fond animé activé",
-            "Fundo animado ativado",
-        ],
-    ),
-    (
-        "wall_live_on_body",
-        [
-            "It replaces your still wallpaper until you take it off (right-click the desktop).",
-            "Sustituye a tu fondo fijo hasta que lo quites (clic derecho en el escritorio).",
-            "Il remplace votre fond fixe jusqu'à ce que vous le retiriez (clic droit sur le bureau).",
-            "Substitui seu fundo fixo até você removê-lo (clique direito na área de trabalho).",
-        ],
-    ),
-    (
-        "wall_live_off",
-        [
-            "Animated wallpaper removed",
-            "Fondo animado quitado",
-            "Fond animé retiré",
-            "Fundo animado removido",
-        ],
-    ),
-    (
-        "wall_live_off_body",
-        [
-            "Your usual wallpaper is back.",
-            "Vuelve tu fondo de siempre.",
-            "Votre fond habituel est de retour.",
-            "Seu fundo de sempre voltou.",
-        ],
-    ),
-    (
-        "wall_live_failed",
-        [
-            "The animated wallpaper can't be played",
-            "No se puede reproducir el fondo animado",
-            "Impossible de lire le fond animé",
-            "Não é possível reproduzir o fundo animado",
-        ],
-    ),
-    (
-        "wall_live_failed_body",
-        [
-            "Windows can't decode that file. Install its codec from the Microsoft Store (HEVC, VP9, AV1) or use an H.264 MP4. Your usual wallpaper is back.",
-            "Windows no puede leer ese archivo. Instala su códec desde Microsoft Store (HEVC, VP9, AV1) o usa un MP4 H.264. Vuelve tu fondo de siempre.",
-            "Windows ne peut pas lire ce fichier. Installez son codec depuis le Microsoft Store (HEVC, VP9, AV1) ou utilisez un MP4 H.264. Votre fond habituel est de retour.",
-            "O Windows não consegue ler esse arquivo. Instale o codec na Microsoft Store (HEVC, VP9, AV1) ou use um MP4 H.264. Seu fundo de sempre voltou.",
-        ],
-    ),
-    (
-        "wall_live_gone_body",
-        [
-            "Its file is not there any more. Your usual wallpaper is back.",
-            "Su archivo ya no está. Vuelve tu fondo de siempre.",
-            "Son fichier n'existe plus. Votre fond habituel est de retour.",
-            "O arquivo não existe mais. Seu fundo de sempre voltou.",
-        ],
-    ),
-    (
-        "wall_needs_desktop",
-        [
-            "Videos need Mewon's desktop on",
-            "Los vídeos necesitan el escritorio de Mewon's activado",
-            "Les vidéos demandent le bureau de Mewon's",
-            "Vídeos precisam da área de trabalho do Mewon's",
-        ],
-    ),
-    (
         "wall_engine_body",
         [
             "Take its wallpaper off, or close it, to use one from here.",
             "Quita su fondo o ciérralo para usar uno de aquí.",
             "Retirez son fond ou fermez-le pour en utiliser un d'ici.",
             "Remova o fundo dele ou feche-o para usar um daqui.",
-        ],
-    ),
-    (
-        "wall_engine_took_over",
-        [
-            "Wallpaper Engine's wallpaper shows now",
-            "Ahora se ve el fondo de Wallpaper Engine",
-            "Le fond de Wallpaper Engine s'affiche",
-            "Agora aparece o fundo do Wallpaper Engine",
-        ],
-    ),
-    (
-        "wall_engine_took_over_body",
-        [
-            "Your animated wallpaper waits, and comes back when it closes.",
-            "Tu fondo animado queda en pausa y vuelve al cerrarlo.",
-            "Votre fond animé attend et revient à sa fermeture.",
-            "Seu fundo animado espera e volta quando ele fechar.",
         ],
     ),
     (
@@ -761,33 +569,6 @@ const WORDS: &[(&str, [&str; 4])] = &[
             "El siguiente de tu carpeta",
             "Le suivant de votre dossier",
             "O próximo da sua pasta",
-        ],
-    ),
-    (
-        "cmd_live",
-        [
-            "Video or GIF as wallpaper…",
-            "Vídeo o GIF de fondo…",
-            "Vidéo ou GIF en fond…",
-            "Vídeo ou GIF de fundo…",
-        ],
-    ),
-    (
-        "cmd_live_desc",
-        [
-            "Choose a file from anywhere",
-            "Elige un archivo de donde quieras",
-            "Choisissez un fichier n'importe où",
-            "Escolha um arquivo de qualquer lugar",
-        ],
-    ),
-    (
-        "cmd_still_desc",
-        [
-            "Back to your still wallpaper",
-            "Vuelve a tu fondo fijo",
-            "Retour à votre fond fixe",
-            "Volta ao seu fundo fixo",
         ],
     ),
     (
@@ -1191,24 +972,6 @@ const WORDS: &[(&str, [&str; 4])] = &[
         ["CONTINUE?", "CONTINUAR?", "CONTINUER ?", "CONTINUAR?"],
     ),
     ("star_yes", ["YES", "SI", "OUI", "SIM"]),
-    (
-        "live_wallpaper",
-        [
-            "Animated wallpaper (GIF or video)…",
-            "Fondo animado (GIF o vídeo)…",
-            "Fond animé (GIF ou vidéo)…",
-            "Fundo animado (GIF ou vídeo)…",
-        ],
-    ),
-    (
-        "live_wallpaper_off",
-        [
-            "Remove the animated wallpaper",
-            "Quitar el fondo animado",
-            "Retirer le fond animé",
-            "Remover o fundo animado",
-        ],
-    ),
     (
         "shelf_empty",
         [

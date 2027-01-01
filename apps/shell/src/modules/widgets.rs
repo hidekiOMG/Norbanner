@@ -463,7 +463,7 @@ pub fn draw(
     // Wallpaper Engine's wallpaper, when it runs, has priority: nothing is
     // drawn over it (its moving picture shows through).
     // Nor over the animated one, already painted.
-    if ui.config.desktop.wallpaper && !ui.state.engine && !ui.state.live {
+    if ui.config.desktop.wallpaper && !ui.state.engine {
         wallpaper(ui, bounds);
     }
     // While editing, widget handles and inspectors stay on top.
@@ -770,7 +770,7 @@ pub fn draw_moving(
 ) {
     for &(i, r, reach) in which {
         ui.p.wipe(reach);
-        if ui.config.desktop.wallpaper && !ui.state.engine && !ui.state.live {
+        if ui.config.desktop.wallpaper && !ui.state.engine {
             ui.p.clip(reach);
             wallpaper(ui, bounds);
             ui.p.unclip();

@@ -1759,10 +1759,6 @@ pub struct App {
     /// The app folder the launcher's `>folder` renames, when asked from
     /// its menu; a new folder otherwise.
     renaming_folder: Option<usize>,
-    /// The animated wallpaper playing behind the desktop, if any.
-    live: Option<crate::live_wallpaper::Live>,
-    /// One deferred resource cleanup after an animation stops, not a periodic trim.
-    wallpaper_cleanup_at: Option<Instant>,
     /// The launcher commands with a shortcut (id, keys), in the order they
     /// were registered, and the shortcuts Windows refused.
     shortcuts: Vec<(String, String)>,
@@ -1770,7 +1766,7 @@ pub struct App {
     /// The picture being set in Windows now: shown before it answers.
     wall_setting: Option<PathBuf>,
     /// Search, tab and cursor to restore on cancellation. Also guards reentry.
-    wallpaper_picker: Option<(String, bool, bool, usize, usize)>,
+    wallpaper_picker: Option<(String, bool, usize, usize)>,
     /// Since when the wallpaper's picture is being read.
     wall_reading: Option<Instant>,
     /// Whether liquid glass was on when the colours were last worked out.
@@ -1982,8 +1978,6 @@ impl App {
             startup_began,
             startup_visible_since: None,
             renaming_folder: None,
-            live: None,
-            wallpaper_cleanup_at: None,
             shortcuts: Vec::new(),
             shortcuts_taken: Vec::new(),
             wall_setting: None,
@@ -3015,13 +3009,8 @@ impl App {
             return;
         }
         self.keep_desks_low();
-        let was_covered = self.desks.iter().all(|d| d.covered && !d.raised());
         for desk in &mut self.desks {
             desk.check_covered();
-        }
-        let covered = self.desks.iter().all(|d| d.covered && !d.raised());
-        if covered != was_covered && !self.config.desktop.live_wallpaper.is_empty() {
-            self.sync_live();
         }
     }
 
@@ -3293,7 +3282,6 @@ impl App {
                 d.enabled,
                 d.wallpaper,
                 d.sample_screen,
-                d.live_wallpaper.clone(),
             )
         };
         let wallpaper_changed = wallpaper(&config) != wallpaper(&self.config);
@@ -3327,7 +3315,6 @@ impl App {
         if wallpaper_changed {
             self.invalidate_panel_wallpapers();
             self.read_wallpaper();
-            self.sync_live();
         }
         self.config_stamp = std::fs::metadata(&self.config_path)
             .and_then(|m| m.modified())
@@ -5757,7 +5744,6 @@ impl App {
                             | Action::SetMaterial(_)
                             | Action::ToggleDesktopIcons
                             | Action::NextWallpaper
-                            | Action::StopLiveWallpaper
                             | Action::SetWallpaper(_)
                             | Action::EditWallpaperLibrary(_)
                     );
@@ -6440,8 +6426,6 @@ impl App {
             }
             Action::SetWallpaper(path) => self.set_wallpaper(path),
             Action::NextWallpaper => self.next_wallpaper(),
-            Action::PickLiveWallpaper => self.pick_wallpaper_sources(crate::picker::WallpaperPick::PlayVideo),
-            Action::StopLiveWallpaper => self.stop_live_wallpaper(),
             Action::ChooseWallpaperFolder => self.pick_wallpaper_sources(crate::picker::WallpaperPick::Folders),
             Action::AddWallpaperFiles => self.pick_wallpaper_sources(crate::picker::WallpaperPick::Files),
             Action::OpenWallpaperAddMenu => {
@@ -6466,18 +6450,6 @@ impl App {
                             _ => self.mark_all_dirty(),
                         }
                     }
-                }
-            }
-            Action::FilterWallpapers(animated) => {
-                if let Some(gallery) = &mut self.launcher.gallery && (gallery.animated != animated || gallery.managing) {
-                    if gallery.managing {
-                        self.launcher.query = format!("{}wallpaper ", self.config.launcher.action_prefix);
-                    }
-                    gallery.animated = animated;
-                    gallery.managing = false;
-                    self.launcher.selected = 0;
-                    self.launcher.first = 0;
-                    self.refresh_launcher();
                 }
             }
             Action::ManageWallpaperSources(managing) => {
@@ -7390,16 +7362,7 @@ impl App {
                     self.engine_checked = Instant::now();
                     let folder = norbanner_shell::wallpaper::engine_showing();
                     if folder.is_some() != self.state.engine {
-                        // Nothing is played over it: the user is told.
-                        if folder.is_some() && self.state.live {
-                            self.tell(
-                                crate::modules::notice::Kind::Info,
-                                strings::word("wall_engine_took_over"),
-                                strings::word("wall_engine_took_over_body"),
-                            );
-                        }
                         self.engine_changed(folder);
-                        self.sync_live();
                     }
                 }
                 // The screen sample ages: take it again now and then, unless
@@ -7879,7 +7842,7 @@ impl App {
                     let next = self.state.wallpaper.as_ref().map_or(0, |(n, _)| n + 1);
                     self.drop_old_wallpaper();
                     // The new one fades in over the old one.
-                    let fades = self.config.appearance.anim() > 0.0 && !self.state.live;
+                    let fades = self.config.appearance.anim() > 0.0;
                     self.state.wallpaper_before =
                         self.state.wallpaper.take().map(|(n, old)| (n, old, now));
                     if !fades {
@@ -7890,7 +7853,6 @@ impl App {
                     self.rest_at = Some(now + REST_AFTER);
                     // The animated one it replaces can go now.
                     self.wall_reading = None;
-                    self.sync_live();
                     self.mark_desks_dirty();
                     if self.config.effective_material() != norbanner_config::SystemMaterial::Solid {
                         self.mark_all_dirty();
@@ -8229,7 +8191,6 @@ impl App {
             || self.screens.iter().any(|s| {
                 interactive_panel_visible(s, now) || s.animating(now)
             });
-        self.retire_wallpaper_if_idle(now, open);
         if open {
             self.rest_at = Some(now + REST_AFTER);
         } else if self.rest_at.is_some_and(|at| now >= at) {
@@ -8244,9 +8205,7 @@ impl App {
             let icons = self.state.icons.reclaim_launcher_idle(now);
             if icons != 0 { norbanner_shell::log::line(&format!("launcher idle cache: released {} KiB", icons / 1024)); }
             // Reclaim caches only without an active GPU video decoder.
-            if self.live.as_ref().is_none_or(crate::live_wallpaper::Live::safe_to_trim) {
-                self.gpu.rest();
-            }
+            self.gpu.rest();
             norbanner_shell::power::release_heap();
             // Observe real process usage after reclamation, not an artificial
             // working-set flush. A single line at the existing idle deadline.

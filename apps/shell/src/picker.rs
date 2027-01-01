@@ -31,7 +31,6 @@ pub fn program(owner: HWND, title: &str) -> Option<String> {
 pub enum WallpaperPick {
     Folders,
     Files,
-    PlayVideo,
 }
 
 /// An independent STA owns the entire dialog. Never disable or parent it
@@ -49,11 +48,7 @@ pub fn wallpapers(pick: WallpaperPick, title: &str) -> windows::core::Result<Vec
         } else {
             dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
                 pszName: w!("Wallpapers"),
-                pszSpec: if pick == WallpaperPick::PlayVideo {
-                    w!("*.gif;*.mp4;*.m4v;*.webm;*.mkv;*.mov;*.wmv;*.avi")
-                } else {
-                    w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.jxr;*.tif;*.tiff;*.jfif;*.gif;*.mp4;*.m4v;*.webm;*.mkv;*.mov;*.wmv;*.avi")
-                },
+                pszSpec: w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.jxr;*.tif;*.tiff;*.jfif"),
             }])?;
             if pick == WallpaperPick::Files {
                 FOS_FILEMUSTEXIST | FOS_ALLOWMULTISELECT
@@ -137,7 +132,7 @@ fn wallpaper_picker_native_close() {
             FindWindowW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SC_CLOSE, WM_SYSCOMMAND,
         },
     };
-    for pick in [WallpaperPick::Folders, WallpaperPick::Files, WallpaperPick::PlayVideo] {
+    for pick in [WallpaperPick::Folders, WallpaperPick::Files] {
         let title = format!("Mewons picker test {} {pick:?}", std::process::id());
         let caption = HSTRING::from(title.as_str());
         let (tx, rx) = mpsc::channel();

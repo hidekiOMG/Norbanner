@@ -169,8 +169,6 @@ export interface Config {
     glassFolders?: boolean;
     /** Show the files and shortcuts of the Desktop folder. */
     icons?: boolean;
-    /** The GIF or video that plays as the wallpaper; empty for none. */
-    liveWallpaper?: string;
     arrange?: "free" | "categories";
     widgets?: DeskWidget[];
     themes?: DeskTheme[];
@@ -209,14 +207,11 @@ export type Palette = Record<string, string>;
 export const loadConfig = () => invoke<Config>("get_config");
 export const defaultConfig = () => invoke<Config>("default_config");
 export const saveConfig = (patch: Patch<Config>) => invoke<Config>("set_config", { patch });
-/** `live`: the animated wallpaper, whose colours count while it plays. */
-export const schemePreview = (theme: Config["theme"], live: string) => invoke<Palette>("scheme_preview", { theme, live });
+export const schemePreview = (theme: Config["theme"]) => invoke<Palette>("scheme_preview", { theme });
 /** Windows' open dialog for an image; the path, or null when cancelled. */
 export const pickLogo = (filter: string) => invoke<string | null>("pick_logo", { filter });
-/** A picture, GIF or video for the wallpaper, and whether it moves (the shell
- * plays those; Windows shows the others). */
-export const pickWallpaper = (filter: string) => invoke<{ path: string; moves: boolean } | null>("pick_wallpaper", { filter });
-export const pickAnimation = (filter: string) => invoke<string | null>("pick_animation", { filter });
+/** A static image selected from disk. */
+export const pickWallpaper = (filter: string) => invoke<{ path: string } | null>("pick_wallpaper", { filter });
 export const pickFolder = () => invoke<string | null>("pick_folder");
 /** The folder `>wallpaper` lists: the chosen one, one that is gone, or the
  * user's pictures while none is chosen. */

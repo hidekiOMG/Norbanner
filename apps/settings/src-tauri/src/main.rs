@@ -185,7 +185,6 @@ fn open_animation_settings() -> Result<(), String> {
 #[tauri::command]
 async fn scheme_preview(
     theme: norbanner_config::ThemeConfig,
-    live: String,
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use norbanner_config::{Mode, SchemeSource};
@@ -193,7 +192,7 @@ async fn scheme_preview(
         // SAFETY: COM for this blocking worker thread only.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let source = match theme.source {
-            SchemeSource::Wallpaper => norbanner_shell::wallpaper::visible(&live)
+            SchemeSource::Wallpaper => norbanner_shell::wallpaper::visible()
                 .iter()
                 .find_map(|path| norbanner_shell::wallpaper::pixels(path))
                 .and_then(|pixels| norbanner_theme::source_from_pixels(&pixels)),
@@ -403,8 +402,7 @@ async fn wallpaper_preview() -> Option<String> {
         use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
         // SAFETY: COM for this blocking worker thread only.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let live = get_config().unwrap_or_default().desktop.live_wallpaper;
-        let image = norbanner_shell::wallpaper::visible(&live)
+        let image = norbanner_shell::wallpaper::visible()
             .iter()
             .find_map(|path| norbanner_shell::wallpaper::preview(path, 384))?;
         let mut rgba = image.bgra;
@@ -471,41 +469,25 @@ async fn pick_logo(window: tauri::WebviewWindow, filter: String) -> Option<Strin
         .flatten()
 }
 
-/// A wallpaper picked from disk: the shell plays the ones that move, Windows
-/// shows the others.
+/// A static wallpaper picked from disk.
 #[derive(Serialize)]
 struct PickedWallpaper {
     path: String,
-    moves: bool,
 }
 
-const ANIMATIONS: &str = "*.gif;*.mp4;*.m4v;*.webm;*.mkv;*.mov;*.wmv;*.avi";
 
 #[tauri::command]
 async fn pick_wallpaper(window: tauri::WebviewWindow, filter: String) -> Result<Option<PickedWallpaper>, String> {
-    let patterns = format!("*.jpg;*.jpeg;*.jfif;*.png;*.bmp;*.webp;{ANIMATIONS}");
+    let patterns = "*.jpg;*.jpeg;*.jfif;*.png;*.bmp;*.webp;*.jxr;*.tif;*.tiff".to_owned();
     let Some(path) = pick(window, Some((filter, patterns))).await else { return Ok(None); };
     let file = Path::new(&path);
-    let Some(kind) = norbanner_shell::wallpaper::media(file) else {
+    if norbanner_shell::wallpaper::media(file).is_none() {
         return Err("The selected wallpaper is unsupported.".into());
-    };
+    }
     if !std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() > 0) {
         return Err("The selected wallpaper is missing or empty.".into());
     }
-    Ok(Some(PickedWallpaper { path, moves: kind.moves() }))
-}
-
-#[tauri::command]
-async fn pick_animation(window: tauri::WebviewWindow, filter: String) -> Result<Option<String>, String> {
-    let Some(path) = pick(window, Some((filter, ANIMATIONS.into()))).await else {
-        return Ok(None);
-    };
-    let file = Path::new(&path);
-    if !norbanner_shell::wallpaper::media(file).is_some_and(norbanner_shell::wallpaper::Media::moves)
-        || !std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() > 0) {
-        return Err("The selected animation is missing, empty or unsupported.".into());
-    }
-    Ok(Some(path))
+    Ok(Some(PickedWallpaper { path }))
 }
 
 #[tauri::command]
@@ -917,7 +899,6 @@ fn main() {
             wallpaper_picture,
             pick_logo,
             pick_wallpaper,
-            pick_animation,
             pick_folder,
             wallpaper_folder,
             logo_preview,

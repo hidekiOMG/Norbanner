@@ -2,7 +2,7 @@
 
 /** Launcher commands that can have a shortcut, in the order they show. */
 export const SHORTCUT_COMMANDS = [
-  "wallpaper", "next", "live", "still", "walls",
+  "wallpaper", "next", "walls",
   "dark", "light", "variant", "neon", "glass",
   "widgets", "icons", "folder",
   "calc", "keyboard", "screenshot", "dashboard", "tasks", "settings",

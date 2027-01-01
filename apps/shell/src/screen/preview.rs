@@ -895,9 +895,7 @@ fn control_centre() -> Result<()> {
     Ok(())
 }
 
-/// The desktop as its layer draws it, with folders and, when `NORBANNER_LIVE`
-/// names a GIF or a video, that playing behind everything: written as
-/// `desktop.bgra`.
+/// The desktop as its layer draws it with folders.
 #[test]
 #[ignore = "writes a picture; needs a GPU and NORBANNER_PREVIEW"]
 fn desktop() -> Result<()> {
@@ -922,16 +920,6 @@ fn desktop() -> Result<()> {
         anyhow::bail!("wall.png is needed");
     };
     let (w, h) = (wall.width as i32, wall.height as i32);
-    let mut live = std::env::var("NORBANNER_LIVE")
-        .ok()
-        .and_then(|path| crate::live_wallpaper::Live::open(&path, w as u32, &gpu));
-    if let Some(live) = &mut live {
-        let began = Instant::now();
-        while !live.shown() && began.elapsed() < Duration::from_secs(5) {
-            live.advance(&gpu, Instant::now());
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
     let mut blurred = crate::backdrop::shrink(&wall, 360);
     crate::backdrop::blur(&mut blurred, 12);
     let source = norbanner_theme::source_from_pixels(&wallpaper::pixels_of(&wall)).unwrap_or(0);
@@ -939,15 +927,6 @@ fn desktop() -> Result<()> {
         clock: Clock::now(),
         wallpaper: Some((1, Arc::new(wall))),
         backdrop: Some((1, Arc::new(blurred))),
-        live: live
-            .as_ref()
-            .is_some_and(crate::live_wallpaper::Live::shown),
-        notice: Some(crate::modules::notice::Notice {
-            kind: crate::modules::notice::Kind::Failed,
-            title: crate::strings::word("wall_live_failed").into(),
-            body: crate::strings::word("wall_live_failed_body").into(),
-            at: Instant::now(),
-        }),
         ..Default::default()
     };
     let palette = Theme::from_source(source, true, Variant::Fidelity).palette;
@@ -976,9 +955,6 @@ fn desktop() -> Result<()> {
     let mut hits = Vec::new();
     let bounds = Rect::new(0.0, 0.0, w as f32, h as f32);
     gpu.frame_clear(&mut screen.surface, 96.0, |p| {
-        if let Some(live) = &live {
-            live.paint(p, bounds);
-        }
         let mut ui = Ui {
             p,
             pal: &palette,
