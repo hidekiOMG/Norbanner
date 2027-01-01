@@ -914,9 +914,23 @@ pub(crate) struct JumpPaint {
 impl JumpPaint {
     pub(crate) fn draw(self, p: &mut crate::render::paint::Painter) {
         let (cx, cy) = self.pose.rect.center();
-        p.push_scale_xy(self.pose.sx, self.pose.sy, cx, cy);
-        p.image_fit(self.key, &self.image, self.pose.rect);
-        p.pop_transform();
+        // Keep the original cached/tinted artwork, and rotate around its
+        // actual centre (not the hat's upper tip). No off-screen bitmap.
+        if self.pose.shadow > 0.0 {
+            let size = self.pose.rect.w.max(self.pose.rect.h);
+            p.faded(self.pose.shadow, |p| {
+                p.radial(cx, cy + size*0.055, size*0.60, &[
+                    (0.0, Color::rgba(0.09,0.035,0.16,0.25)),
+                    (0.60, Color::rgba(0.09,0.035,0.16,0.16)),
+                    (1.0, Color::rgba(0.09,0.035,0.16,0.0)),
+                ]);
+            });
+        }
+        p.rotated(self.pose.degrees, cx, cy, |p| {
+            p.push_scale_xy(self.pose.sx, self.pose.sy, cx, cy);
+            p.image_fit(self.key, &self.image, self.pose.rect);
+            p.pop_transform();
+        });
     }
 }
 

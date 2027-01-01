@@ -39,7 +39,7 @@ pub fn mark_welcome_seen(config: &Path) {
     }
 }
 
-const HABITUAL_DURATION: f32 = 0.95;
+const HABITUAL_DURATION: f32 = 1.08;
 const FAREWELL_DURATION: f32 = 1.25;
 
 impl Overlay {
@@ -176,6 +176,8 @@ pub(crate) struct JumpPose {
     pub rect: Rect,
     pub sx: f32,
     pub sy: f32,
+    pub degrees: f32,
+    pub shadow: f32,
 }
 
 pub(crate) fn fully_inside(rect: Rect, bounds: Rect) -> bool {
@@ -184,45 +186,98 @@ pub(crate) fn fully_inside(rect: Rect, bounds: Rect) -> bool {
         && rect.bottom() <= bounds.bottom() + 0.01
 }
 
+/// Smooth interpolation between the approved millisecond keyframes.
+fn jump_key(t: f32, keys: &[(f32, f32)]) -> f32 {
+    for pair in keys.windows(2) {
+        let (start, from) = pair[0];
+        let (end, to) = pair[1];
+        if t <= end {
+            return mix(from, to, ramp(t, start, end));
+        }
+    }
+    keys.last().map_or(0.0, |&(_, value)| value)
+}
+
+/// The on-screen trajectory is the approved 1.08-second preview: enter from
+/// the monitor's lower edge, grow to the original near-bar apex, turn around
+/// the artwork's own centre, return to the measured button, and rebound once.
+/// The entire pose is analytic; no frame buffers, video or extra process.
 pub(crate) fn jump_pose(anchor: Rect, bounds: Rect, side: norbanner_config::Side, t: f32) -> JumpPose {
     use norbanner_config::Side;
-    let t = t.clamp(0.0, 1.0);
-    // Keep the exact fitted logo at the two endpoints. Anticipation, a single
-    // arcing hop, then a tiny squash/rebound are all driven by wall time.
-    if t <= 0.0 || t >= 1.0 {
-        return JumpPose { rect: anchor, sx: 1.0, sy: 1.0 };
+    if t >= 1.0 {
+        return JumpPose { rect: anchor, sx: 1.0, sy: 1.0, degrees: 0.0, shadow: 0.0 };
     }
+    let t = t.clamp(0.0, 1.0) * 1080.0;
     let (ox, oy) = anchor.center();
-    let hop = ((t - 0.08) / 0.74).clamp(0.0, 1.0);
-    let arc = if hop <= 0.0 || hop >= 1.0 { 0.0 } else { (PI * hop).sin() };
-    let rebound = beat(t, 0.82, 0.98);
-    let squeeze = beat(t, 0.0, 0.08) * 0.14 + beat(t, 0.79, 0.91) * 0.13;
-    let stretch = beat(t, 0.08, 0.30) * 0.10;
-    let normal = 1.0 - squeeze + stretch;
-    let across = 1.0 / normal.sqrt();
-    let (sx, sy) = match side {
-        Side::Top | Side::Bottom => (across, normal),
-        Side::Left | Side::Right => (normal, across),
-    };
     let size = anchor.w.max(anchor.h).max(1.0);
-    let span = bounds.w.min(bounds.h);
+    let span = bounds.w.min(bounds.h).max(1.0);
+    // These are the original startup jump's scale and distance limits.
     let max_scale = (span * 0.23 / size).clamp(1.0, 3.2);
-    let scale = 1.0 + (max_scale - 1.0) * arc + 0.08 * rebound;
-    let (w, h) = (anchor.w * scale, anchor.h * scale);
-    let travel = (span * 0.22).min(size * 5.5) * arc + size * 0.11 * rebound;
-    let (dx, dy) = match side {
-        Side::Left => (travel, 0.0),
-        Side::Right => (-travel, 0.0),
-        Side::Top => (0.0, travel),
-        Side::Bottom => (0.0, -travel),
+    let peak = size * max_scale;
+    let travel = (span * 0.22).min(size * 5.5);
+    let (ax, ay) = match side {
+        Side::Left => (ox + travel, oy),
+        Side::Right => (ox - travel, oy),
+        Side::Top => (ox, oy + travel),
+        Side::Bottom => (ox, oy - travel),
     };
     let keep_inside = |v: f32, start: f32, span: f32, half: f32| {
         if half * 2.0 >= span { start + span * 0.5 }
         else { v.clamp(start + half, start + span - half) }
     };
-    let cx = keep_inside(ox + dx, bounds.x, bounds.w, w * sx * 0.5);
-    let cy = keep_inside(oy + dy, bounds.y, bounds.h, h * sy * 0.5);
-    JumpPose { rect: Rect::new(cx - w * 0.5, cy - h * 0.5, w, h), sx, sy }
+    // Keep the rotating apex clear of edges even on narrow displays or
+    // when the logo is next to a corner. No horizontal drift on the ordinary
+    // bottom bar. The entry is still from the monitor's lower edge for every side.
+    let half_safe = peak * 0.66;
+    let ax = keep_inside(ax, bounds.x, bounds.w, half_safe);
+    let ay = keep_inside(ay, bounds.y, bounds.h, half_safe);
+    // Scale the small overshoots by the real icon size instead of DPI pixels.
+    let q = size / 24.0;
+    let (cx, cy, scale, sx, sy, degrees, shadow) = if t < 260.0 {
+        let u = t / 260.0;
+        let p = 1.0 - (1.0 - u).powi(2);
+        let y = mix(bounds.bottom() + peak * 0.20 + 4.0*q, ay, p);
+        (ax, y, max_scale * mix(0.40, 1.0, p),
+            1.0 - 0.055*(PI*u).sin(), 1.0 + 0.09*(PI*u).sin(),
+            mix(0.0, -14.0, ramp(u, 0.0, 1.0)), p)
+    } else if t < 620.0 {
+        (ax, ay + q*jump_key(t, &[(260.0,0.0),(320.0,4.0),(420.0,-3.0),(515.0,2.0),(620.0,0.0)]),
+            max_scale*jump_key(t, &[(260.0,1.0),(340.0,1.025),(420.0,0.995),(515.0,1.006),(620.0,1.0)]),
+            jump_key(t, &[(260.0,1.0),(320.0,1.045),(400.0,0.98),(490.0,1.025),(550.0,1.0),(620.0,1.0)]),
+            jump_key(t, &[(260.0,1.0),(320.0,0.955),(400.0,1.02),(490.0,0.975),(550.0,1.0),(620.0,1.0)]),
+            jump_key(t, &[(260.0,-14.0),(350.0,14.0),(450.0,-8.5),(535.0,4.0),(620.0,0.0)]), 1.0)
+    } else if t < 900.0 {
+        let u = (t-620.0)/280.0;
+        let p = ramp(t, 620.0, 900.0);
+        (mix(ax, ox, p), mix(ay, oy, p), mix(max_scale, 1.0, p),
+            1.0 - 0.02*(PI*u).sin(), 1.0 + 0.05*(PI*u).sin(), 0.0, 1.0-p)
+    } else {
+        // A single small 5.5px-equivalent bounce, in the direction away
+        // from the actual bar; the bottom bar matches the approved preview.
+        let bounce = q*jump_key(t, &[(900.0,0.0),(925.0,2.0),(978.0,-5.5),(1042.0,0.8),(1080.0,0.0)]);
+        let (dx,dy) = match side {
+            Side::Bottom => (0.0,bounce), Side::Top => (0.0,-bounce),
+            Side::Left => (-bounce,0.0), Side::Right => (bounce,0.0),
+        };
+        let across = jump_key(t, &[(900.0,1.0),(925.0,1.16),(978.0,0.97),(1042.0,1.04),(1080.0,1.0)]);
+        let normal = jump_key(t, &[(900.0,1.0),(925.0,0.83),(978.0,1.06),(1042.0,0.96),(1080.0,1.0)]);
+        let (sx,sy) = match side {
+            Side::Top | Side::Bottom => (across,normal), Side::Left | Side::Right => (normal,across),
+        };
+        (ox+dx, oy+dy,
+            jump_key(t, &[(900.0,1.0),(925.0,0.99),(978.0,1.04),(1042.0,0.995),(1080.0,1.0)]),
+            sx, sy, 0.0, 0.0)
+    };
+    let (w,h) = (anchor.w * scale, anchor.h * scale);
+    // Match the draw order (scale then rotate), and clamp the rotated
+    // footprint. Only the deliberate rising entrance may be below the screen.
+    let (sin,cos) = degrees.to_radians().sin_cos();
+    let hw = (w*sx*cos.abs() + h*sy*sin.abs()) * 0.5;
+    let hh = (w*sx*sin.abs() + h*sy*cos.abs()) * 0.5;
+    let cx = keep_inside(cx, bounds.x, bounds.w, hw);
+    let cy = if t < 260.0 { cy.max(bounds.y + hh) }
+        else { keep_inside(cy, bounds.y, bounds.h, hh) };
+    JumpPose { rect: Rect::new(cx-w*0.5, cy-h*0.5, w,h), sx,sy,degrees,shadow }
 }
 
 fn rgba(r:f32,g:f32,b:f32,a:f32)->Color { Color::rgba(r,g,b,a) }
@@ -492,36 +547,55 @@ mod tests {
     #[test]
     fn startup_jump_lands_exactly_and_stays_inside_each_edge() {
         use norbanner_config::Side;
-        for bounds in [Rect::new(0.0, 0.0, 1366.0, 768.0),
-            Rect::new(0.0, 0.0, 640.0, 360.0), Rect::new(0.0, 0.0, 480.0, 800.0)] {
-            for size in [22.0, 36.0, 52.0] {
+        for bounds in [Rect::new(0.0,0.0,1366.0,768.0),
+            Rect::new(0.0,0.0,640.0,360.0), Rect::new(0.0,0.0,480.0,800.0),
+            Rect::new(-1200.0,-300.0,1200.0,675.0)] {
+            for size in [22.0,36.0,52.0] {
                 for (side, anchor) in [
-                    (Side::Left, Rect::new(4.0, 5.0, size, size)),
-                    (Side::Right, Rect::new(bounds.w-size-4.0, 5.0, size, size)),
-                    (Side::Top, Rect::new(4.0, 5.0, size, size)),
-                    (Side::Bottom, Rect::new(4.0, bounds.h-size-5.0, size, size)),
+                    (Side::Left, Rect::new(bounds.x+4.0,bounds.y+5.0,size,size)),
+                    (Side::Right, Rect::new(bounds.right()-size-4.0,bounds.y+5.0,size,size)),
+                    (Side::Top, Rect::new(bounds.x+4.0,bounds.y+5.0,size,size)),
+                    (Side::Bottom, Rect::new(bounds.x+4.0,bounds.bottom()-size-5.0,size,size)),
                 ] {
-                    for end in [0.0, 1.0] {
-                        let p = jump_pose(anchor, bounds, side, end);
-                        assert_eq!((p.rect.x, p.rect.y, p.rect.w, p.rect.h, p.sx, p.sy),
-                            (anchor.x, anchor.y, anchor.w, anchor.h, 1.0, 1.0));
-                    }
-                    let mid = jump_pose(anchor, bounds, side, 0.45);
+                    let begin = jump_pose(anchor,bounds,side,0.0);
+                    assert!(begin.rect.y >= bounds.bottom());
+                    let end = jump_pose(anchor,bounds,side,1.0);
+                    assert_eq!((end.rect.x,end.rect.y,end.rect.w,end.rect.h,end.sx,end.sy,end.degrees),
+                        (anchor.x,anchor.y,anchor.w,anchor.h,1.0,1.0,0.0));
+                    let mid = jump_pose(anchor,bounds,side,0.45);
                     assert!(mid.rect.w > anchor.w);
-                    let (x, y) = mid.rect.center();
-                    let (ox, oy) = anchor.center();
-                    assert!(match side { Side::Left => x > ox, Side::Right => x < ox,
-                        Side::Top => y > oy, Side::Bottom => y < oy });
-                    for step in 0..=100 {
-                        let p = jump_pose(anchor, bounds, side, step as f32 / 100.0);
-                        let (x, y) = p.rect.center();
-                        let w = p.rect.w * p.sx;
-                        let h = p.rect.h * p.sy;
-                        assert!(fully_inside(Rect::new(x-w/2.0, y-h/2.0, w, h), bounds));
+                    for step in 0..=216 {
+                        let p = jump_pose(anchor,bounds,side,step as f32/216.0);
+                        let (x,y) = p.rect.center();
+                        let (sin,cos) = p.degrees.to_radians().sin_cos();
+                        let w = p.rect.w*p.sx*cos.abs()+p.rect.h*p.sy*sin.abs();
+                        let h = p.rect.w*p.sx*sin.abs()+p.rect.h*p.sy*cos.abs();
+                        let rect = Rect::new(x-w/2.0,y-h/2.0,w,h);
+                        assert!(rect.x>=bounds.x-0.01 && rect.right()<=bounds.right()+0.01);
+                        assert!(rect.y>=bounds.y-0.01);
+                        if step>=52 { assert!(fully_inside(rect,bounds)); }
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn startup_jump_matches_approved_bottom_bar_keyframes() {
+        use norbanner_config::Side;
+        let b = Rect::new(0.0,0.0,720.0,405.0);
+        let a = Rect::new(168.0,372.0,24.0,24.0);
+        let at = |ms| jump_pose(a,b,Side::Bottom,ms/1080.0);
+        let rise = at(260.0);
+        assert!((rise.rect.center().0-180.0).abs()<0.01);
+        assert!((rise.rect.center().1-294.9).abs()<0.01);
+        assert!((rise.rect.w-76.8).abs()<0.01);
+        assert!((rise.degrees+14.0).abs()<0.01);
+        assert!((at(350.0).degrees-14.0).abs()<0.01);
+        assert!((at(450.0).degrees+8.5).abs()<0.01);
+        assert!(at(978.0).rect.center().1 < a.center().1-5.0);
+        assert_eq!(at(1080.0).degrees,0.0);
+        assert!((HABITUAL_DURATION-1.08).abs()<0.001);
     }
     #[test]
     fn pop_rebounds_and_settles() {
