@@ -141,6 +141,8 @@ pub enum ShellTarget<'a> {
 pub enum ShellChoice {
     /// Dismissed, or a Windows command that ran by itself.
     Done,
+    /// An explicit native New/Paste command successfully invoked.
+    Created,
     /// One of our own entries.
     Ours(u32),
     /// "Rename": the caller handles it.
@@ -216,6 +218,7 @@ pub fn show_shell(
         let mut items = nodes(ours, OURS);
         let windows_menu = CreatePopupMenu().ok();
         let mut new_submenu = None;
+        let mut new_ids = Vec::new();
         if let (Some(shell), Some(menu)) = (&shell, windows_menu) {
             let flags = if can_rename {
                 CMF_NORMAL | CMF_CANRENAME
@@ -272,6 +275,7 @@ pub fn show_shell(
                 });
                 let mut rows = read(HMENU(sub as *mut _));
                 if Some(sub) == new_submenu {
+                    new_ids.extend(rows.iter().filter(|row| row.id > 0 && row.id < OURS).map(|row| row.id));
                     for row in rows.iter_mut().filter(|row| !row.separator) {
                         let missing = row.image.as_ref().is_none_or(|image| image.bgra.chunks_exact(4)
                             .all(|px| px[3] == 0 || px[..3] == [0, 0, 0]));
@@ -288,7 +292,11 @@ pub fn show_shell(
         let result = match (chosen, &shell) {
             (None, _) | (Some(0), _) => ShellChoice::Done,
             (Some(id), _) if id >= OURS => ShellChoice::Ours(id - OURS),
-            (Some(id), Some(shell)) => invoke(shell, owner, id - 1, POINT { x, y }),
+            (Some(id), Some(shell)) => {
+                let created = matches!(target, ShellTarget::Background)
+                    && (new_ids.contains(&id) || command_verb(shell, (id - 1) as usize).as_deref() == Some("paste"));
+                invoke(shell, owner, id - 1, POINT { x, y }, created)
+            },
             (Some(_), None) => ShellChoice::Done,
         };
         if let Some(menu) = windows_menu {
@@ -351,7 +359,7 @@ unsafe fn command_verb(shell: &IContextMenu, command: usize) -> Option<String> {
 }
 
 /// Runs a Windows command (its offset in the shell's menu).
-unsafe fn invoke(shell: &IContextMenu, owner: HWND, command: u32, at: POINT) -> ShellChoice {
+unsafe fn invoke(shell: &IContextMenu, owner: HWND, command: u32, at: POINT, created: bool) -> ShellChoice {
     let command = command as usize;
     // SAFETY: This command is from the active Windows shell menu.
     unsafe {
@@ -369,7 +377,9 @@ unsafe fn invoke(shell: &IContextMenu, owner: HWND, command: u32, at: POINT) -> 
             ptInvoke: at,
             ..Default::default()
         };
-        let _ = shell.InvokeCommand((&raw const info).cast());
+        if shell.InvokeCommand((&raw const info).cast()).is_ok() && created {
+            return ShellChoice::Created;
+        }
     }
     ShellChoice::Done
 }

@@ -3541,6 +3541,7 @@ impl App {
             }
             // The desktop is the shell's to keep (widgets, icon places).
             saved.desktop.widgets.clone_from(&config.desktop.widgets);
+            saved.desktop.pinned_apps.clone_from(&config.desktop.pinned_apps);
             saved.desktop.fences.clone_from(&config.desktop.fences);
             // Each arrangement of screens keeps its widgets; this one's are
             // always the current ones.
@@ -3571,6 +3572,7 @@ impl App {
                 needs_reload = saved != config;
                 norbanner_config::apply_shell_shared_preferences(&mut self.config, &before, &config);
                 self.config.desktop.widgets = saved.desktop.widgets;
+                self.config.desktop.pinned_apps = saved.desktop.pinned_apps;
                 self.config.desktop.fences = saved.desktop.fences;
                 self.config.desktop.layouts = saved.desktop.layouts;
                 self.config.desktop.layout_key = saved.desktop.layout_key;
@@ -3588,6 +3590,7 @@ impl App {
                 self.config.launcher.settings_seen = config.launcher.settings_seen;
                 self.config.paths = config.paths;
                 self.config.desktop.widgets = config.desktop.widgets;
+                self.config.desktop.pinned_apps = config.desktop.pinned_apps;
                 self.config.desktop.icon_cells = config.desktop.icon_cells;
                 self.config.desktop.layouts = config.desktop.layouts;
                 self.config.desktop.layout_key = config.desktop.layout_key;
@@ -4029,6 +4032,7 @@ impl App {
         const CLOSE: u32 = 3;
         const END: u32 = 5;
         const BRING: u32 = 6;
+        const DESKTOP_PIN: u32 = 7;
         let screen = &self.screens[i];
         if screen.launcher.wanted && self.launcher.repair.is_some() {
             return;
@@ -4172,6 +4176,8 @@ impl App {
             .iter()
             .any(|p| p.id.eq_ignore_ascii_case(&app_id) || p.owns(&app_id));
         let s = strings::text();
+        let desktop_pin_label = strings::word(if self.config.desktop.pinned_apps.iter()
+            .any(|p| p.id.eq_ignore_ascii_case(&app_id)) { "unpin_desktop" } else { "pin_desktop" });
         if from_launcher {
             // The Start menu's menu: Windows' own commands for the app,
             // with ours above them (run as administrator, pin).
@@ -4185,6 +4191,7 @@ impl App {
                     s.pin_to_bar.to_string()
                 },
             )];
+            ours.push(Entry::Icon(DESKTOP_PIN, desktop_pin_label.into(), crate::icons::APPS));
             // `runas` works on a file: packaged (Store) apps have none behind
             // their id, so the entry would only fail.
             if can_run_as_admin(&app_id) {
@@ -4204,6 +4211,7 @@ impl App {
                 false,
             );
             match chosen {
+                ShellChoice::Ours(DESKTOP_PIN) => self.toggle_desktop_pin(&app_id),
                 ShellChoice::Ours(RUN_AS_ADMIN) => self.perform(Action::LaunchAsAdmin(app_id)),
                 ShellChoice::Ours(PIN) => self.perform(Action::TogglePin(app_id)),
                 ShellChoice::Ours(n) if n >= FOLDER_ITEMS => {
@@ -4222,6 +4230,7 @@ impl App {
                 s.pin_to_bar
             },
         ))];
+        items.push(Some((DESKTOP_PIN, desktop_pin_label)));
         if !windows.is_empty() || !elsewhere.is_empty() {
             items.push(Some((NEW, s.new_window)));
         }
@@ -4278,6 +4287,7 @@ impl App {
         let chosen = crate::menu::show(self.menu_ctx(), owner, left + x, top + y, &items);
         match chosen {
             Some(PIN) => self.perform(Action::TogglePin(app_id)),
+            Some(DESKTOP_PIN) => self.toggle_desktop_pin(&app_id),
             Some(n) if n >= FOLDER_ITEMS => {
                 self.toggle_in_folder((n - FOLDER_ITEMS) as usize, &app_id);
             }
@@ -9113,7 +9123,7 @@ impl App {
                 self.tray_host = crate::tray_host::TrayHost::start();
             }
         }
-        crate::desktop::hide_windows_icons(!self.desks.is_empty() && self.config.desktop.icons);
+        crate::desktop::hide_windows_icons(!self.desks.is_empty() && (self.config.desktop.icons || self.config.desktop.clean_native_icons));
         self.reserve_space();
         self.refresh_desktop_dock();
         norbanner_shell::log::line(&format!("startup timing: safe desktop takeover {} ms",

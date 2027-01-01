@@ -1,7 +1,7 @@
-name: Mewon's 0.2.10 - Startup mascot bounce
+name: Mewon's 0.2.10 - Minimal desktop and virtual pins
 on:
   push:
-    branches: [mewons-startup-bounce-0.2.10]
+    branches: [mewons-clean-desktop-0.2.10]
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,6 +36,8 @@ jobs:
         run: |
           ./scripts/Test-MewonsSettingsTestInstaller.ps1
           ./scripts/Test-MewonsVisualPolishInstaller.ps1
+      - name: Test clean first-run layout and persisted virtual pins
+        run: cargo test --locked --release -p norbanner-config mewons_first_run
       - name: Test shared preferences, gallery navigation, sources and lyrics material
         run: |
           cargo test --locked --release -p norbanner-config global_material
@@ -142,7 +144,7 @@ jobs:
         id: package
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Startup-Bounce
+          name: Mewons-0.2.10-Clean-Desktop
           path: portable/
           if-no-files-found: error
           retention-days: 14
@@ -176,7 +178,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Startup-Bounce-Verification
+          name: Mewons-Clean-Desktop-Verification
           path: |
             antivirus-report/
             antivirus-exact/

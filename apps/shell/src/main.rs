@@ -135,6 +135,13 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Some("--recover") => return guard::recover_existing(),
+        Some("--apply-mewons-layout") => {
+            norbanner_config::update(&norbanner_config::default_path(), |mut config| {
+                config.apply_mewons_layout();
+                config
+            })?;
+            return Ok(());
+        }
         Some("--quit") => {
             shell_link::send("quit");
             return Ok(());
@@ -301,3 +308,4 @@ fn run(recovered: Option<u32>) -> Result<()> {
     norbanner_shell::log::flush();
     Ok(())
 }
+

@@ -169,6 +169,8 @@ export interface Config {
     glassFolders?: boolean;
     /** Show the files and shortcuts of the Desktop folder. */
     icons?: boolean;
+    cleanNativeIcons?: boolean;
+    pinnedApps?: { id: string; name: string }[];
     /** The GIF or video that plays as the wallpaper; empty for none. */
     liveWallpaper?: string;
     arrange?: "free" | "categories";

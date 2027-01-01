@@ -447,6 +447,10 @@ pub fn word(key: &str) -> &str {
 
 /// English, Spanish, French, Portuguese.
 const WORDS: &[(&str, [&str; 4])] = &[
+    ("show_windows_desktop_icons", ["Show Windows desktop icons", "Mostrar iconos del escritorio de Windows", "Afficher les icônes du bureau Windows", "Mostrar ícones da área de trabalho do Windows"]),
+    ("pin_desktop", ["Pin to Mewon's desktop", "Fijar en el escritorio de Mewon's", "Épingler au bureau de Mewon's", "Fixar na área de trabalho do Mewon's"]),
+    ("unpin_desktop", ["Unpin from Mewon's desktop", "Quitar del escritorio de Mewon's", "Détacher du bureau de Mewon's", "Remover da área de trabalho do Mewon's"]),
+    ("open_virtual_app", ["Open", "Abrir", "Ouvrir", "Abrir"]),
     ("background_auto", ["Automatic (theme)", "Automático (tema)", "Automatique (thème)", "Automático (tema)"]),
     ("wall_manage", ["Manage", "Administrar", "Gérer", "Gerenciar"]),
     ("wall_add", ["Add wallpapers", "Añadir fondos", "Ajouter des fonds", "Adicionar fundos"]),
