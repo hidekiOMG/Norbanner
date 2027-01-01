@@ -585,7 +585,7 @@ mod tests {
         use norbanner_config::Side;
         let b = Rect::new(0.0,0.0,720.0,405.0);
         let a = Rect::new(168.0,372.0,24.0,24.0);
-        let at = |ms| jump_pose(a,b,Side::Bottom,ms/1080.0);
+        let at = |ms: f32| jump_pose(a,b,Side::Bottom,ms/1080.0);
         let rise = at(260.0);
         assert!((rise.rect.center().0-180.0).abs()<0.01);
         assert!((rise.rect.center().1-294.9).abs()<0.01);
