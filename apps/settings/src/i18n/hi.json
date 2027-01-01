@@ -39,7 +39,7 @@
   "transparency": "पारदर्शिता",
   "wallpaperGalleryTitle": "वॉलपेपर",
   "wallpaperGalleryHint": "शेल के रंग चुने गए वॉलपेपर के अनुसार बदलते हैं।",
-  "wallpaperEngineHint": "वॉलपेपर इंजन अपना वॉलपेपर दिखा रहा है: यह उसके नीचे Windows का बैकग्राउंड बदलता है।",
+  "wallpaperEngineHint": "किसी अन्य ऐप का वॉलपेपर दिखाई दे रहा है। यहाँ के बदलाव नीचे के Windows बैकग्राउंड पर लागू होंगे।",
   "wallpaperOff": "वॉलपेपर बंद करें",
   "wallpaperApplyLabel": "{name} को वॉलपेपर बनाएँ",
   "wallpaperApplying": "लागू हो रहा है…",

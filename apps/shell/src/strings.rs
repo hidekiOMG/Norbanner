@@ -1997,10 +1997,10 @@ const WORDS: &[(&str, [&str; 4])] = &[
     (
         "wall_engine",
         [
-            "Wallpaper Engine controls the wallpaper",
-            "Wallpaper Engine controla el fondo",
-            "Wallpaper Engine gère le fond",
-            "O Wallpaper Engine controla o papel de parede",
+            "Another application controls the wallpaper",
+            "Otra aplicación controla el fondo",
+            "Une autre application gère le fond",
+            "Outro aplicativo controla o papel de parede",
         ],
     ),
     ("cmd_done", ["Done", "Listo", "Terminé", "Pronto"]),

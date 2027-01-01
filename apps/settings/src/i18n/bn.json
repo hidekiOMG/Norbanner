@@ -39,7 +39,7 @@
   "transparency": "স্বচ্ছতা",
   "wallpaperGalleryTitle": "ওয়ালপেপার",
   "wallpaperGalleryHint": "শেলের রঙ বেছে নেওয়া ওয়ালপেপার অনুসরণ করে।",
-  "wallpaperEngineHint": "Wallpaper Engine নিজের ওয়ালপেপার দেখাচ্ছে: এটি তার নিচে Windows-এর ব্যাকগ্রাউন্ড বদলায়।",
+  "wallpaperEngineHint": "অন্য অ্যাপের ওয়ালপেপার দৃশ্যমান। এখানে পরিবর্তন নিচের Windows ব্যাকগ্রাউন্ডে প্রযোজ্য।",
   "wallpaperOff": "ওয়ালপেপার বন্ধ করুন",
   "wallpaperApplyLabel": "{name} ওয়ালপেপার করুন",
   "wallpaperApplying": "প্রয়োগ হচ্ছে…",

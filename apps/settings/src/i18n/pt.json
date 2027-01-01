@@ -39,7 +39,7 @@
   "transparency": "Transparência",
   "wallpaperGalleryTitle": "Papéis de parede",
   "wallpaperGalleryHint": "As cores da shell seguem o fundo escolhido.",
-  "wallpaperEngineHint": "O Wallpaper Engine mostra o seu próprio papel de parede: isto muda o fundo do Windows por baixo.",
+  "wallpaperEngineHint": "Um papel de parede externo está visível. As alterações aqui afetam o fundo do Windows por baixo.",
   "wallpaperOff": "Desligar o papel de parede",
   "wallpaperApplyLabel": "Usar {name} como fundo",
   "wallpaperApplying": "Aplicando…",

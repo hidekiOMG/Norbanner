@@ -39,7 +39,7 @@
   "transparency": "Transparence",
   "wallpaperGalleryTitle": "Fonds d'écran",
   "wallpaperGalleryHint": "Les couleurs du shell suivent le fond choisi.",
-  "wallpaperEngineHint": "Wallpaper Engine affiche son propre fond : ceci change le fond de Windows en dessous.",
+  "wallpaperEngineHint": "Un fond externe est visible. Ces changements affectent le fond Windows en dessous.",
   "wallpaperOff": "Désactiver le fond d'écran",
   "wallpaperApplyLabel": "Utiliser {name} comme fond",
   "wallpaperApplying": "Application…",

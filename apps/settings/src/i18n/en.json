@@ -39,7 +39,7 @@
   "transparency": "Transparency",
   "wallpaperGalleryTitle": "Wallpapers",
   "wallpaperGalleryHint": "The shell's colours follow the wallpaper you choose.",
-  "wallpaperEngineHint": "Wallpaper Engine is showing its own wallpaper: this changes Windows' background under it.",
+  "wallpaperEngineHint": "An external wallpaper is visible. Changes here affect the Windows background underneath.",
   "wallpaperOff": "Turn off the wallpaper",
   "wallpaperApplyLabel": "Use {name} as wallpaper",
   "wallpaperApplying": "Applying…",

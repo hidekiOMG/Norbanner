@@ -244,7 +244,7 @@ pub async fn apply_wallpaper_file(path: String) -> Result<(), String> {
 /// desktop to it then.
 #[tauri::command]
 pub fn wallpaper_engine_running() -> bool {
-    norbanner_shell::wallpaper::engine_showing().is_some()
+    norbanner_shell::wallpaper::external_showing().is_some()
 }
 
 /// Puts Windows' own desktop back (a solid colour): the gallery's "off".

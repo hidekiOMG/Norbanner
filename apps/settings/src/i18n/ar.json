@@ -39,7 +39,7 @@
   "transparency": "الشفافية",
   "wallpaperGalleryTitle": "الخلفيات",
   "wallpaperGalleryHint": "تتبع ألوان الواجهة الخلفية التي تختارها.",
-  "wallpaperEngineHint": "‏Wallpaper Engine يعرض خلفيته الخاصة: هذا يغيّر خلفية Windows تحته.",
+  "wallpaperEngineHint": "تظهر خلفية تطبيق آخر. تؤثر التغييرات هنا على خلفية Windows الموجودة أسفلها.",
   "wallpaperOff": "إيقاف الخلفية",
   "wallpaperApplyLabel": "استخدام {name} خلفية",
   "wallpaperApplying": "جارٍ التطبيق…",

@@ -128,6 +128,89 @@ pub fn engine_showing() -> Option<PathBuf> {
         .then_some(dir)
 }
 
+/// An external application currently owns visible desktop wallpaper.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExternalWallpaper {
+    WallpaperEngine(PathBuf),
+    FrameRust,
+}
+
+/// Frame Rust registers a distinct wallpaper window for each monitor. Its
+/// library/settings window does not use this class. The suffix is a counter.
+pub fn is_frame_rust_wallpaper_class(class: &str) -> bool {
+    class.strip_prefix("FrameRustWallpaperWindow_").is_some_and(|id| {
+        !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+/// Look only inside Explorer desktop hosts (including the raised desktop on
+/// Windows 11). No process injection, screen capture, video decoding, or
+/// changes to the other application's window. Hidden/staging windows do not
+/// count. This scan is done at the existing three-second engine check.
+pub fn frame_rust_showing() -> bool {
+    use windows::{
+        Win32::{
+            Foundation::{HWND, LPARAM, RECT},
+            UI::WindowsAndMessaging::{EnumChildWindows, EnumWindows, GetClassNameW,
+                GetWindowRect, IsWindowVisible},
+        },
+        core::BOOL,
+    };
+
+    fn class(hwnd: HWND) -> String {
+        let mut buf = [0u16; 80];
+        // SAFETY: Read-only window query; the buffer is valid.
+        let len = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
+        String::from_utf16_lossy(&buf[..len])
+    }
+
+    unsafe extern "system" fn child(hwnd: HWND, arg: LPARAM) -> BOOL {
+        if !is_frame_rust_wallpaper_class(&class(hwnd)) {
+            return true.into();
+        }
+        // SAFETY: These are read-only queries and arg points to the bool
+        // owned by frame_rust_showing for the synchronous enumeration.
+        unsafe {
+            let mut rect = RECT::default();
+            if IsWindowVisible(hwnd).as_bool() && GetWindowRect(hwnd, &mut rect).is_ok()
+                && rect.right > rect.left && rect.bottom > rect.top
+            {
+                *(arg.0 as *mut bool) = true;
+                return false.into();
+            }
+        }
+        true.into()
+    }
+
+    unsafe extern "system" fn desktop(hwnd: HWND, arg: LPARAM) -> BOOL {
+        if matches!(class(hwnd).as_str(), "Progman" | "WorkerW") {
+            // SAFETY: The callback and bool remain valid for this call.
+            unsafe {
+                let _ = EnumChildWindows(Some(hwnd), Some(child), arg);
+                if *(arg.0 as *const bool) {
+                    return false.into();
+                }
+            }
+        }
+        true.into()
+    }
+
+    let mut found = false;
+    // SAFETY: The callback only reads window metadata and updates found.
+    unsafe { let _ = EnumWindows(Some(desktop), LPARAM(&raw mut found as isize)); }
+    found
+}
+
+/// Prefer an actual Frame Rust wallpaper window over a stale Engine config.
+/// The Engine path is retained only for its existing file watcher.
+pub fn external_showing() -> Option<ExternalWallpaper> {
+    if frame_rust_showing() {
+        Some(ExternalWallpaper::FrameRust)
+    } else {
+        engine_showing().map(ExternalWallpaper::WallpaperEngine)
+    }
+}
+
 /// Whether a wallpaper is chosen in Wallpaper Engine's config. One without
 /// the list (another version's) counts as chosen.
 fn engine_shows(config: &serde_json::Value) -> bool {
@@ -292,7 +375,7 @@ fn read_limited(path: &Path) -> Option<Vec<u8>> {
 /// The visible external preview and Windows wallpaper.
 #[must_use]
 pub fn visible() -> Vec<PathBuf> {
-    [engine(), current()].into_iter().flatten().collect()
+    [if frame_rust_showing() { None } else { engine() }, current()].into_iter().flatten().collect()
 }
 
 /// The image scaled to fit `side`×`side`; a video's is the one Explorer
@@ -564,6 +647,17 @@ mod tests {
         assert!(is_engine(Path::new(
             r"C:\Steam\wallpaper_engine\Wallpaper64.exe"
         )));
+    }
+
+    #[test]
+    fn external_wallpaper_class_matches_frame_rust_renderers_only() {
+        for name in ["FrameRustWallpaperWindow_1", "FrameRustWallpaperWindow_27"] {
+            assert!(is_frame_rust_wallpaper_class(name));
+        }
+        for name in ["frame-rust", "FrameRustWallpaperWindow_", "FrameRustWallpaperWindow_x",
+            "FrameRustSynthetic24h2_1", "Norbanner", "Progman", "WorkerW", "FrameRustWallpaperWindow_1_settings"] {
+            assert!(!is_frame_rust_wallpaper_class(name));
+        }
     }
 
     #[test]

@@ -156,6 +156,7 @@ impl App {
     /// a wallpaper program draws what no file has.
     pub(super) fn samples_screen(&self) -> bool {
         self.config.desktop.sample_screen
+            && !self.state.frame_rust
             && !self.config.desktop.wallpaper
             && self.wall_setting.is_none()
     }
@@ -169,7 +170,7 @@ impl App {
         if !path.is_file() {
             return self.tell(Kind::Failed, failed, word("wall_missing_body"));
         }
-        if wallpaper::engine_showing().is_some() {
+        if wallpaper::external_showing().is_some() {
             return self.tell(Kind::Failed, word("wall_engine"), word("wall_engine_body"));
         }
         self.launcher

@@ -608,6 +608,7 @@ unsafe extern "system" fn cover_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
             // Engine, Lively): those are the wallpaper, not an app on top.
             let class = class_of(hwnd);
             if matches!(class.as_str(), "Progman" | "WorkerW")
+                || norbanner_shell::wallpaper::is_frame_rust_wallpaper_class(&class)
                 || (search.dock && floating_bar_ignored_class(&class))
                 || is_wallpaper_program(pid)
             {

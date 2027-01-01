@@ -1646,6 +1646,7 @@ pub struct App {
     /// Wallpaper Engine's folder, while it runs: its wallpaper decides the
     /// colours, and it changes without Windows' wallpaper changing.
     engine_watch: Option<FileWatch>,
+    external_wallpaper: Option<norbanner_shell::wallpaper::ExternalWallpaper>,
     /// The wallpaper Wallpaper Engine showed when the colours were last
     /// made.
     engine_wallpaper: Option<PathBuf>,
@@ -1916,6 +1917,7 @@ impl App {
                 WM_WALLPAPER,
             ),
             engine_watch: None,
+            external_wallpaper: None,
             engine_wallpaper: None,
             engine_checked: Instant::now(),
             captured_at: Instant::now(),
@@ -2062,8 +2064,8 @@ impl App {
     }
 
     fn detect_startup_engine(&mut self) {
-        let engine = norbanner_shell::wallpaper::engine_showing();
-        if engine.is_some() { self.engine_changed(engine); }
+        let external = norbanner_shell::wallpaper::external_showing();
+        if external.is_some() { self.external_wallpaper_changed(external); }
     }
 
     pub fn startup_pending(&self) -> bool {
@@ -2349,7 +2351,7 @@ impl App {
         let stamp = wallpaper_stamp();
         // Wallpaper Engine's choice too: it rewrites its settings file for
         // many reasons, and only a new wallpaper there counts.
-        let engine = if self.state.engine {
+        let engine = if self.state.engine && !self.state.frame_rust {
             norbanner_shell::wallpaper::engine()
         } else {
             None
@@ -5556,20 +5558,24 @@ impl App {
         self.remind_update();
     }
 
-    /// Wallpaper Engine started (`folder`: its folder) or closed. While it
-    /// runs its wallpaper has priority: Norbanner's desktop stops drawing
-    /// its own over it, so the moving wallpaper shows, and the shell's
-    /// colours follow it (its config file is watched). Once it closes,
-    /// Norbanner's wallpaper comes back.
-    fn engine_changed(&mut self, folder: Option<PathBuf>) {
-        self.state.engine = folder.is_some();
+    /// A supported external wallpaper started or stopped. The static image
+    /// stays configured, but is not painted above the external application.
+    fn external_wallpaper_changed(&mut self, external: Option<norbanner_shell::wallpaper::ExternalWallpaper>) {
+        use norbanner_shell::wallpaper::ExternalWallpaper;
+        self.state.engine = external.is_some();
+        self.state.frame_rust = matches!(&external, Some(ExternalWallpaper::FrameRust));
         self.engine_wallpaper = None;
         self.wallpaper_stamp = None;
-        self.engine_watch = folder.and_then(|folder| {
-            FileWatch::new(&folder, self.control.0 as isize, WM_ENGINE_WALLPAPER)
-        });
+        self.engine_watch = match &external {
+            Some(ExternalWallpaper::WallpaperEngine(folder)) =>
+                FileWatch::new(folder, self.control.0 as isize, WM_ENGINE_WALLPAPER),
+            _ => None,
+        };
+        self.external_wallpaper = external;
         self.wallpaper_forced = true;
-        // SAFETY: One-shot timer on our window: the colours are read again.
+        // Invalidate the panel snapshot immediately, then check the next
+        // static colour source as before. No video frames are read here.
+        self.invalidate_panel_wallpapers();
         unsafe {
             SetTimer(Some(self.control), TIMER_WALLPAPER, 400, None);
         }
@@ -7360,14 +7366,15 @@ impl App {
                 // a look at the process list every few seconds (cheap).
                 if self.engine_checked.elapsed() >= ENGINE_CHECK {
                     self.engine_checked = Instant::now();
-                    let folder = norbanner_shell::wallpaper::engine_showing();
-                    if folder.is_some() != self.state.engine {
-                        self.engine_changed(folder);
+                    let external = norbanner_shell::wallpaper::external_showing();
+                    if external != self.external_wallpaper {
+                        self.external_wallpaper_changed(external);
                     }
                 }
                 // The screen sample ages: take it again now and then, unless
                 // something full-screen is in front.
                 if self.config.desktop.sample_screen
+                    && !self.state.frame_rust
                     && !self.config.desktop.wallpaper
                     && self.captured_at.elapsed() >= CAPTURE_REFRESH
                     && !full_screen_app()

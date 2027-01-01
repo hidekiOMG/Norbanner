@@ -538,6 +538,25 @@ mod tests {
         state.engine = false;
         assert!(uses_still_glass(&config, &state));
     }
+
+    #[test]
+    fn frame_rust_external_wallpaper_never_uses_a_still_glass_snapshot() {
+        let mut config = norbanner_config::Config::default();
+        let mut state = crate::state::SystemState::default();
+        for wallpaper in [true, false] {
+            for sample in [true, false] {
+                config.desktop.wallpaper = wallpaper;
+                config.desktop.sample_screen = sample;
+                state.engine = true;
+                state.frame_rust = true;
+                assert!(!crate::ui::still_wallpaper(&config, &state));
+                assert!(!uses_still_glass(&config, &state));
+                state.engine = false;
+                state.frame_rust = false;
+                assert!(crate::ui::still_wallpaper(&config, &state));
+            }
+        }
+    }
     #[test]
     fn startup_jump_lands_exactly_and_stays_inside_each_edge() {
         use norbanner_config::Side;
