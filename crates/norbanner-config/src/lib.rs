@@ -1039,11 +1039,13 @@ section!(
         enabled: bool = true,
         /// Draw the wallpaper behind the desktop. Off, the real one shows
         /// through (Wallpaper Engine's included).
-        wallpaper: bool = true,
+        wallpaper: bool = false,
+        /// Mewon's own static image; never inferred from Windows.
+        wallpaper_path: String = String::new(),
         /// Take the colours and the glass from the screen itself, so they
         /// match what a wallpaper program draws; off, from the wallpaper
         /// file (cheaper, but only as faithful as its preview).
-        sample_screen: bool = true,
+        sample_screen: bool = false,
         /// Show the Desktop folder's files and shortcuts.
         icons: bool = true,
         /// Prevent rearranging widgets, categories and desktop icons.
@@ -1160,6 +1162,7 @@ impl Config {
     /// Clamps values the shell cannot draw sensibly.
     #[must_use]
     pub fn sanitized(mut self) -> Self {
+        if self.desktop.wallpaper_path.trim().is_empty() { self.desktop.wallpaper = false; }
         let material = self.theme.selected_material();
         self.theme.select_material(material);
         self.theme.material_transparency = if self.theme.material_transparency.is_finite() {
@@ -1373,7 +1376,8 @@ pub fn default_path() -> PathBuf {
 /// `%APPDATA%\Norbanner`.
 #[must_use]
 pub fn data_dir() -> PathBuf {
-    PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join("Norbanner")
+    env::var_os("MEWONS_TEST_PROFILE").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join("Norbanner"))
 }
 
 /// Reads the configuration; `None` when the file does not exist yet.
@@ -2107,4 +2111,18 @@ fn osd_side_defaults_and_preserves_valid_preferences() {
     assert_eq!(config.clone().sanitized().osd.side, "left");
     config.osd.side = "invalid".into();
     assert_eq!(config.sanitized().osd.side, "auto");
+}
+
+#[cfg(test)]
+mod wallpaper_clean_profile_tests {
+    use super::*;
+    #[test]
+    fn wallpaper_clean_profile_never_restores_unselected_wallpaper() {
+        let mut config = Config::default();
+        assert!(!config.desktop.wallpaper);
+        config.desktop.wallpaper = true;
+        assert!(!config.clone().sanitized().desktop.wallpaper);
+        config.desktop.wallpaper_path = "C:/walls/example.jpg".into();
+        assert!(config.sanitized().desktop.wallpaper);
+    }
 }

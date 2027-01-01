@@ -83,7 +83,30 @@ fn build_shaders() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn build_wallpaper_catalog() {
+    use std::{env, fs, path::PathBuf};
+    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"));
+    let settings = root.join("../settings");
+    let catalog = settings.join("src/wallpaper-catalog.tsv");
+    println!("cargo:rerun-if-changed={}", catalog.display());
+    let manifest = fs::read_to_string(&catalog).expect("wallpaper catalog");
+    let mut rows = String::from("static BUNDLED: &[(&str, &str, &[u8])] = &[\n");
+    for line in manifest.lines().filter(|line| !line.trim().is_empty() && !line.starts_with('#')) {
+        let columns: Vec<_> = line.split('\t').collect();
+        assert_eq!(columns.len(), 4);
+        let name = columns[2];
+        assert!(name.ends_with(".jpg") && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)));
+        let image = settings.join("wallpapers").join(name);
+        println!("cargo:rerun-if-changed={}", image.display());
+        rows.push_str(&format!("({:?}, {:?}, include_bytes!({:?})),\n", columns[1], name, image.to_string_lossy()));
+    }
+    rows.push_str("];\n");
+    fs::write(PathBuf::from(env::var_os("OUT_DIR").expect("out dir")).join("gallery_catalog.rs"), rows)
+        .expect("generated gallery catalog");
+}
+
 fn main() {
+    build_wallpaper_catalog();
     println!("cargo:rustc-check-cfg=cfg(precompiled_shaders)");
     println!("cargo:rerun-if-changed=src/render/blob.hlsl");
     println!("cargo:rerun-if-changed=src/render/gel.hlsl");

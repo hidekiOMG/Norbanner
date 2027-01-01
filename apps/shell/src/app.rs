@@ -3284,6 +3284,7 @@ impl App {
             (
                 d.enabled,
                 d.wallpaper,
+                d.wallpaper_path.clone(),
                 d.sample_screen,
             )
         };
@@ -5744,6 +5745,22 @@ impl App {
                 self.close_keyboard_drawers();
                 shell_launcher::open_as_admin_detached(&id);
             }
+            Action::LauncherCommands => {
+                if self.launcher.repair.is_none() {
+                    let commands = self.launcher.query.starts_with(self.config.launcher.action_prefix.as_str());
+                    self.launcher.clear();
+                    if !commands { self.launcher.query = self.config.launcher.action_prefix.clone(); }
+                    self.refresh_launcher();
+                }
+            }
+            Action::WallpaperCollection(collection) => {
+                if let Some(gallery) = &mut self.launcher.gallery {
+                    gallery.collection = collection.min(3);
+                    self.launcher.selected = 0;
+                    self.launcher.first = 0;
+                    self.refresh_launcher();
+                }
+            }
             Action::LauncherRun(index) if self.launcher.repair.is_some() => self.finish_folder_repair(index),
             Action::LauncherRun(index) => match self.launcher.run(index, &self.config) {
                 Some(action) => {
@@ -7408,9 +7425,7 @@ impl App {
             Event::Timer(TIMER_WALLPAPER_GALLERY) => {
                 // SAFETY: Kill this one-shot timer on our own control window.
                 unsafe { let _ = KillTimer(Some(self.control), TIMER_WALLPAPER_GALLERY); }
-                if !self.config.launcher.enabled {
-                    self.perform(Action::OpenSettings);
-                } else if self.wallpaper_picker.is_none() {
+                if self.wallpaper_picker.is_none() {
                     self.open_launcher_at("wallpaper ");
                 }
             }

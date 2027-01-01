@@ -14,14 +14,9 @@ use windows::{
             CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
             CoUninitialize,
         },
-        UI::{
-            Shell::{DesktopWallpaper, IDesktopWallpaper},
-            WindowsAndMessaging::{
-                SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW,
-            },
-        },
+        UI::Shell::{DesktopWallpaper, IDesktopWallpaper},
     },
-    core::{HSTRING, PCWSTR, PWSTR},
+    core::{PCWSTR, PWSTR},
 };
 
 struct Wallpaper {
@@ -87,9 +82,8 @@ fn with_desktop<T>(
 }
 
 fn cache_dir() -> Result<PathBuf, String> {
-    env::var_os("LOCALAPPDATA")
-        .map(|root| PathBuf::from(root).join("Norbanner").join("Wallpapers"))
-        .ok_or_else(|| "The local application data folder is unavailable".into())
+    norbanner_config::default_path().parent().map(|root| root.join("wallpapers"))
+        .ok_or_else(|| "The profile folder is unavailable".into())
 }
 
 fn entry(id: u8) -> Result<&'static Wallpaper, String> {
@@ -113,17 +107,9 @@ fn selected_path(root: &Path, current: &Path) -> Option<u8> {
 pub async fn wallpaper_selection() -> Result<Option<u8>, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let root = cache_dir()?;
-        with_desktop(|desktop| {
-            let text = Text(
-                unsafe { desktop.GetWallpaper(PCWSTR::null()) }
-                    .map_err(|error| error.to_string())?,
-            );
-            if text.0.is_null() {
-                return Ok(None);
-            }
-            let path = unsafe { text.0.to_string() }.map_err(|error| error.to_string())?;
-            Ok(selected_path(&root, Path::new(&path)))
-        })
+        let config = norbanner_config::load(&norbanner_config::default_path())
+            .map_err(|error| error.to_string())?.unwrap_or_default();
+        Ok(selected_path(&root, Path::new(&config.desktop.wallpaper_path)))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -189,12 +175,7 @@ pub async fn apply_wallpaper(id: u8) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         apply_at(id, &cache_dir()?, |path| {
-            with_desktop(|desktop| {
-                let path = HSTRING::from(path.as_os_str());
-                // NULL selects all monitors. Windows persists and broadcasts the change.
-                unsafe { desktop.SetWallpaper(PCWSTR::null(), &path) }
-                    .map_err(|error| error.to_string())
-            })
+            select_own_wallpaper(path)
         })
     })
     .await
@@ -213,15 +194,20 @@ pub async fn apply_wallpaper_file(path: String) -> Result<(), String> {
     let guard = ApplyGuard::acquire()?;
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
-        with_desktop(|desktop| {
-            let path = HSTRING::from(path.as_os_str());
-            // NULL selects all monitors. Windows persists and broadcasts the change.
-            unsafe { desktop.SetWallpaper(PCWSTR::null(), &path) }
-                .map_err(|error| error.to_string())
-        })
+        select_own_wallpaper(&path)
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+/// Persist an app-local choice, without changing the real Windows desktop.
+fn select_own_wallpaper(path: &Path) -> Result<(), String> {
+    if !is_image_file(path) { return Err("Not an image file".into()); }
+    norbanner_config::patch(&norbanner_config::default_path(), serde_json::json!({
+        "desktop": { "wallpaper": true, "wallpaperPath": path.to_string_lossy() }
+    })).map_err(|error| error.to_string())?;
+    crate::shell_link::notify_config_changed();
+    Ok(())
 }
 
 /// Whether Wallpaper Engine manages the wallpaper: the gallery leaves the
@@ -239,17 +225,11 @@ pub async fn clear_wallpaper() -> Result<(), String> {
     let guard = ApplyGuard::acquire()?;
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
-        let mut empty = [0u16];
-        // SAFETY: An empty, null-terminated image path and documented flags.
-        unsafe {
-            SystemParametersInfoW(
-                SPI_SETDESKWALLPAPER,
-                0,
-                Some(empty.as_mut_ptr().cast()),
-                SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
-            )
-        }
-        .map_err(|error| error.to_string())
+        norbanner_config::patch(&norbanner_config::default_path(), serde_json::json!({
+            "desktop": { "wallpaper": false }
+        })).map_err(|error| error.to_string())?;
+        crate::shell_link::notify_config_changed();
+        Ok(())
     })
     .await
     .map_err(|error| error.to_string())?

@@ -97,9 +97,6 @@ impl App {
 
     /// Opens the launcher with `command` typed after its prefix.
     pub(super) fn open_launcher_at(&mut self, command: &str) {
-        if !self.config.launcher.enabled {
-            return;
-        }
         if !self.screens.iter().any(|s| s.launcher.wanted)
             && let Some(i) = self.pointer_screen()
         {
@@ -150,7 +147,8 @@ impl App {
     pub(super) fn wallpaper_files(&self) -> impl FnOnce() -> Vec<PathBuf> + Send + 'static {
         let setting = self.wall_setting.clone();
         let own = wallpaper::uses_shell_wallpaper(self.config.desktop.enabled, self.config.desktop.wallpaper);
-        move || setting.map_or_else(|| wallpaper::selected_files(own), |path| vec![path])
+        let selected = PathBuf::from(&self.config.desktop.wallpaper_path);
+        move || setting.map_or_else(|| if own && selected.is_file() { vec![selected] } else { wallpaper::selected_files(false) }, |path| vec![path])
     }
 
     /// Whether the colours and the glass come from a picture of the screen:
@@ -171,32 +169,21 @@ impl App {
         if !path.is_file() {
             return self.tell(Kind::Failed, failed, word("wall_missing_body"));
         }
-        if !wallpaper::uses_shell_wallpaper(self.config.desktop.enabled, self.config.desktop.wallpaper)
-            && wallpaper::external_showing().is_some()
-        {
-            return self.tell(Kind::Failed, word("wall_engine"), word("wall_engine_body"));
+        // A choice explicitly activates Mewon's image, including when an external
+        // wallpaper is running. Do not change the actual Windows desktop.
+        match norbanner_config::patch(&self.config_path, serde_json::json!({
+            "desktop": { "wallpaper": true, "wallpaperPath": path.to_string_lossy() }
+        })) {
+            Ok(_) => {
+                self.reload_config();
+                if let Some(gallery) = &mut self.launcher.gallery { gallery.applied(&path); }
+                self.tell(Kind::Done, word("wall_applied"), "");
+            }
+            Err(error) => {
+                norbanner_shell::log::line(&format!("could not save wallpaper choice: {error}"));
+                self.tell(Kind::Failed, failed, "");
+            }
         }
-        self.launcher
-            .set_status(Status::Working(word("wall_applying").into()));
-        // Windows takes its time: the new picture is already being read for
-        // the desktop meanwhile.
-        self.wall_setting = Some(path.clone());
-        self.read_wallpaper();
-        let tx = self.work_tx.clone();
-        let control = self.control.0 as isize;
-        let _ = thread::Builder::new()
-            .name("set-wallpaper".into())
-            .spawn(move || {
-                // SAFETY: COM for this worker thread only, balanced on exit.
-                let _com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
-                    .is_ok().then(|| super::WallpaperCom);
-                let result = wallpaper::set(&path);
-                if let Err(error) = &result {
-                    norbanner_shell::log::line(&format!("could not set the wallpaper: {error}"));
-                }
-                let _ = tx.send(Work::WallpaperSet(path, result.is_ok()));
-                wake(control);
-            });
     }
 
     /// Windows answered: the static picture is set.
@@ -262,7 +249,7 @@ impl App {
         }
         // Build the right tab before requesting thumbnails. Cancellation
         // should never start decoding previews for the opposite tab.
-        if self.config.launcher.enabled && let Some(i) = self.pointer_screen() {
+        if let Some(i) = self.pointer_screen() {
             self.open_keyboard_drawer(i, true);
             let mut gallery = crate::modules::gallery::Gallery::open(&self.config);
             if added {
@@ -283,8 +270,10 @@ impl App {
 
     /// Cycle the same deduplicated library used by the picker.
     pub(super) fn next_wallpaper(&mut self) {
-        let (_, files) = crate::modules::gallery::library(&self.config);
-        let now = self.wall_setting.clone().or_else(wallpaper::current);
+        let (_, files) = crate::modules::gallery::complete_library(&self.config);
+        let now = self.wall_setting.clone().or_else(|| {
+            (!self.config.desktop.wallpaper_path.is_empty()).then(|| PathBuf::from(&self.config.desktop.wallpaper_path))
+        });
         match next_after(&files, now.as_deref()) {
             Some(path) => self.set_wallpaper(path.to_path_buf()),
             // Nothing to go to: the gallery says what is missing.

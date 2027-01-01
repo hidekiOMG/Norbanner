@@ -1085,3 +1085,12 @@ page::before {
   background: color-mix(in srgb, var(--m3-surface-container) max(38%, var(--material-pane)), transparent);
 }
 @media(max-width: 620px) { .wallpaper-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+
+/* An independent Settings surface: never expose other apps or the native
+   frame while the static lens is loading or an external renderer is active. */
+.app:is([data-material="glass"],[data-material="liquid"]):not([data-lens]) {
+  background: var(--m3-surface) !important;
+}
+.app:is([data-material="glass"],[data-material="liquid"]):not([data-lens]) :is(.nav,.card,.search-box,.update) {
+  background: color-mix(in srgb, var(--m3-surface-container) 86%, var(--m3-surface));
+}

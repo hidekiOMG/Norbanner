@@ -159,6 +159,7 @@ export interface Config {
     customIconSize?: number;
     /** Draw the wallpaper behind the desktop (off shows the real one). */
     wallpaper?: boolean;
+    wallpaperPath?: string;
     /** Read the colours from the screen itself instead of the wallpaper file. */
     sampleScreen?: boolean;
     /** What an icon does under the pointer. */

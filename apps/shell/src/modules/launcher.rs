@@ -686,6 +686,7 @@ impl LauncherState {
             let mut next = Gallery::open(config);
             if let Some(old) = &self.gallery {
                 next.managing = old.managing;
+                next.collection = old.collection;
             }
             self.gallery.insert(next)
         } else {
@@ -1737,10 +1738,16 @@ fn search_field(ui: &mut Ui, search: Rect, launcher: &LauncherState) {
     let (_, cy) = search.center();
     ui.p.icon(icons::SEARCH, icon_x, cy, t.icon.small, 0.0, a);
     let text_x = icon_x + t.icon.small / 2.0 + t.spacing.medium;
+    let commands = Rect::new(search.right() - search.h, search.y, search.h, search.h);
+    if launcher.repair.is_none() {
+        ui.button(commands, search.h / 2.0, pal.on_surface, Action::LauncherCommands);
+        ui.p.icon(icons::TERMINAL, commands.center().0, commands.center().1,
+            t.icon.small, 0.0, if launcher.query.starts_with(ui.config.launcher.action_prefix.as_str()) { a } else { pal.on_surface_variant });
+    }
     let text_rect = Rect::new(
         text_x,
         search.y,
-        search.right() - t.padding.large - text_x,
+        search.right() - t.padding.large - text_x - if launcher.repair.is_none() { search.h } else { 0.0 },
         search.h,
     );
     let style = TextStyle::new(t.font.smaller);
@@ -2144,7 +2151,7 @@ mod tests {
         let mut config = Config::default();
         config.paths.wallpaper_dir = dir.to_string_lossy().into_owned();
         let mut launcher = LauncherState {
-            query: ">Wallpaper ".into(),
+            query: ">Wallpaper wall-".into(),
             ..Default::default()
         };
         launcher.refresh(&[], &config);

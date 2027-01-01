@@ -180,6 +180,14 @@ fn open_animation_settings() -> Result<(), String> {
     launcher::open(page).map_err(|error| error.to_string())
 }
 
+/// Settings and shell use the same explicit wallpaper selection.
+fn settings_wallpaper_paths(prefer_own: Option<bool>) -> Vec<PathBuf> {
+    let config = read_config(&norbanner_config::default_path()).unwrap_or_default();
+    let own = prefer_own.unwrap_or(config.desktop.enabled && config.desktop.wallpaper);
+    let path = PathBuf::from(config.desktop.wallpaper_path);
+    if own && path.is_file() { vec![path] } else { norbanner_shell::wallpaper::selected_files(false) }
+}
+
 /// The Material You colours the shell would use with `theme`, as
 /// `#rrggbb` per role, so the window can preview (and wear) them.
 #[tauri::command]
@@ -193,10 +201,7 @@ async fn scheme_preview(
         // SAFETY: COM for this blocking worker thread only.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let source = match theme.source {
-            SchemeSource::Wallpaper => norbanner_shell::wallpaper::selected_files(
-                prefer_own_wallpaper.unwrap_or_else(||
-                    read_config(&norbanner_config::default_path()).is_ok_and(|c|
-                        norbanner_shell::wallpaper::uses_shell_wallpaper(c.desktop.enabled, c.desktop.wallpaper))))
+            SchemeSource::Wallpaper => settings_wallpaper_paths(prefer_own_wallpaper)
                 .iter()
                 .find_map(|path| norbanner_shell::wallpaper::pixels(path))
                 .and_then(|pixels| norbanner_theme::source_from_pixels(&pixels)),
@@ -408,8 +413,7 @@ async fn wallpaper_preview() -> Option<String> {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         // This is the static image picker preview, never a stale frame of
         // another renderer. The UI identifies an active external wallpaper.
-        let image = norbanner_shell::wallpaper::current()
-            .iter()
+        let image = settings_wallpaper_paths(None).iter()
             .find_map(|path| norbanner_shell::wallpaper::preview(path, 384))?;
         let mut rgba = image.bgra;
         for pixel in rgba.as_chunks_mut::<4>().0 {
@@ -456,7 +460,14 @@ async fn wallpaper_picture(window: tauri::WebviewWindow, prefer_own_wallpaper: O
         if !own && norbanner_shell::wallpaper::external_showing().is_some() {
             return None;
         }
-        let image = norbanner_shell::imagery::wallpaper_behind(picture?, 1600)?;
+        let image = if own {
+            use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            settings_wallpaper_paths(Some(true)).iter()
+                .find_map(|path| norbanner_shell::wallpaper::full(path, 1600))?
+        } else {
+            norbanner_shell::imagery::wallpaper_behind(picture?, 1600)?
+        };
         let mut bytes = Vec::with_capacity(image.bgra.len() + 8);
         bytes.extend(image.width.to_le_bytes());
         bytes.extend(image.height.to_le_bytes());
@@ -810,6 +821,7 @@ fn settings_window_material(config: &mut tauri::utils::config::WindowConfig, win
     // Never apply legacy native effects, even if no still image is available.
     config.decorations = false;
     config.shadow = false;
+    config.transparent = false; // independent of DWM layered-window fallback
     config.visible = false; // attach legacy non-client handler before showing
     config.window_effects = None;
 }
@@ -862,6 +874,18 @@ fn main() {
     {
         // SAFETY: Before Tauri or other worker threads start.
         unsafe { env::set_var("NORBANNER_CONFIG", config); }
+    }
+    // Portable test profiles opt in with a marker beside shell.json.
+    // The process inherits the same isolated app-data and WebView cache on logon.
+    if let Some(config) = env::var_os("NORBANNER_CONFIG").map(std::path::PathBuf::from)
+        && let Some(root) = config.parent()
+        && root.join("mewons-clean-profile.marker").is_file()
+    {
+        // SAFETY: No background threads have been started yet.
+        unsafe {
+            env::set_var("MEWONS_TEST_PROFILE", root);
+            env::set_var("WEBVIEW2_USER_DATA_FOLDER", root.join("WebView2"));
+        }
     }
     let explicit_config_exists = env::var_os("NORBANNER_CONFIG")
         .map(|path| Path::new(&path).is_file());
@@ -979,7 +1003,7 @@ mod tests {
         settings_window_material(&mut legacy, false);
         assert!(!legacy.shadow);
         assert!(!legacy.decorations);
-        assert!(legacy.transparent && legacy.resizable && legacy.maximizable);
+        assert!(!legacy.transparent && legacy.resizable && legacy.maximizable);
         assert!(legacy.window_effects.is_none());
         assert!(!legacy.visible);
         let mut recent = original;

@@ -49,6 +49,7 @@ pub struct Gallery {
     pub folder: Folder,
     configured: norbanner_config::Paths,
     pub managing: bool,
+    pub collection: u8,
     files: Vec<PathBuf>,
     /// The wallpaper on the desktop now, marked in the grid.
     pub current: Option<PathBuf>,
@@ -102,6 +103,47 @@ pub fn library(config: &Config) -> (Folder, Vec<PathBuf>) {
         !hidden.contains(&key) && p.is_file() && seen.insert(key)
     });
     (folder, files)
+}
+
+// Same manifest/originals as Settings, materialized only when a user opens the
+// gallery or explicitly requests Next. No image decode or file allocation at logon.
+include!(concat!(env!("OUT_DIR"), "/gallery_catalog.rs"));
+
+fn bundled_root() -> Option<PathBuf> {
+    norbanner_config::default_path().parent().map(|p| p.join("wallpapers"))
+}
+
+pub fn complete_library(config: &Config) -> (Folder, Vec<PathBuf>) {
+    let (folder, custom) = library(config);
+    let mut files = Vec::new();
+    if let Some(root) = bundled_root().filter(|p| std::fs::create_dir_all(p).is_ok()) {
+        for &(_, name, bytes) in BUNDLED {
+            let path = root.join(name);
+            if !path.metadata().is_ok_and(|m| m.len() == bytes.len() as u64) {
+                let temporary = root.join(format!(".gallery-{}-{name}.tmp", std::process::id()));
+                if std::fs::write(&temporary, bytes).and_then(|_| std::fs::rename(&temporary, &path)).is_err() {
+                    let _ = std::fs::remove_file(&temporary);
+                    continue;
+                }
+            }
+            files.push(path);
+        }
+    }
+    for path in custom {
+        if !files.iter().any(|p| same_file(p, &path)) { files.push(path); }
+    }
+    (folder, files)
+}
+
+fn collection_of(path: &Path) -> u8 {
+    if let Some(root) = bundled_root()
+        && path.parent().is_some_and(|parent| same_file(parent, &root))
+        && let Some(name) = path.file_name().and_then(|n| n.to_str())
+        && let Some((key, _, _)) = BUNDLED.iter().find(|(_, file, _)| *file == name)
+    {
+        return match *key { "mewons" => 1, "menucito" => 2, _ => 3 };
+    }
+    3
 }
 
 /// These commands change only library references; never filesystem media.
@@ -161,13 +203,15 @@ pub fn edit_sources(paths: &mut norbanner_config::Paths, edit: &WallpaperLibrary
 impl Gallery {
     /// Lists the wallpapers folder of `config`.
     pub fn open(config: &Config) -> Self {
-        let (folder, files) = library(config);
+        let (folder, files) = complete_library(config);
         Self {
             folder,
             configured: config.paths.clone(),
             managing: false,
+            collection: 0,
             files,
-            current: wallpaper::current(),
+            current: (!config.desktop.wallpaper_path.is_empty() && config.desktop.wallpaper)
+                .then(|| PathBuf::from(&config.desktop.wallpaper_path)),
             thumbs: HashMap::new(),
             selected_changed: None,
         }
@@ -192,6 +236,7 @@ impl Gallery {
         self.files
             .iter()
             .filter_map(|path| {
+                if self.collection != 0 && self.collection != collection_of(path) { return None; }
                 media(path)?;
                 let name = path.file_stem()?.to_string_lossy().to_string();
                 fuzzy::score(&query, &fuzzy::fold(&name))?;
@@ -448,7 +493,21 @@ fn header(ui: &mut Ui, r: Rect, d: f32, launcher: &LauncherState, gallery: &Gall
     let t = *ui.t;
     let pal = *ui.pal;
     let style = TextStyle::new(t.font.small).weight(600.0);
-    if !gallery.managing { ui.p.text(word("wallpapers"), r, style, pal.on_surface_variant); }
+    if !gallery.managing {
+        let labels = [word("wall_all"), "Mewon's", "Menucito", word("wall_other")];
+        let mut x = r.x;
+        for (i, label) in labels.into_iter().enumerate() {
+            let width = ui.p.measure(label, style).0 + 14.0 * d;
+            let button = Rect::new(x, r.y, width, r.h);
+            if gallery.collection as usize == i {
+                ui.p.rect(button, r.h / 2.0, pal.primary.with_alpha(0.20));
+            }
+            ui.button(button, r.h / 2.0, pal.on_surface, Action::WallpaperCollection(i as u8));
+            ui.p.text(label, button, style.center(), if gallery.collection as usize == i { pal.primary } else { pal.on_surface_variant });
+            x += width + 2.0 * d;
+        }
+        return;
+    }
     let count_key = match (gallery.managing, launcher.items.len()) {
         (true, 1) => "wall_source_count_one",
         (true, _) => "wall_source_count",
@@ -467,8 +526,6 @@ fn gallery_note(ui: &Ui, gallery: &Gallery) -> Option<(String, norbanner_theme::
     let pal = *ui.pal;
     if gallery.managing {
         Some((word("wall_source_hint").to_owned(), pal.on_surface_variant))
-    } else if ui.state.engine {
-        Some((word("wall_engine").to_owned(), pal.error))
     } else if let Some(problem) = gallery.notice() {
         Some((problem, pal.tertiary))
     } else {
@@ -601,7 +658,7 @@ fn draw_card(ui: &mut Ui, card: Rect, d: f32, gallery: &Gallery, item: &Item, se
         ui.p.outline(card, radius, 1.5 * d, pal.primary);
     }
     let pad = 6.0 * d;
-    let name_h = 22.0 * d;
+    let name_h = pad;
     let picture = Rect::new(
         card.x + pad,
         card.y + pad,
@@ -641,19 +698,6 @@ fn draw_card(ui: &mut Ui, card: Rect, d: f32, gallery: &Gallery, item: &Item, se
     {
         mark(ui, icons::CHECK, pal.primary, pal.on_primary);
     }
-    ui.p.text(
-        &item.title,
-        Rect::new(
-            card.x + pad,
-            card.bottom() - name_h,
-            card.w - pad * 2.0,
-            name_h,
-        ),
-        TextStyle::new(t.font.small)
-            .center()
-            .weight(if selected { 600.0 } else { 500.0 }),
-        pal.on_surface,
-    );
 }
 
 #[cfg(test)]
@@ -708,6 +752,7 @@ mod tests {
             folder: Folder::Chosen(PathBuf::from("C:/walls")),
             configured: Default::default(),
             managing: false,
+            collection: 0,
             files: (0..count)
                 .map(|i| PathBuf::from(format!("C:/walls/wall-{i:03}.jpg")))
                 .collect(),

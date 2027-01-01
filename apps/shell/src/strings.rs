@@ -448,6 +448,8 @@ pub fn word(key: &str) -> &str {
 /// English, Spanish, French, Portuguese.
 const WORDS: &[(&str, [&str; 4])] = &[
     ("background_auto", ["Automatic (theme)", "Automático (tema)", "Automatique (thème)", "Automático (tema)"]),
+    ("wall_all", ["All", "Todos", "Tous", "Todos"]),
+    ("wall_other", ["Other", "Otros", "Autres", "Outros"]),
     ("wall_manage", ["Manage", "Administrar", "Gérer", "Gerenciar"]),
     ("wall_add", ["Add wallpapers", "Añadir fondos", "Ajouter des fonds", "Adicionar fundos"]),
     ("wall_add_files", ["Add files", "Añadir archivos", "Ajouter des fichiers", "Adicionar arquivos"]),

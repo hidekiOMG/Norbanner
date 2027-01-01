@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Compact wallpaper collections
+name: Mewon's 0.2.10 - Clean profile and commands
 on:
   push:
     branches: [mewons-static-wallpapers-0.2.10]
@@ -47,6 +47,8 @@ jobs:
           cargo test --locked --release -p norbanner widget_solid_palette
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner gallery
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner-config wallpaper_clean_profile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner-config wallpaper_original
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -132,7 +134,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force portable | Out-Null
           Copy-Item target/release/norbanner.exe, target/release/norbanner-settings.exe portable/
-          Copy-Item scripts/Install-MewonsVisualPolishTest.ps1 portable/
+          Copy-Item scripts/Install-MewonsVisualPolishTest.ps1,scripts/Start-MewonsCleanTest.ps1 portable/
           Get-ChildItem portable/*.exe | ForEach-Object {
             (Get-FileHash $_.FullName -Algorithm SHA256).Hash + '  ' + $_.Name
           } | Set-Content -Encoding ascii portable/SHA256.txt
@@ -144,7 +146,7 @@ jobs:
         id: package
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Compact-Wallpaper-Collections
+          name: Mewons-0.2.10-Clean-Profile-Commands
           path: portable/
           if-no-files-found: error
           retention-days: 14
@@ -162,7 +164,7 @@ jobs:
           if (-not $env:EXPECTED_DIGEST -or $digest -ne ($env:EXPECTED_DIGEST -replace '^sha256:', '')) { throw 'Downloaded archive digest differs from the uploaded artifact.' }
           $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path exact.zip).Path)
           try {
-            $expected = @('Install-MewonsVisualPolishTest.ps1','SHA256.txt','norbanner-settings.exe','norbanner.exe')
+            $expected = @('Install-MewonsVisualPolishTest.ps1','Start-MewonsCleanTest.ps1','SHA256.txt','norbanner-settings.exe','norbanner.exe')
             if (Compare-Object $expected @($archive.Entries | ForEach-Object FullName)) { throw 'Unexpected archive contents.' }
             foreach ($entry in $archive.Entries) {
               $stream = $entry.Open()
@@ -178,7 +180,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Compact-Wallpaper-Collections-Verification
+          name: Mewons-Clean-Profile-Commands-Verification
           path: |
             antivirus-report/
             antivirus-exact/

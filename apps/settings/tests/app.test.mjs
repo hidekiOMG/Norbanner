@@ -175,7 +175,7 @@ test("compact collections render only actual categories and mark no image when e
   assert.match(html, /data-wallpaper-id="12"[^>]*aria-pressed="false"/);
   assert.match(html, /Mewon&#x27;s/);
   assert.match(html, />Other<\/button>/);
-  assert.doesNotMatch(html, />Menucito<\/button>/);
+  assert.match(html, />Menucito<\/button>/);
   assert.doesNotMatch(html, /class="wallpaper-name"/);
   assert.doesNotMatch(html, /Use Windows wallpaper/);
   assert.match(html, /Import custom wallpapers/);

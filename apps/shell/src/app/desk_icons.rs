@@ -1309,13 +1309,6 @@ impl App {
         let Some(name) = self.desk_items.iter().find(|item| item.id == id)
             .and_then(|item| item.path.as_ref())
             .and_then(|path| path.file_name()).map(|name| name.to_string_lossy().to_string()) else { return; };
-        if !self.config.launcher.enabled {
-            // Explorer remains available if the user disabled our editor.
-            if let Some(folder) = PathBuf::from(id).parent() {
-                super::desk::open_item(folder.to_string_lossy().to_string());
-            }
-            return;
-        }
         self.open_launcher_at(&format!("renamefile {name}"));
         self.desk_renaming = Some(id.to_string());
     }

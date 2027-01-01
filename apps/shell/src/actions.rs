@@ -17,6 +17,8 @@ pub enum WallpaperLibraryEdit {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     ToggleLauncher,
+    LauncherCommands,
+    WallpaperCollection(u8),
     ToggleSession,
     ToggleDashboard,
     /// Switches the dashboard category.

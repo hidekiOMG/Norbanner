@@ -162,7 +162,8 @@ export function App() {
   const [wallpaper, setWallpaper] = useState<string | null>(null);
   const [externalRunning, setExternalRunning] = useState(false);
   const desktopEnabled = config?.desktop?.enabled ?? true;
-  const ownWallpaper = desktopEnabled && (config?.desktop?.wallpaper ?? true);
+  const hasOwnWallpaper = !!config?.desktop?.wallpaperPath;
+  const ownWallpaper = desktopEnabled && hasOwnWallpaper && (config?.desktop?.wallpaper ?? false);
   const ownWallpaperShown = ownWallpaper && shellState !== "stopped";
   const externalVisible = externalRunning && !ownWallpaperShown;
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
@@ -324,6 +325,15 @@ export function App() {
     logoPreview(logoPath).then((uri) => { if (alive) setCustomLogo(uri); }).catch(() => { if (alive) setCustomLogo(null); });
     return () => { alive = false; };
   }, [logoPath]);
+
+  // Existing config reconciliation also sees selections made in the quick
+  // gallery even if this window stays open above another application.
+  useEffect(() => {
+    let alive = true;
+    forgetWallpaperPreview();
+    loadWallpaperPreview().then(preview => { if (alive) setWallpaper(preview); });
+    return () => { alive = false; };
+  }, [config?.desktop?.wallpaperPath, ownWallpaper, externalVisible]);
 
   // The window wears the colours the shell will use.
   const theme = config?.theme;
@@ -608,10 +618,10 @@ export function App() {
     { section: "panels", label: t.mediaStyle, available: config.dashboard.enabled && (config.dashboard.sections ?? ["media"]).includes("media"), target: "music", keywords: "media style estilo multimedia" },
     { section: "panels", label: t.lyricsIsland, hint: t.lyricsIslandHint, target: "music", keywords: "lyrics letras island isla" },
     { section: "panels", label: t.launcher, hint: t.launcherHint, target: "launcher", keywords: "launcher lanzador apps aplicaciones" },
-    { section: "wallpaper", label: t.galleryStyle, target: "wallpaper-gallery", keywords: "gallery style estilo galeria" },
+    { section: "panels", label: t.galleryStyle, target: "wallpaper-gallery", keywords: "gallery style estilo galeria" },
     { section: "panels", label: t.calculator, available: config.launcher.enabled, target: "launcher", keywords: "calculator calculadora" },
     { section: "panels", label: t.smartLauncherIcons, hint: t.smartLauncherIconsHint, available: config.launcher.enabled, target: "launcher", keywords: "app icons transparent size normalize iconos tamaño inteligentes" },
-    { section: "wallpaper", label: t.galleryAnimation, target: "wallpaper-gallery", keywords: "gallery wallpaper animation galeria animacion" },
+    { section: "panels", label: t.galleryAnimation, target: "wallpaper-gallery", keywords: "gallery wallpaper animation galeria animacion" },
     { section: "sound", label: t.osd, hint: t.osdHint, target: "osd", keywords: "osd volume brightness volumen brillo" },
     { section: "sound", label: t.hideDelay, available: config.osd.enabled, target: "osd", keywords: "hide delay ocultar retraso" },
     { section: "sound", label: t.brightness, available: config.osd.enabled, target: "osd", keywords: "brightness brillo" },
@@ -704,14 +714,14 @@ export function App() {
   const pages: Record<Section, ReactNode> = {
     wallpaper: <>
       {desktopEnabled && <Card id="desktop-wallpaper">
-        <Row label={t.desktopWallpaper} hint={t.desktopWallpaperHint}>
-          <Toggle label={t.desktopWallpaper} checked={ownWallpaper}
+        <Row label={t.desktopWallpaper} hint={hasOwnWallpaper ? t.desktopWallpaperHint : t.wallpaperEngineHint}>
+          <Toggle label={t.desktopWallpaper} checked={ownWallpaper} disabled={!hasOwnWallpaper}
             onChange={(wallpaper) => change({ desktop: { wallpaper } })} />
         </Row>
       </Card>}
       <div id="wallpaper">
         <WallpaperGallery texts={t} ownWallpaper={ownWallpaper} externalVisible={externalVisible}
-          desktopEnabled={desktopEnabled}
+          desktopEnabled={desktopEnabled} selectedPath={config.desktop.wallpaperPath}
           library={<WallpaperFolderCard t={t} config={config} change={change} inline />}
           onImportFile={(path) => {
             const files = config.paths.wallpaperFiles ?? [];
@@ -721,27 +731,12 @@ export function App() {
           }}
           onApplied={(preview) => {
             setWallpaper(preview);
-            if (desktopEnabled && !ownWallpaper) change({ desktop: { wallpaper: true } });
+            // The backend saves both source and activation atomically.
+            void loadConfig().then(saved => setConfigState(current => current ? merge(current, {
+              desktop: { wallpaper: saved.desktop.wallpaper, wallpaperPath: saved.desktop.wallpaperPath }
+            }) : saved)).catch(() => {});
           }} />
       </div>
-      <details id="wallpaper-gallery" className="wallpaper-quick-options">
-        <summary>{t.wallpaperQuickGallery}</summary>
-      <Card>
-        <Row label={t.galleryStyle}>
-          <Segmented label={t.galleryStyle} value={config.launcher.galleryStyle}
-            options={[
-              { value: "cinematic", label: t.galleryCinematic },
-              { value: "minimal", label: t.galleryMinimal },
-              { value: "neon", label: t.galleryNeon },
-            ]}
-            onChange={(galleryStyle) => change({ launcher: { galleryStyle: galleryStyle as "cinematic" | "minimal" | "neon" } })} />
-        </Row>
-        <Row label={t.galleryAnimation}>
-          <Toggle label={t.galleryAnimation} checked={config.launcher.galleryAnimation}
-            onChange={(galleryAnimation) => change({ launcher: { galleryAnimation } })} />
-        </Row>
-      </Card>
-      </details>
     </>,
     style: <>
       <Card id="theme-colour" title={t.colourSource}>
@@ -755,7 +750,7 @@ export function App() {
             onChange={(source) => change({ theme: { source } })} />
         </Row>
         <SubRow open={config.desktop?.enabled ?? true} label={t.desktopSampleScreen}>
-          <Toggle label={t.desktopSampleScreen} checked={config.desktop?.sampleScreen ?? true}
+          <Toggle label={t.desktopSampleScreen} checked={config.desktop?.sampleScreen ?? false}
             onChange={(sampleScreen) => change({ desktop: { sampleScreen } })} />
         </SubRow>
         <Row label={t.musicPalette} hint={t.musicPaletteHint}>
@@ -1137,6 +1132,24 @@ export function App() {
       </Card>
     </>,
     panels: <>
+      <details id="wallpaper-gallery" className="wallpaper-quick-options">
+        <summary>{t.wallpaperQuickGallery}</summary>
+      <Card>
+        <Row label={t.galleryStyle}>
+          <Segmented label={t.galleryStyle} value={config.launcher.galleryStyle}
+            options={[
+              { value: "cinematic", label: t.galleryCinematic },
+              { value: "minimal", label: t.galleryMinimal },
+              { value: "neon", label: t.galleryNeon },
+            ]}
+            onChange={(galleryStyle) => change({ launcher: { galleryStyle: galleryStyle as "cinematic" | "minimal" | "neon" } })} />
+        </Row>
+        <Row label={t.galleryAnimation}>
+          <Toggle label={t.galleryAnimation} checked={config.launcher.galleryAnimation}
+            onChange={(galleryAnimation) => change({ launcher: { galleryAnimation } })} />
+        </Row>
+      </Card>
+      </details>
       <Card id="launcher" title={t.launcher}>
         <Row label={t.enabled} hint={t.launcherHint}>
           <Toggle label={t.launcher} checked={config.launcher.enabled}

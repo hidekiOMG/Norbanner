@@ -27,14 +27,15 @@ interface GalleryProps {
   ownWallpaper: boolean;
   externalVisible: boolean;
   desktopEnabled: boolean;
+  selectedPath?: string;
   library: ReactNode;
   onImportFile: (path: string) => void;
 }
 
 /** Mounted only in Wallpapers. No polling, full-size image decoding or remote URLs. */
-export function WallpaperGallery({ texts, onApplied, ownWallpaper, externalVisible, desktopEnabled, library, onImportFile }: GalleryProps) {
+export function WallpaperGallery({ texts, onApplied, ownWallpaper, externalVisible, desktopEnabled, selectedPath, library, onImportFile }: GalleryProps) {
   const [collection, setCollection] = useState("all");
-  const collections = [...new Set(WALLPAPERS.map(item => item.collection))];
+  const collections = [...new Set(["mewons", "menucito", "other", ...WALLPAPERS.map(item => item.collection)])];
   const displayCollection = (key: string) => key === "all" ? texts.wallpaperCollectionAll
     : key === "other" ? texts.wallpaperCollectionOther : key === "mewons" ? "Mewon's"
     : key === "menucito" ? "Menucito" : key;
@@ -56,7 +57,7 @@ export function WallpaperGallery({ texts, onApplied, ownWallpaper, externalVisib
       if (alive && revision.current === current) setSelected(id);
     })();
     return () => { alive = false; mounted.current = false; };
-  }, []);
+  }, [selectedPath]);
 
   /** One change at a time: `action` sets the wallpaper and returns the
    * preview of it. */
@@ -113,6 +114,7 @@ export function WallpaperGallery({ texts, onApplied, ownWallpaper, externalVisib
           className="wallpaper-filter" onClick={() => setCollection(key)}>{displayCollection(key)}</button>)}
     </div>
     <div className="wallpaper-grid">
+      {visible.length === 0 && <span className="wallpaper-status">{texts.wallpaperFiles}: 0</span>}
       {visible.map(({ id, preview, name: fallback }) => {
         const name = (id <= 6 ? texts.wallpaperNames[id - 1] : undefined) ?? fallback;
         return <button type="button" className="wallpaper-choice" key={id}

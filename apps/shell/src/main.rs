@@ -112,6 +112,18 @@ fn main() -> Result<()> {
         // SAFETY: The process has not started its workers yet.
         unsafe { env::set_var("NORBANNER_CONFIG", config); }
     }
+    // Portable test profiles opt in with a marker beside shell.json.
+    // The process inherits the same isolated app-data and WebView cache on logon.
+    if let Some(config) = env::var_os("NORBANNER_CONFIG").map(std::path::PathBuf::from)
+        && let Some(root) = config.parent()
+        && root.join("mewons-clean-profile.marker").is_file()
+    {
+        // SAFETY: No background threads have been started yet.
+        unsafe {
+            env::set_var("MEWONS_TEST_PROFILE", root);
+            env::set_var("WEBVIEW2_USER_DATA_FOLDER", root.join("WebView2"));
+        }
+    }
     // Suppress system modal error dialogs from third-party shell extensions.
     // SAFETY: Affects the process error mode only.
     unsafe {
