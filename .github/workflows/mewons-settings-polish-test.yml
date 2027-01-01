@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Clean external wallpaper
+name: Mewon's 0.2.10 - Settings and wallpaper modes
 on:
   push:
     branches: [mewons-static-wallpapers-0.2.10]
@@ -144,7 +144,7 @@ jobs:
         id: package
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Clean-External-Wallpaper
+          name: Mewons-0.2.10-Settings-Wallpaper-Modes
           path: portable/
           if-no-files-found: error
           retention-days: 14
@@ -178,7 +178,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Clean-External-Wallpaper-Verification
+          name: Mewons-Settings-Wallpaper-Modes-Verification
           path: |
             antivirus-report/
             antivirus-exact/

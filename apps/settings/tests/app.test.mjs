@@ -157,7 +157,7 @@ test("shortcuts are read as the shell writes them, and never take a typing key",
   assert.equal(showShortcut("ctrl+shift+w"), "Ctrl + Shift + W");
 });
 
-test("an animated wallpaper leaves no picture marked in the gallery", async () => {
+test("an external wallpaper marks Windows mode, never a static gallery image", async () => {
   const config = await load("config.ts", tauri);
   const controls = await load("controls.tsx");
   const { WallpaperGallery } = await load("WallpaperGallery.tsx", {
@@ -165,9 +165,14 @@ test("an animated wallpaper leaves no picture marked in the gallery", async () =
   });
   const texts = { ...JSON.parse(readFileSync(path.join(source, "i18n", "en.json"), "utf8")) };
   const html = renderToStaticMarkup(React.createElement(WallpaperGallery, {
-    texts, animated: true, onApplied: () => {}, onAnimated: () => {},
+    texts, ownWallpaper: false, externalVisible: true, desktopEnabled: true,
+    onApplied: () => {}, onUseWindows: () => {},
   }));
-  assert.doesNotMatch(html, /aria-pressed="true"/);
+  assert.match(html, /data-wallpaper-id="1"[^>]*aria-pressed="false"/);
+  assert.match(html, /aria-label="Use Windows wallpaper" aria-pressed="true"/);
+  const gallery = readFileSync(path.join(source, "WallpaperGallery.tsx"), "utf8");
+  assert.doesNotMatch(gallery, /clearWallpaper/);
+  assert.match(gallery, /onUseWindows\(\)/);
 });
 
 test("the glass lines the wallpaper up with the window's place on the screen", async () => {

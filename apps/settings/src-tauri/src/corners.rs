@@ -400,24 +400,14 @@ pub async fn set_settings_corners(window: WebviewWindow, state: State<'_, Settin
     Ok(state.preference())
 }
 
-/// The WebGL glass already draws an opaque, blurred wallpaper. It owns
-/// the material as long as its canvas is ready, including when maximized
-/// or with rounding disabled. Do not toggle native blur on resize: that
-/// exposes the non-client frame and recomposes a redundant glass layer.
-/// If the lens is unavailable, immediately retain/restore native blur.
+/// The lens owns the static material when available. Otherwise the WebView
+/// itself draws translucent glass over the real wallpaper. On Windows 10
+/// never restore native DWM blur: it can expose the classic caption/frame.
 #[tauri::command]
 pub async fn set_settings_soft_corners(window: WebviewWindow, state: State<'_, SettingsCorners>, enabled: bool) -> Result<bool, String> {
     if window.label() != "main" || state.0.system_managed { return Ok(false); }
     let active = enabled;
-    if active != state.0.soft_active.load(Ordering::Acquire) {
-        let effects: Option<tauri::utils::config::WindowEffectsConfig> = if active {
-            None
-        } else {
-            Some(tauri::window::EffectsBuilder::new().effect(tauri::window::Effect::Blur).build())
-        };
-        window.set_effects(effects).map_err(|e| e.to_string())?;
-        state.0.soft_active.store(active, Ordering::Release);
-    }
+    state.0.soft_active.store(active, Ordering::Release);
     Ok(active)
 }
 

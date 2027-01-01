@@ -185,6 +185,7 @@ fn open_animation_settings() -> Result<(), String> {
 #[tauri::command]
 async fn scheme_preview(
     theme: norbanner_config::ThemeConfig,
+    prefer_own_wallpaper: Option<bool>,
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use norbanner_config::{Mode, SchemeSource};
@@ -192,7 +193,10 @@ async fn scheme_preview(
         // SAFETY: COM for this blocking worker thread only.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let source = match theme.source {
-            SchemeSource::Wallpaper => norbanner_shell::wallpaper::visible()
+            SchemeSource::Wallpaper => norbanner_shell::wallpaper::selected_files(
+                prefer_own_wallpaper.unwrap_or_else(||
+                    read_config(&norbanner_config::default_path()).is_ok_and(|c|
+                        norbanner_shell::wallpaper::uses_shell_wallpaper(c.desktop.enabled, c.desktop.wallpaper))))
                 .iter()
                 .find_map(|path| norbanner_shell::wallpaper::pixels(path))
                 .and_then(|pixels| norbanner_theme::source_from_pixels(&pixels)),
@@ -402,7 +406,9 @@ async fn wallpaper_preview() -> Option<String> {
         use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
         // SAFETY: COM for this blocking worker thread only.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let image = norbanner_shell::wallpaper::visible()
+        // This is the static image picker preview, never a stale frame of
+        // another renderer. The UI identifies an active external wallpaper.
+        let image = norbanner_shell::wallpaper::current()
             .iter()
             .find_map(|path| norbanner_shell::wallpaper::preview(path, 384))?;
         let mut rgba = image.bgra;
@@ -439,10 +445,15 @@ async fn wallpaper_preview() -> Option<String> {
 /// bytes each), then its pixels. Empty when it is not a picture that stays
 /// still, which would not match what is on the screen.
 #[tauri::command]
-async fn wallpaper_picture(window: tauri::WebviewWindow) -> tauri::ipc::Response {
+async fn wallpaper_picture(window: tauri::WebviewWindow, prefer_own_wallpaper: Option<bool>) -> tauri::ipc::Response {
     let picture = window.hwnd().ok().map(|hwnd| hwnd.0 as isize);
     let bytes = tauri::async_runtime::spawn_blocking(move || {
-        if norbanner_shell::wallpaper::external_showing().is_some() {
+        // The selected desktop mode also comes from the local Settings UI,
+        // which may be waiting for a debounced config write.
+        let own = prefer_own_wallpaper.unwrap_or_else(||
+            read_config(&norbanner_config::default_path()).is_ok_and(|c|
+                norbanner_shell::wallpaper::uses_shell_wallpaper(c.desktop.enabled, c.desktop.wallpaper)));
+        if !own && norbanner_shell::wallpaper::external_showing().is_some() {
             return None;
         }
         let image = norbanner_shell::imagery::wallpaper_behind(picture?, 1600)?;
@@ -793,10 +804,12 @@ fn settings_window_material(config: &mut tauri::utils::config::WindowConfig, win
     if !config.decorations {
         config.shadow = false;
     }
-    // Keep the existing lightweight blur fallback. Acrylic can lag on drag.
-    if let Some(effects) = config.window_effects.as_mut() {
-        effects.effects = vec![tauri::window::Effect::Blur];
-    }
+    // The DWM blur fallback can expose the native caption and the resize
+    // frame on Windows 10. The transparent WebView already paints the
+    // material and the lens supplies the static refraction when available.
+    // Never apply legacy native effects, even if no still image is available.
+    config.decorations = false;
+    config.window_effects = None;
 }
 
 fn show_window(app: &AppHandle) {
@@ -825,7 +838,13 @@ fn show_window(app: &AppHandle) {
         config.min_height = Some(340.0f64.min(config.height));
     }
     match WebviewWindowBuilder::from_config(app, &config).and_then(|window| window.build()) {
-        Ok(window) => corners::attach(&window, app.state::<corners::SettingsCorners>().inner().clone()),
+        Ok(window) => {
+            // Reassert the frameless state after the native window exists.
+            if !norbanner_shell::system::is_windows_11() {
+                let _ = window.set_decorations(false);
+            }
+            corners::attach(&window, app.state::<corners::SettingsCorners>().inner().clone());
+        },
         Err(error) => norbanner_shell::log::line(&format!("could not create Settings window: {error}")),
     }
 }
@@ -963,10 +982,7 @@ mod tests {
         assert!(!legacy.shadow);
         assert!(!legacy.decorations);
         assert!(legacy.transparent && legacy.resizable && legacy.maximizable);
-        assert!(matches!(
-            legacy.window_effects.as_ref().unwrap().effects.as_slice(),
-            [tauri::window::Effect::Blur]
-        ));
+        assert!(legacy.window_effects.is_none());
         let mut recent = original;
         settings_window_material(&mut recent, true);
         assert!(recent.shadow);

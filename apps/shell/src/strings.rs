@@ -529,10 +529,10 @@ const WORDS: &[(&str, [&str; 4])] = &[
     (
         "wall_engine_body",
         [
-            "Take its wallpaper off, or close it, to use one from here.",
-            "Quita su fondo o ciérralo para usar uno de aquí.",
-            "Retirez son fond ou fermez-le pour en utiliser un d'ici.",
-            "Remova o fundo dele ou feche-o para usar um daqui.",
+            "Enable the Mewon's static wallpaper in Settings, or close the external app.",
+            "Activa el fondo estático de Mewon's en Ajustes o cierra la otra aplicación.",
+            "Activez le fond statique de Mewon's dans les paramètres ou fermez l’application externe.",
+            "Ative o fundo estático do Mewon's nos ajustes ou feche o aplicativo externo.",
         ],
     ),
     (

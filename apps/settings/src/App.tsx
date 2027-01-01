@@ -5,7 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   checkUpdate, updatesAvailable, defaultConfig, forgetWallpaperPreview, getAutostart, installUpdate, loadConfig, loadWallpaperPreview, listFonts, logoPreview, merge, reconcileConfig,
   editDesktop, openReleaseNotes, openRepository, pickLogo, saveConfig, schemePreview, setAutostart, getShellState, setShellRunning, type ShellState,
-  getSettingsCorners, setSettingsCorners, setSettingsSoftCorners, type CornerPreference,
+  getSettingsCorners, setSettingsCorners, setSettingsSoftCorners, wallpaperEngineRunning, type CornerPreference,
   selectedMaterial, effectiveMaterial, materialTransparency, materialFill, materialStrength, type SystemMaterial,
   DESKTOP_ICON_SIZES, HOVER_EFFECTS, LYRICS_ANIMATIONS, VARIANTS, type Config, type DesktopIconSize, type HoverEffect, type LyricsAnimation, type Palette, type Patch, type UpdateInfo,
 } from "./config";
@@ -159,6 +159,11 @@ export function App() {
   const [softEdge, setSoftEdge] = useState(false);
   const softEdgeQueue = useRef<Promise<void>>(Promise.resolve());
   const [wallpaper, setWallpaper] = useState<string | null>(null);
+  const [externalRunning, setExternalRunning] = useState(false);
+  const desktopEnabled = config?.desktop?.enabled ?? true;
+  const ownWallpaper = desktopEnabled && (config?.desktop?.wallpaper ?? true);
+  const ownWallpaperShown = ownWallpaper && shellState !== "stopped";
+  const externalVisible = externalRunning && !ownWallpaperShown;
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [canUpdate, setCanUpdate] = useState(false);
   const [updateHidden, setUpdateHidden] = useState(false);
@@ -222,8 +227,13 @@ export function App() {
       polling = true;
       const generation = shellPollGeneration.current;
       try {
-        const state = await getShellState();
-        if (active && generation === shellPollGeneration.current) setShellState(state);
+        const [state, external] = await Promise.all([
+          getShellState(), wallpaperEngineRunning().catch(() => false),
+        ]);
+        if (active && generation === shellPollGeneration.current) {
+          setShellState(state);
+          setExternalRunning(external);
+        }
       } catch {
         if (active && generation === shellPollGeneration.current) setShellState(null);
       } finally {
@@ -319,9 +329,9 @@ export function App() {
   useEffect(() => {
     if (!theme) return;
     let alive = true;
-    schemePreview(theme).then((p) => { if (alive) setPalette(p); }).catch(() => {});
+    schemePreview(theme, ownWallpaperShown).then((p) => { if (alive) setPalette(p); }).catch(() => {});
     return () => { alive = false; };
-  }, [theme?.source, theme?.sourceColor, theme?.mode, theme?.variant, wallpaper]);
+  }, [theme?.source, theme?.sourceColor, theme?.mode, theme?.variant, wallpaper, ownWallpaperShown, externalVisible]);
 
   // Liquid glass: the wallpaper bent through every pane.
   const app = useRef<HTMLDivElement>(null);
@@ -349,7 +359,7 @@ export function App() {
   const fill = materialFill(transparency);
   const strength = materialStrength(transparency);
   const liquid = material === "liquid";
-  const still = true;
+  const still = !externalVisible;
   const look: Look = { surface: palette?.surface ?? "#101418", dark: !lightScheme, material, transparency };
   const latestLook = useRef(look);
   latestLook.current = look;
@@ -360,7 +370,7 @@ export function App() {
     startLens(canvas.current, app.current, latestLook.current, controller.signal, () => {
       if (!alive) return;
       lens.current?.stop(); lens.current = null; setLensed(false);
-    }).then((made) => {
+    }, ownWallpaperShown).then((made) => {
       if (!alive) { made?.stop(); return; }
       lens.current = made;
       made?.look(latestLook.current);
@@ -373,7 +383,7 @@ export function App() {
       lens.current = null;
       setLensed(false);
     };
-  }, [showGlass, still, wallpaper]);
+  }, [showGlass, still, wallpaper, ownWallpaperShown]);
   useEffect(() => { lens.current?.look(latestLook.current); }, [look.surface, look.dark, look.material, look.transparency]);
 
   const checkForUpdate = useCallback(() => {
@@ -689,24 +699,34 @@ export function App() {
   const pages: Record<Section, ReactNode> = {
     wallpaper: <>
       <div className="hero">
-        <div className="hero-wallpaper" style={wallpaper ? { backgroundImage: `url(${wallpaper})` } : undefined}>
-          <div className="hero-frame" />
+        <div className="hero-wallpaper" style={externalVisible
+          ? { display: "grid", placeItems: "center", textAlign: "center" }
+          : wallpaper ? { backgroundImage: `url(${wallpaper})` } : undefined}>
+          {externalVisible
+            ? <span className="wallpaper-hint"><Glyph name="wallpaper" size={22} /> {t.wallpaperExternalPreview}</span>
+            : <div className="hero-frame" />}
         </div>
         {palette ? <div className="swatches" aria-label={t.palette}>
           {["primary", "secondary", "tertiary", "primaryContainer", "secondaryContainer", "tertiaryContainer", "surfaceContainerHigh", "error"]
             .map((role) => <span key={role} className="swatch" title={role} style={{ background: palette[role] }} />)}
         </div> : null}
       </div>
-      <div id="wallpaper">
-        <WallpaperGallery texts={t} onApplied={setWallpaper} />
-      </div>
-      <WallpaperFolderCard t={t} config={config} change={change} />
-      {(config.desktop?.enabled ?? true) && <Card id="desktop-wallpaper">
-        <Row label={t.desktopWallpaper}>
-          <Toggle label={t.desktopWallpaper} checked={config.desktop?.wallpaper ?? true}
+      {desktopEnabled && <Card id="desktop-wallpaper">
+        <Row label={t.desktopWallpaper} hint={t.desktopWallpaperHint}>
+          <Toggle label={t.desktopWallpaper} checked={ownWallpaper}
             onChange={(wallpaper) => change({ desktop: { wallpaper } })} />
         </Row>
       </Card>}
+      <div id="wallpaper">
+        <WallpaperGallery texts={t} ownWallpaper={ownWallpaper} externalVisible={externalVisible}
+          desktopEnabled={desktopEnabled}
+          onUseWindows={() => change({ desktop: { wallpaper: false } })}
+          onApplied={(preview) => {
+            setWallpaper(preview);
+            if (desktopEnabled && !ownWallpaper) change({ desktop: { wallpaper: true } });
+          }} />
+      </div>
+      <WallpaperFolderCard t={t} config={config} change={change} />
       <Card id="wallpaper-gallery" title={t.galleryStyle}>
         <Row label={t.galleryStyle}>
           <Segmented label={t.galleryStyle} value={config.launcher.galleryStyle}
@@ -1361,7 +1381,7 @@ export function App() {
       "--material-pane": `${Math.round((fill + (1 - fill) * (liquid ? 0.10 : 0.22) * strength) * 100)}%`,
     } as CSSProperties} data-mode={config.theme.mode}
       data-scheme={isLightPalette(palette) ? "light" : "dark"}
-      data-material={material} data-glass={liquid ? "liquid" : undefined} data-lens={(showGlass && lensed) || undefined}
+      data-material={material} data-glass={liquid ? "liquid" : undefined} data-lens={(showGlass && still && lensed) || undefined}
       data-soft-corners={(wantsSoftEdge && softEdge) || undefined}>
       {showGlass ? <canvas key={wallpaper} ref={canvas} className="lens" aria-hidden="true" /> : null}
       <nav className="nav" data-tauri-drag-region>

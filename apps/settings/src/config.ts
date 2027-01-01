@@ -207,7 +207,8 @@ export type Palette = Record<string, string>;
 export const loadConfig = () => invoke<Config>("get_config");
 export const defaultConfig = () => invoke<Config>("default_config");
 export const saveConfig = (patch: Patch<Config>) => invoke<Config>("set_config", { patch });
-export const schemePreview = (theme: Config["theme"]) => invoke<Palette>("scheme_preview", { theme });
+export const schemePreview = (theme: Config["theme"], preferOwnWallpaper?: boolean) =>
+  invoke<Palette>("scheme_preview", { theme, preferOwnWallpaper });
 /** Windows' open dialog for an image; the path, or null when cancelled. */
 export const pickLogo = (filter: string) => invoke<string | null>("pick_logo", { filter });
 /** A static image selected from disk. */

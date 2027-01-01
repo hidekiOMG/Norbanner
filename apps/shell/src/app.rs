@@ -2064,7 +2064,8 @@ impl App {
     }
 
     fn detect_startup_engine(&mut self) {
-        let external = norbanner_shell::wallpaper::external_showing();
+        let external = norbanner_shell::wallpaper::external_visible(
+            self.config.desktop.enabled, self.config.desktop.wallpaper);
         if external != self.external_wallpaper { self.external_wallpaper_changed(external); }
     }
 
@@ -3309,12 +3310,18 @@ impl App {
             }
         }
         self.config = config;
+        // Reconcile the effective provider immediately when the user changes
+        // which layer is visible, rather than waiting for the next scan.
+        let previous_external = self.external_wallpaper.clone();
+        if wallpaper_changed {
+            self.detect_startup_engine();
+        }
         if desktop_changed {
             self.finish_fence_rename(false);
             self.desk_note = None;
             self.sync_desks();
         }
-        if wallpaper_changed {
+        if wallpaper_changed && previous_external == self.external_wallpaper {
             self.invalidate_panel_wallpapers();
             self.read_wallpaper();
         }
@@ -7368,10 +7375,7 @@ impl App {
                 // a look at the process list every few seconds (cheap).
                 if self.engine_checked.elapsed() >= ENGINE_CHECK {
                     self.engine_checked = Instant::now();
-                    let external = norbanner_shell::wallpaper::external_showing();
-                    if external != self.external_wallpaper {
-                        self.external_wallpaper_changed(external);
-                    }
+                    self.detect_startup_engine();
                 }
                 // The screen sample ages: take it again now and then, unless
                 // something full-screen is in front.

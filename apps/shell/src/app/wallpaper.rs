@@ -149,7 +149,8 @@ impl App {
     /// set, else what is seen.
     pub(super) fn wallpaper_files(&self) -> impl FnOnce() -> Vec<PathBuf> + Send + 'static {
         let setting = self.wall_setting.clone();
-        move || setting.map_or_else(wallpaper::visible, |path| vec![path])
+        let own = wallpaper::uses_shell_wallpaper(self.config.desktop.enabled, self.config.desktop.wallpaper);
+        move || setting.map_or_else(|| wallpaper::selected_files(own), |path| vec![path])
     }
 
     /// Whether the colours and the glass come from a picture of the screen:
@@ -170,7 +171,9 @@ impl App {
         if !path.is_file() {
             return self.tell(Kind::Failed, failed, word("wall_missing_body"));
         }
-        if wallpaper::external_showing().is_some() {
+        if !wallpaper::uses_shell_wallpaper(self.config.desktop.enabled, self.config.desktop.wallpaper)
+            && wallpaper::external_showing().is_some()
+        {
             return self.tell(Kind::Failed, word("wall_engine"), word("wall_engine_body"));
         }
         self.launcher

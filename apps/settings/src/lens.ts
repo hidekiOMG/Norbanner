@@ -189,9 +189,9 @@ function program(gl: WebGL2RenderingContext) {
 
 /** Puts the glass on `canvas`, for the panes of `app`. `null` when there is
  * no still wallpaper to look through, or no WebGL. */
-export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, first: Look, signal?: AbortSignal, onUnavailable?: () => void): Promise<Lens | null> {
+export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, first: Look, signal?: AbortSignal, onUnavailable?: () => void, preferOwnWallpaper = false): Promise<Lens | null> {
   // Width, height, then the pixels.
-  const sent = await invoke<ArrayBuffer | number[]>("wallpaper_picture").catch(() => null);
+  const sent = await invoke<ArrayBuffer | number[]>("wallpaper_picture", { preferOwnWallpaper }).catch(() => null);
   // Tauri's slower channel, its fallback, hands bytes over as a plain list.
   const picture = Array.isArray(sent) ? new Uint8Array(sent).buffer : sent;
   if (signal?.aborted || !picture || picture.byteLength <= 8) return null;
@@ -289,7 +289,7 @@ export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, fir
     if (!current() || signal?.aborted || !monitor) return;
     const id = `${monitor.position.x},${monitor.position.y},${monitor.size.width},${monitor.size.height}`;
     if (monitorId !== null && monitorId !== id) {
-      const sent = await invoke<ArrayBuffer | number[]>("wallpaper_picture").catch(() => null);
+      const sent = await invoke<ArrayBuffer | number[]>("wallpaper_picture", { preferOwnWallpaper }).catch(() => null);
       if (!current() || signal?.aborted) return;
       const data = Array.isArray(sent) ? new Uint8Array(sent).buffer : sent;
       if (!data || data.byteLength <= 8) { onUnavailable?.(); return; }

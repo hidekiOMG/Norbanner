@@ -201,6 +201,30 @@ pub fn frame_rust_showing() -> bool {
     found
 }
 
+/// The desktop's own static layer is an explicit choice. It must not be
+/// silently displaced by a running wallpaper app.
+pub fn uses_shell_wallpaper(desktop_enabled: bool, wallpaper_enabled: bool) -> bool {
+    desktop_enabled && wallpaper_enabled
+}
+
+/// The external application is visible only when the static layer is off.
+pub fn external_visible(desktop_enabled: bool, wallpaper_enabled: bool) -> Option<ExternalWallpaper> {
+    if uses_shell_wallpaper(desktop_enabled, wallpaper_enabled) {
+        None
+    } else {
+        external_showing()
+    }
+}
+
+/// Choose the same colour and image source for the shell and Settings.
+pub fn selected_files(shell_wallpaper: bool) -> Vec<PathBuf> {
+    if shell_wallpaper {
+        current().into_iter().collect()
+    } else {
+        visible()
+    }
+}
+
 /// Prefer an actual Frame Rust wallpaper window over a stale Engine config.
 /// The Engine path is retained only for its existing file watcher.
 pub fn external_showing() -> Option<ExternalWallpaper> {
@@ -647,6 +671,16 @@ mod tests {
         assert!(is_engine(Path::new(
             r"C:\Steam\wallpaper_engine\Wallpaper64.exe"
         )));
+    }
+
+    #[test]
+    fn explicit_static_layer_takes_precedence_over_external_wallpaper() {
+        assert!(uses_shell_wallpaper(true, true));
+        assert!(!uses_shell_wallpaper(true, false));
+        assert!(!uses_shell_wallpaper(false, true));
+        assert!(!uses_shell_wallpaper(false, false));
+        // The explicit static selection never queries a running provider.
+        assert_eq!(external_visible(true, true), None);
     }
 
     #[test]
