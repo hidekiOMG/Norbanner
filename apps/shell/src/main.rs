@@ -146,6 +146,19 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Some("--recover") => return guard::recover_existing(),
+        // Only initialize the newly staged portable profile. Never reset an existing install.
+        Some("--initialize-clean-profile") => {
+            let exe = env::current_exe()?;
+            let root = exe.parent().context("missing executable directory")?;
+            let path = root.join("shell.json");
+            if !root.join("mewons-clean-profile.marker").is_file()
+                || std::fs::read_to_string(&path)?.trim() != "{}"
+            {
+                bail!("clean profile initialization requires a fresh portable profile");
+            }
+            norbanner_config::save(&path, &norbanner_config::Config::first_run().sanitized())?;
+            return Ok(());
+        }
         Some("--quit") => {
             shell_link::send("quit");
             return Ok(());

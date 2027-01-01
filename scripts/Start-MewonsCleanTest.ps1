@@ -26,6 +26,12 @@ Copy-Item -LiteralPath $manifest -Destination $root
 '{}' | Set-Content -LiteralPath (Join-Path $root 'shell.json') -Encoding ASCII
 New-Item -ItemType File -Path (Join-Path $root 'mewons-clean-profile.marker') | Out-Null
 New-Item -ItemType File -Path (Join-Path $root 'mewons-welcome-v1.seen') | Out-Null
+$seed = Start-Process -FilePath (Join-Path $root 'norbanner.exe') -ArgumentList '--initialize-clean-profile' -WorkingDirectory $root -Wait -PassThru
+if ($seed.ExitCode -ne 0) { throw 'Could not seed the minimal desktop. Previous versions remain untouched.' }
+$initial = Get-Content -LiteralPath (Join-Path $root 'shell.json') -Raw | ConvertFrom-Json
+if ($initial.bar.side -ne 'bottom' -or $initial.desktop.icons -ne $false -or @($initial.desktop.widgets).Count -ne 4) {
+    throw 'Minimal desktop initialization failed. Previous versions remain untouched.'
+}
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $user = $identity.Name

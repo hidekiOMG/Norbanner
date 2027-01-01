@@ -363,7 +363,7 @@
   "folderFiles": "{count} fondos en {path}",
   "folderUnset": "Aún no has elegido una carpeta. Se usa {path}: {count} fondos.",
   "folderMissing": "Esta carpeta ya no existe: {path}",
-  "desktopIcons": "Mostrar los iconos del escritorio",
+  "desktopIcons": "Mostrar los iconos del escritorio de Windows",
   "folderStyle": "Carpetas",
   "folderGlass": "Cristal",
   "folderTheme": "Color del tema",

@@ -14,6 +14,7 @@ use windows::Win32::{
 
 use super::App;
 use crate::{
+    actions::Action,
     desktop::DesktopLayer,
     menu::Entry,
     modules::{
@@ -248,7 +249,7 @@ impl App {
     /// Where each item goes on the main screen, and the category boxes when
     /// they are grouped.
     pub(super) fn icon_layout(&self, desk: &DesktopLayer) -> (Vec<DeskIcon>, Vec<Fence>) {
-        if !self.config.desktop.icons {
+        if !self.config.desktop.icons && self.config.desktop.pinned_apps.is_empty() {
             return (Vec::new(), Vec::new());
         }
         let selected = |id: &str| self.desk_selected.iter().any(|s| s == id);
@@ -1027,7 +1028,11 @@ impl App {
             .is_some_and(|(at, last)| last == id && now.duration_since(*at) <= window);
         if double {
             self.desk_click = None;
-            super::desk::open_item(id.to_string());
+            if let Some(target) = norbanner_config::desktop_pin_target(id) {
+                self.perform(Action::Launch(target.to_owned()));
+            } else {
+                super::desk::open_item(id.to_string());
+            }
         } else {
             self.desk_click = Some((now, id.to_string()));
         }
@@ -1353,6 +1358,25 @@ impl App {
     pub(super) fn icon_menu(&mut self, i: usize, at: (i32, i32)) {
         let ids = self.desk_selected.clone();
         if ids.is_empty() {
+            return;
+        }
+        // Synthetic IDs are never passed to Explorer, even in a mixed selection.
+        let virtual_ids: Vec<String> = ids.iter().filter(|id| norbanner_config::desktop_pin_target(id).is_some()).cloned().collect();
+        if !virtual_ids.is_empty() {
+            let mut entries = Vec::new();
+            if ids.len() == 1 {
+                entries.push(Entry::Icon(1, word("open_virtual_app").into(), crate::icons::OPEN_IN_NEW));
+            }
+            entries.push(Entry::Icon(2, word("unpin_desktop").into(), crate::icons::DELETE));
+            match crate::menu::show_entries(self.menu_ctx(), self.desks[i].hwnd, at.0, at.1, &entries) {
+                Some(1) if ids.len() == 1 => {
+                    if let Some(target) = norbanner_config::desktop_pin_target(&ids[0]) {
+                        self.perform(Action::Launch(target.to_owned()));
+                    }
+                }
+                Some(2) => self.remove_desktop_pins(&virtual_ids),
+                _ => {}
+            }
             return;
         }
         let mut ours = Vec::new();

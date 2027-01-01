@@ -152,6 +152,8 @@ export interface Config {
   paths: { wallpaperDir: string; wallpaperDirs?: string[]; wallpaperFiles?: string[]; wallpaperDefaultDisabled?: boolean; wallpaperHidden?: string[] };
   /** Norbanner's own desktop; its widgets are arranged on the desktop itself. */
   desktop: {
+    /** Shortcuts stored by Mewon's, independent of Windows desktop files. */
+    pinnedApps?: { id: string; name: string }[];
     enabled: boolean;
     /** Desktop icon size preset. */
     iconSize?: DesktopIconSize;

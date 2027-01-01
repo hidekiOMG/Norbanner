@@ -250,11 +250,16 @@ impl App {
     /// Lists the Desktop folder off the UI thread (and, the first time,
     /// where Windows' desktop shows each item).
     pub(super) fn request_desk_items(&mut self) {
+        self.desk_scan_generation = self.desk_scan_generation.wrapping_add(1);
         if self.desks.is_empty() || !self.config.desktop.icons {
+            self.desk_items.clear();
+            self.append_desktop_pins();
+            self.mark_desks_dirty();
             return;
         }
+        self.append_desktop_pins();
+        self.mark_desks_dirty();
         self.desk_items_stamp = desktop_items::stamp();
-        self.desk_scan_generation = self.desk_scan_generation.wrapping_add(1);
         let generation = self.desk_scan_generation;
         let tx = self.work_tx.clone();
         let control = self.control.0 as isize;
@@ -280,6 +285,57 @@ impl App {
                 let _ = tx.send(Work::DeskItems(items, layout, generation));
                 wake(control);
             });
+    }
+
+    /// Rebuild virtual entries using the original launcher identity. A pin
+    /// never creates a .lnk, moves a file, or changes the app's icon.
+    fn append_desktop_pins(&mut self) {
+        self.desk_items.retain(|item| norbanner_config::desktop_pin_target(&item.id).is_none());
+        for pin in &self.config.desktop.pinned_apps {
+            // If the identical shortcut is already visible, don't draw a
+            // second icon. The stored pin returns when Windows icons hide.
+            if self.desk_items.iter().any(|item| item.id.eq_ignore_ascii_case(&pin.id) || (!item.target.is_empty() && item.target.eq_ignore_ascii_case(&pin.id))) {
+                continue;
+            }
+            let id = format!("{}{}", norbanner_config::DESKTOP_PIN_PREFIX, pin.id);
+            let _ = self.state.icons.get(&pin.id);
+            self.desk_items.push(DesktopItem {
+                id, name: pin.name.clone(), path: None,
+                kind: desktop_items::Kind::App, target: pin.id.clone(),
+            });
+        }
+        self.desk_selected.retain(|id| self.desk_items.iter().any(|item| &item.id == id));
+    }
+
+    pub(super) fn toggle_desktop_pin(&mut self, id: &str) {
+        if let Some(pin) = self.config.desktop.pinned_apps.iter().find(|p| p.id.eq_ignore_ascii_case(id)) {
+            let exact = format!("{}{}", norbanner_config::DESKTOP_PIN_PREFIX, pin.id);
+            self.remove_desktop_pins(&[exact]);
+            return;
+        }
+        let name = self.state.apps.iter().find(|app| app.id.eq_ignore_ascii_case(id))
+            .map(|app| app.name.clone())
+            .or_else(|| self.state.icons.name(id))
+            .unwrap_or_else(|| id.rsplit(['\\', '/']).next().unwrap_or(id).to_owned());
+        let pin = norbanner_config::DesktopPin { id: id.to_owned(), name };
+        let key = format!("{}{}", norbanner_config::DESKTOP_PIN_PREFIX, id).to_lowercase();
+        self.save_config(|c| {
+            c.desktop.pinned_apps.push(pin);
+            c.desktop.icon_categories.insert(key, crate::modules::categories::LOOSE_CATEGORY.into());
+        });
+        self.request_desk_items();
+    }
+
+    pub(super) fn remove_desktop_pins(&mut self, ids: &[String]) {
+        self.save_config(|c| {
+            c.desktop.pinned_apps.retain(|pin| !ids.iter().any(|id|
+                norbanner_config::desktop_pin_target(id).is_some_and(|target| target.eq_ignore_ascii_case(&pin.id))));
+            for id in ids.iter().filter(|id| norbanner_config::desktop_pin_target(id).is_some()) {
+                c.desktop.icon_cells.remove(&id.to_lowercase());
+                c.desktop.icon_categories.remove(&id.to_lowercase());
+            }
+        });
+        self.request_desk_items();
     }
 
     /// The Desktop folder's items arrived: places new ones, the first time
@@ -331,6 +387,7 @@ impl App {
             let _ = self.state.icons.get(&item.id);
         }
         self.desk_items = items;
+        self.append_desktop_pins();
         self.cancel_empty_fence_edit();
         self.mark_desks_dirty();
     }
@@ -1914,7 +1971,7 @@ impl App {
             Entry::Icon(12, word(if self.config.desktop.layout_locked {
                 "unlock_desktop_layout"
             } else { "lock_desktop_layout" }).into(), crate::icons::LOCK),
-            Entry::CheckIcon(5, word("show_icons").into(), self.config.desktop.icons, crate::icons::APPS),
+            Entry::CheckIcon(5, word("show_windows_desktop_icons").into(), self.config.desktop.icons, crate::icons::APPS),
             Entry::CheckIcon(
                 11,
                 word("neon_frame").into(),

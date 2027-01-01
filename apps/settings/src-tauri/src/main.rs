@@ -137,7 +137,7 @@ fn read_config(path: &Path) -> Result<Config, String> {
 /// The defaults live in `norbanner-config`; the window asks for them to reset.
 #[tauri::command]
 fn default_config() -> Config {
-    Config::default().sanitized()
+    Config::first_run().sanitized()
 }
 
 /// Merges `patch` (nested objects merge) into `shell.json`.

@@ -363,7 +363,7 @@
   "folderFiles": "{count} wallpapers in {path}",
   "folderUnset": "You haven't chosen a folder yet. Using {path}: {count} wallpapers.",
   "folderMissing": "This folder is no longer there: {path}",
-  "desktopIcons": "Show desktop icons",
+  "desktopIcons": "Show Windows desktop icons",
   "folderStyle": "Folders",
   "folderGlass": "Glass",
   "folderTheme": "Theme colour",

@@ -183,6 +183,7 @@ impl SystemMaterial {
     }
 }
 pub const MATERIAL_REFERENCE: f32 = 0.75;
+pub const MEWONS_INITIAL_TRANSPARENCY: f32 = 0.55;
 
 /// Clear-coat strength: at 75% the widget's original material is unchanged.
 pub fn material_strength(transparency: f32) -> f32 {
@@ -1031,6 +1032,17 @@ fn legacy_desktop_widgets() -> Vec<Widget> {
     ]
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopPin {
+    pub id: String,
+    pub name: String,
+}
+
+pub const DESKTOP_PIN_PREFIX: &str = "mewons-desktop-pin:";
+pub fn desktop_pin_target(id: &str) -> Option<&str> {
+    id.strip_prefix(DESKTOP_PIN_PREFIX)
+}
+
 section!(
     /// Norbanner's own desktop: widgets over the wallpaper, behind windows.
     Desktop {
@@ -1048,6 +1060,8 @@ section!(
         sample_screen: bool = false,
         /// Show the Desktop folder's files and shortcuts.
         icons: bool = true,
+        /// Independent launcher shortcuts; never written to the Windows Desktop folder.
+        pinned_apps: Vec<DesktopPin> = Vec::new(),
         /// Prevent rearranging widgets, categories and desktop icons.
         layout_locked: bool = false,
         /// Desktop icon size preset: `small`, `medium`, `large` or `custom`.
@@ -1138,6 +1152,55 @@ section!(
 );
 
 impl Config {
+    /// New installs only. Deserialization retains legacy defaults, and
+    /// upgrading an existing file never replaces the user's layout.
+    pub fn first_run() -> Self {
+        let mut config = Self::default();
+        config.apply_mewons_layout();
+        config
+    }
+
+    /// An intentionally selected, clean desktop layout. Retain wallpaper,
+    /// app pins, saved themes, note storage and other unrelated preferences.
+    pub fn apply_mewons_layout(&mut self) {
+        self.bar.side = Side::Bottom;
+        self.bar.centered = true;
+        self.bar.floating_desktop = true;
+        self.bar.persistent = true;
+        self.bar.logo_kind = Some(BarLogoKind::Mewon);
+        for entry in &mut self.bar.entries {
+            if matches!(entry.id.as_str(), "activeWindow" | "spacer") {
+                entry.enabled = false;
+            }
+        }
+        self.border.thickness = 0.0;
+        self.appearance.neon_frame = false;
+        self.theme.source = SchemeSource::Wallpaper;
+        self.theme.select_material(SystemMaterial::Liquid);
+        self.theme.material_transparency = MEWONS_INITIAL_TRANSPARENCY;
+        self.desktop.enabled = true;
+        self.desktop.icons = false;
+        self.desktop.arrange = "free".into();
+        self.desktop.hover_effect = "glow".into();
+        self.desktop.layout_locked = false;
+        self.desktop.layouts.clear();
+        self.desktop.layout_key = "1366x768".into();
+        let mut widgets = classic_desktop_theme().widgets.clone();
+        widgets.retain(|w| w.kind != "lyrics");
+        for w in &mut widgets {
+            w.background = "glass".into();
+            w.background_follows_theme = true;
+            match w.kind.as_str() {
+                "clock" => { w.x = 0.035; w.y = 0.12; w.width = 340.0; w.height = 170.0; w.font.clear(); }
+                "music" => { w.x = 0.035; w.y = 0.52; w.width = 360.0; w.height = 180.0; }
+                "notes" => { w.x = 0.775; w.y = 0.08; w.width = 260.0; w.height = 220.0; }
+                "calendar" => { w.x = 0.775; w.y = 0.47; w.width = 270.0; w.height = 280.0; }
+                _ => {}
+            }
+        }
+        self.desktop.widgets = widgets;
+    }
+
     /// Keep the chosen material in the file, but avoid glass work in the
     /// maximum-performance profile or when the slider is fully opaque.
     pub fn effective_material(&self) -> SystemMaterial {
@@ -1407,7 +1470,7 @@ pub fn load(path: &Path) -> Result<Option<Config>, ConfigError> {
 #[must_use]
 pub fn load_or_default(path: &Path) -> (Config, Option<ConfigError>) {
     match load(path) {
-        Ok(config) => (config.unwrap_or_else(|| Config::default().sanitized()), None),
+        Ok(config) => (config.unwrap_or_else(|| Config::first_run().sanitized()), None),
         Err(error) => (Config::default(), Some(error)),
     }
 }
@@ -1421,7 +1484,7 @@ pub fn save(path: &Path, config: &Config) -> Result<(), ConfigError> {
 /// the shell never overwrite each other's changes.
 pub fn update(path: &Path, edit: impl FnOnce(Config) -> Config) -> Result<Config, ConfigError> {
     let _lock = lock_for_write(path)?;
-    let config = edit(load(path)?.unwrap_or_default()).sanitized();
+    let config = edit(load(path)?.unwrap_or_else(Config::first_run)).sanitized();
     write_config(path, &config)?;
     Ok(config)
 }
@@ -1444,6 +1507,7 @@ pub fn apply_shell_shared_preferences(saved: &mut Config, before: &Config, edite
     changed!(dashboard, lyrics);
     changed!(appearance, neon_frame);
     changed!(desktop, icons);
+    changed!(desktop, pinned_apps);
     changed!(desktop, layout_locked);
     changed!(desktop, arrange);
     changed!(bar, entries);
@@ -1453,7 +1517,7 @@ pub fn apply_shell_shared_preferences(saved: &mut Config, before: &Config, edite
 /// Objects merge recursively; any other value replaces the saved one.
 pub fn patch(path: &Path, patch: serde_json::Value) -> Result<Config, ConfigError> {
     let _lock = lock_for_write(path)?;
-    let saved = load(path)?.unwrap_or_default();
+    let saved = load(path)?.unwrap_or_else(Config::first_run);
     let mut value = serde_json::to_value(saved)?;
     merge(&mut value, patch);
     let config: Config = serde_json::from_value(value).map_err(|source| ConfigError::Parse {
@@ -1681,7 +1745,33 @@ mod tests {
     }
 
     #[test]
-    fn classic_desktop_is_the_fresh_install_default() {
+    fn mewons_first_run_minimal_desktop_and_virtual_pins() {
+        let config = Config::first_run().sanitized();
+        assert_eq!(config.bar.side, Side::Bottom);
+        assert!(config.bar.centered && config.bar.floating_desktop);
+        assert_eq!(config.theme.selected_material(), SystemMaterial::Liquid);
+        assert_eq!(config.theme.material_transparency, MEWONS_INITIAL_TRANSPARENCY);
+        assert_eq!(config.border.thickness, 0.0);
+        assert!(!config.desktop.icons && !config.desktop.wallpaper);
+        assert!(config.desktop.wallpaper_path.is_empty());
+        assert_eq!(config.desktop.arrange, "free");
+        assert_eq!(config.desktop.widgets.len(), 4);
+        assert!(config.desktop.widgets.iter().all(|w| w.background_follows_theme && w.kind != "lyrics"));
+        let mut existing = config;
+        existing.desktop.wallpaper_path = "local.jpg".into();
+        existing.desktop.wallpaper = true;
+        existing.desktop.pinned_apps.push(DesktopPin { id: "example.exe".into(), name: "Example".into() });
+        existing.apply_mewons_layout();
+        assert!(existing.desktop.wallpaper);
+        assert_eq!(existing.desktop.wallpaper_path, "local.jpg");
+        let reloaded: Config = serde_json::from_value(serde_json::to_value(&existing).unwrap()).unwrap();
+        assert_eq!(reloaded.desktop.pinned_apps, existing.desktop.pinned_apps);
+        assert_eq!(desktop_pin_target("mewons-desktop-pin:example.exe"), Some("example.exe"));
+        assert_eq!(desktop_pin_target("example.exe"), None);
+    }
+
+    #[test]
+    fn classic_desktop_remains_the_legacy_default() {
         let config = Config::default().sanitized();
         let classic = classic_desktop_theme();
         assert_eq!(config.desktop.widgets, classic.widgets);

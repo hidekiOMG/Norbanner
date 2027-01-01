@@ -1178,9 +1178,10 @@ fn desk_icon(ui: &mut Ui, icon: &DeskIcon, r: Rect, amount: f32) {
     if icon.folder && ui.config.desktop.themed_folders {
         themed_folder(ui, image_rect);
     } else {
-        match ui.state.icons.get(&icon.id) {
+        let icon_id = norbanner_config::desktop_pin_target(&icon.id).unwrap_or(&icon.id);
+        match ui.state.icons.get(icon_id) {
             Some(image) => {
-                ui.p.image_fit(state::image_key(&icon.id), &image, image_rect)
+                ui.p.image_fit(state::image_key(icon_id), &image, image_rect)
             }
             None => ui.p.rect(
                 image_rect.inset(6.0 * scale),
