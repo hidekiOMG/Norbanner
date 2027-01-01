@@ -113,6 +113,9 @@ pub struct Liquid {
     /// How much the frame and the bar are of the open panel's glass (0: none
     /// is open, 1: all of it), so their colours match.
     pub shared: f32,
+    /// Optional homography from an existing tilted widget bitmap's physical
+    /// pixels to the same physical screen pixels used by the backdrop.
+    pub sample_projection: Option<[[f32; 4]; 3]>,
 }
 
 #[repr(C)]
@@ -133,6 +136,7 @@ struct Constants {
     behind_cover: [f32; 4],
     liquid_has: [f32; 4],
     liquid_frame: [f32; 4],
+    sample_projection: [[f32; 4]; 3],
     corners: [[f32; 4]; 4],
     blobs: [[f32; 4]; MAX_BLOBS],
     radii: [[f32; 4]; MAX_BLOBS],
@@ -430,6 +434,8 @@ impl Pipeline {
             behind_cover: [0.0; 4],
             liquid_has: [0.0; 4],
             liquid_frame: [0.0; 4],
+            // Identity for the ordinary bar, panels and flat widgets.
+            sample_projection: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
             corners: scene.corners,
             blobs: [[0.0; 4]; MAX_BLOBS],
             radii: [[0.0; 4]; MAX_BLOBS],
@@ -476,6 +482,9 @@ impl Pipeline {
             constants.liquid_frame[1] = if liquid.frosted { 1.0 } else { 0.0 };
             constants.liquid_frame[3] = liquid.veil;
             constants.counts[2] = liquid.shared;
+            if let Some(projection) = liquid.sample_projection {
+                constants.sample_projection = projection;
+            }
             constants.liquid_has[3] = if liquid.clear { 1.0 } else { 0.0 };
             // The shader tints with the plain colour.
             constants.surface = [c.r, c.g, c.b, 1.0];

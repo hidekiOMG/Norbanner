@@ -19,6 +19,7 @@ cbuffer Scene : register(b0)
     float4 behindCover;  // behind uv = pixel * xy + zw
     float4 liquidHas;    // x: sharp wallpaper, y: picture of what is behind, z: how much the frame tints, w: the frame is only its edge (0/1)
     float4 liquidFrame;  // x: how much the theme's colour fills the frame (0-1), y: the frame blurs what is behind (0/1), z: a window fills the hole (0/1), w: the veil of a panel that shows live what is behind it (0: none does)
+    float4 sampleProjection[3]; // local px -> screen px; identity except for tilted widgets
     float4 corners[4];   // the colour beside each corner of the hole, as it shows on the screen: straight rgb, a: known (0/1); top left, top right, bottom left, bottom right
     float4 blobs[24];    // x, y, w, h
     float4 blobRadii[24];// radius in x
@@ -143,6 +144,19 @@ float2 unframed(float2 p, float margin)
     return q * 2.0 - p;
 }
 
+// The widget is still drawn into its existing bitmap and then turned by
+// Direct2D. Sample the backdrop at that final screen position, not at the
+// bitmap's origin. The lens geometry and bevel remain in local pixels.
+float2 backdropPoint(float2 p)
+{
+    if (sampleProjection[2].w < 0.5)
+        return p;
+    float3 q = float3(p, 1.0);
+    float w = max(dot(sampleProjection[2].xyz, q), 0.01);
+    return float2(dot(sampleProjection[0].xyz, q),
+                  dot(sampleProjection[1].xyz, q)) / w;
+}
+
 // The picture behind the glass at pixel `p`: the windows inside the frame
 // (`window` = 1), the wallpaper under the frame itself.
 float3 through(float2 p, float blur, float window)
@@ -151,10 +165,10 @@ float3 through(float2 p, float blur, float window)
     float3 apps = 0.0;
     [branch]
     if (window < 0.999)
-        wall = soft(wallpaper, p * cover.xy + cover.zw, cover.xy, blur);
+        wall = soft(wallpaper, backdropPoint(p) * cover.xy + cover.zw, cover.xy, blur);
     [branch]
     if (window > 0.001)
-        apps = soft(behind, unframed(p, 4.0 + blur) * behindCover.xy + behindCover.zw, behindCover.xy, blur);
+        apps = soft(behind, backdropPoint(unframed(p, 4.0 + blur)) * behindCover.xy + behindCover.zw, behindCover.xy, blur);
     return lerp(wall, apps, window);
 }
 

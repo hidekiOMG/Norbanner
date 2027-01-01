@@ -454,6 +454,7 @@ pub struct Keep {
     bitmap: ID2D1Bitmap1,
     previous: ID2D1Image,
     tilted: bool,
+    tilt_projection: Option<[[f32; 4]; 3]>,
     opacity: f32,
 }
 
@@ -461,8 +462,10 @@ pub struct Painter<'a> {
     gpu: &'a Gpu,
     transforms: Vec<Matrix3x2>,
     clips: Vec<RECT>,
-    /// Drawing into a tilted widget's own bitmap, where lenses cannot go.
+    /// Drawing into an offscreen bitmap. Only the existing widget tilt
+    /// target has the projection needed for a shared liquid lens.
     tilted: bool,
+    tilt_projection: Option<[[f32; 4]; 3]>,
     pub opacity: f32,
     /// How liquid glass looks in this frame (sizes in logical pixels) and
     /// its colour, while that theme is on.
@@ -485,6 +488,7 @@ impl<'a> Painter<'a> {
             transforms: Vec::new(),
             clips: Vec::new(),
             tilted: false,
+            tilt_projection: None,
             opacity: 1.0,
             glass: None,
         }
@@ -1702,17 +1706,37 @@ impl<'a> Painter<'a> {
     }
 
     /// A pane of liquid glass over what was drawn so far. `false` when the
-    /// theme is off or it cannot go here (a widget turned in depth): the
-    /// caller draws its usual card.
+    /// theme is off or the target cannot support it: the caller draws
+    /// its usual card. A tilted widget uses its existing bitmap.
     pub fn lens(&mut self, r: Rect, radius: f32) -> bool {
         let Some((look, colour)) = self.glass.clone() else {
             return false;
         };
         let m = self.current();
-        if self.tilted || m.M12.abs() > 1.0e-4 || m.M21.abs() > 1.0e-4 {
+        if m.M12.abs() > 1.0e-4 || m.M21.abs() > 1.0e-4 {
             return false;
         }
-        let Some((rtv, width, height)) = self.gpu.target.borrow().clone() else {
+        // Other cached bitmaps have no screen-space projection. Do not
+        // accidentally paint a screen lens into one of those.
+        let projection = if self.tilted {
+            let Some(projection) = self.tilt_projection else { return false };
+            if !matches!(look.material, Some((norbanner_config::SystemMaterial::Liquid, _))) {
+                return false;
+            }
+            Some(projection)
+        } else {
+            None
+        };
+        // Submit Direct2D's clear/draws before accessing its target with D3D,
+        // just as for the existing GPU gel inside a tilted widget.
+        if unsafe { self.gpu.dc.Flush(None, None) }.is_err() {
+            return false;
+        }
+        let Some((rtv, width, height)) = (if projection.is_some() {
+            self.own_target()
+        } else {
+            self.gpu.target.borrow().clone()
+        }) else {
             return false;
         };
         if r.w < 1.0 || r.h < 1.0 || self.opacity <= 0.003 {
@@ -1758,27 +1782,15 @@ impl<'a> Painter<'a> {
                 bezel: (look.bezel * s).min(half * 0.9),
                 depth: look.depth * s,
                 blur: look.blur * s,
+                sample_projection: projection,
                 ..look
             }),
             ..Default::default()
         };
-        // Direct2D's work so far goes first: the pane is drawn on it.
-        // SAFETY: Between BeginDraw and EndDraw, on the shared device.
-        let flushed = unsafe { self.gpu.dc.Flush(None, None) };
-        flushed.is_ok()
-            && self
-                .gpu
-                .blob
-                .paint(
-                    &self.gpu.ctx,
-                    &rtv,
-                    width,
-                    height,
-                    &scene,
-                    Some((clip, self.opacity)),
-                    None,
-                )
-                .is_ok()
+        self.gpu.blob.paint(
+            &self.gpu.ctx, &rtv, width, height, &scene,
+            Some((clip, self.opacity)), None,
+        ).is_ok()
     }
 
     /// Liquid that drips, over what was drawn so far, inside `within`; a
@@ -1935,6 +1947,7 @@ impl<'a> Painter<'a> {
 
     pub fn begin_tilt(&mut self, r: Rect, degrees: f32, pitch: f32) -> Option<Tilt> {
         if (degrees.abs() < 0.5 && pitch.abs() < 0.5)
+            || self.tilted
             || !self.clips.is_empty()
             || r.w < 1.0
             || r.h < 1.0
@@ -1976,6 +1989,7 @@ impl<'a> Painter<'a> {
             let previous = dc.GetTarget().ok()?;
             dc.SetTarget(&bitmap);
             self.tilted = true;
+            self.tilt_projection = Some(tilt_sample_projection(r, degrees, pitch, scale, self.current()));
             dc.Clear(Some(&D2D1_COLOR_F::default()));
             self.transforms
                 .push(Matrix3x2::translation(-r.x, -r.y) * self.current());
@@ -2010,6 +2024,7 @@ impl<'a> Painter<'a> {
         unsafe {
             dc.SetTarget(&previous);
             self.tilted = false;
+            self.tilt_projection = None;
             // Drawn at the origin so the turn is about the widget's middle.
             self.transforms
                 .push(Matrix3x2::translation(r.x, r.y) * self.current());
@@ -2151,6 +2166,7 @@ impl<'a> Painter<'a> {
                 bitmap,
                 previous,
                 tilted: self.tilted,
+                tilt_projection: self.tilt_projection.take(),
                 opacity: self.opacity,
             };
             self.tilted = true;
@@ -2165,6 +2181,7 @@ impl<'a> Painter<'a> {
         unsafe { self.gpu.dc.SetTarget(&keep.previous) };
         self.apply();
         self.tilted = keep.tilted;
+        self.tilt_projection = keep.tilt_projection;
         self.opacity = keep.opacity;
         with_cache(|cache| {
             let now = cache.frame;
@@ -2265,6 +2282,57 @@ fn turned(r: Rect, degrees: f32, pitch: f32) -> windows_numerics::Matrix4x4 {
         * windows_numerics::Matrix4x4::translation(cx, cy, 0.0)
 }
 
+/// Match end_tilt's perspective and its outer Direct2D transform exactly,
+/// while mapping physical bitmap pixels to physical screen pixels.
+fn tilt_sample_projection(
+    r: Rect, degrees: f32, pitch: f32, dpi: f32, outer: Matrix3x2,
+) -> [[f32; 4]; 3] {
+    let t = turned(r, degrees, pitch);
+    let tx = r.x * outer.M11 + r.y * outer.M21 + outer.M31;
+    let ty = r.x * outer.M12 + r.y * outer.M22 + outer.M32;
+    [
+        [t.M11 * outer.M11 + t.M12 * outer.M21 + t.M14 * tx,
+         t.M21 * outer.M11 + t.M22 * outer.M21 + t.M24 * tx,
+         dpi * (t.M41 * outer.M11 + t.M42 * outer.M21 + t.M44 * tx), 0.0],
+        [t.M11 * outer.M12 + t.M12 * outer.M22 + t.M14 * ty,
+         t.M21 * outer.M12 + t.M22 * outer.M22 + t.M24 * ty,
+         dpi * (t.M41 * outer.M12 + t.M42 * outer.M22 + t.M44 * ty), 0.0],
+        [t.M14 / dpi, t.M24 / dpi, t.M44, 1.0],
+    ]
+}
+
+#[cfg(test)]
+mod liquid_glass_match_tests {
+    use super::*;
+
+    fn sample(rows: [[f32; 4]; 3], x: f32, y: f32) -> (f32, f32) {
+        let dot = |row: [f32; 4]| row[0] * x + row[1] * y + row[2];
+        let w = dot(rows[2]);
+        assert!(w > 0.01);
+        (dot(rows[0]) / w, dot(rows[1]) / w)
+    }
+
+    #[test]
+    fn physical_backdrop_follows_the_tilt_at_each_dpi() {
+        let r = Rect::new(80.0, 50.0, 320.0, 150.0);
+        let outer = Matrix3x2::translation(17.0, -11.0);
+        for dpi in [1.0, 1.25, 1.5, 2.0] {
+            for (yaw, pitch) in [(0.0, 0.0), (24.0, 0.0), (-24.0, 18.0), (14.0, -20.0)] {
+                let turn = turned(r, yaw, pitch);
+                let rows = tilt_sample_projection(r, yaw, pitch, dpi, outer);
+                for (x, y) in [(0.0, 0.0), (r.w, 0.0), (0.0, r.h), (r.w, r.h), (r.w / 2.0, r.h / 2.0)] {
+                    let w = x * turn.M14 + y * turn.M24 + turn.M44;
+                    let expected_x = ((x * turn.M11 + y * turn.M21 + turn.M41) / w + r.x + 17.0) * dpi;
+                    let expected_y = ((x * turn.M12 + y * turn.M22 + turn.M42) / w + r.y - 11.0) * dpi;
+                    let (actual_x, actual_y) = sample(rows, x * dpi, y * dpi);
+                    assert!((actual_x - expected_x).abs() < 0.01);
+                    assert!((actual_y - expected_y).abs() < 0.01);
+                }
+            }
+        }
+    }
+}
+
 /// A turn of `degrees` around the horizontal axis (row vectors, as
 /// Direct2D's): positive brings the top closer.
 fn rotation_x(degrees: f32) -> windows_numerics::Matrix4x4 {
@@ -2341,3 +2409,4 @@ mod performance_cache_tests {
         assert!(images.contains_key(&2));
     }
 }
+

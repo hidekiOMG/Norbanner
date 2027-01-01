@@ -109,6 +109,7 @@ pub fn liquid(tint: f32, colour: Color) -> Liquid {
         frosted: false,
         veil: 0.0,
         shared: 0.0,
+        sample_projection: None,
         dark: 0.2126 * colour.r + 0.7152 * colour.g + 0.0722 * colour.b < 0.5,
     }
 }

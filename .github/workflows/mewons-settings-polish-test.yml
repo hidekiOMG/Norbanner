@@ -102,6 +102,8 @@ jobs:
         run: |
           cargo test --locked --release -p norbanner inline_fence
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner liquid_glass_match_tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner the_shader_compiles
       - name: Test independent desktop locks and menu icons
         run: |
@@ -144,7 +146,7 @@ jobs:
         id: package
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Clean-Desktop-Settings-Fix
+          name: Mewons-0.2.10-Liquid-Glass-Match
           path: portable/
           if-no-files-found: error
           retention-days: 14
