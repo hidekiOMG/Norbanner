@@ -446,6 +446,10 @@ pub struct Screen {
     pub covered: bool,
     /// Last real launcher rect; the farewell starts here, not at a guessed corner.
     animation_logo: Option<Rect>,
+    // Unlike the farewell's remembered hit slot, this anchor only lives for
+    // one successful startup jump and is invalidated on geometry/art changes.
+    startup_jump_anchor: Option<bar::LogoAnchor>,
+    pub(crate) startup_jump_drawn: bool,
     pub bar_state: BarState,
     pub dash_state: DashState,
     pub osd_state: OsdState,
@@ -683,6 +687,8 @@ impl Screen {
             corners: [[0.0; 4]; 4],
             covered: false,
             animation_logo: None,
+            startup_jump_anchor: None,
+            startup_jump_drawn: false,
             bar_state: BarState::default(),
             dash_state: DashState::default(),
             osd_state: OsdState::default(),
@@ -816,6 +822,19 @@ impl Screen {
             self.dock_morph.snap(-1.0);
         }
         self.dirty = true;
+    }
+
+    pub(crate) fn arm_startup_jump(&mut self) -> bool {
+        if self.rect.left != 0 || self.rect.top != 0 || self.is_fullscreen || self.hidden {
+            return false;
+        }
+        self.startup_jump_anchor = self.bar_state.logo_anchor;
+        self.startup_jump_anchor.is_some()
+    }
+
+    pub(crate) fn clear_startup_jump(&mut self) {
+        self.startup_jump_anchor = None;
+        self.startup_jump_drawn = false;
     }
 
     /// Show the independent lifecycle layer above normal windows without
@@ -1493,6 +1512,9 @@ impl Screen {
         session_state: &SessionState,
         now: Instant,
     ) -> Result<()> {
+        self.startup_jump_drawn = false;
+        // Never retain a previous frame's logo when this draw omits the bar.
+        self.bar_state.logo_anchor = None;
         if self.is_fullscreen {
             self.dirty = false;
             self.tick = false;
@@ -1717,8 +1739,18 @@ impl Screen {
             .filter(|d| d.moving)
             .map(|d| (d.app_id.clone(), d.at))
             .or_else(|| self.desk_ghost.clone());
-        let only = in_parts.then_some(parts.as_slice());
+        let only = (in_parts && !matches!(lifecycle, Some(crate::modules::overlay::Overlay::Habitual(_)))).then_some(parts.as_slice());
         let animation_logo = self.animation_logo;
+        let bounds = Rect::new(0.0, 0.0, w, h);
+        let jump = self.startup_jump_anchor.and_then(|anchor| {
+            if !primary || reveal < 0.999 || visibility < 0.999
+                || !config.appearance.mascot_startup_animation || config.appearance.anim() <= 0.0 {
+                return None;
+            }
+            crate::modules::overlay::jump_progress(lifecycle?, now)
+                .map(|t| bar::JumpRequest { anchor, bounds, clip: bar_rect, t })
+        });
+        let mut jump_drawn = false;
         let content = |p: &mut Painter| {
             p.glass = glass;
             let mut ui = Ui {
@@ -1737,6 +1769,7 @@ impl Screen {
             ui.p.opacity *= visibility;
             bar_state.floating_rect = None;
             bar_state.floating_radius = 0.0;
+            let mut jump_paint = None;
             if let Some(plan) = bar_plan.take() {
                 ui.p.clip(bar_rect);
                 let before = ui.p.opacity;
@@ -1749,7 +1782,12 @@ impl Screen {
                     Side::Top => Rect::new(full_rect.x, full_rect.y - travel, full_rect.w, full_rect.h),
                     Side::Bottom => Rect::new(full_rect.x, full_rect.y + travel, full_rect.w, full_rect.h),
                 };
-                bar::draw(&mut ui, shifted, bar_state, monitor, placements.dock_progress, plan);
+                jump_paint = bar::draw(&mut ui, shifted, bar_state, monitor, placements.dock_progress, plan, jump);
+                if reveal < 0.999 || visibility < 0.999
+                    || bar_state.logo_anchor.is_some_and(|anchor|
+                        !crate::modules::overlay::fully_inside(anchor.rect, bar_rect)) {
+                    bar_state.logo_anchor = None;
+                }
                 clip_hits(&mut ui.hits[first_hit..], bar_rect);
                 ui.p.opacity = before;
                 ui.p.unclip();
@@ -1857,11 +1895,20 @@ impl Screen {
                 });
             }
             ui.p.opacity = original_opacity;
+            if let Some(paint) = jump_paint {
+                paint.draw(ui.p);
+                jump_drawn = true;
+            }
             if let Some(overlay) = lifecycle {
                 crate::modules::overlay::draw(&mut ui, Rect::new(0.0, 0.0, w, h), overlay, now, animation_logo);
             }
         };
-        gpu.frame(&mut self.surface, &blob_scene, 96.0 * s, only, content)?;
+        let result = gpu.frame(&mut self.surface, &blob_scene, 96.0 * s, only, content);
+        if result.is_err() {
+            self.bar_state.logo_anchor = None;
+        }
+        result?;
+        self.startup_jump_drawn = jump_drawn;
         if lifecycle.is_none() {
             self.animation_logo = hits.iter()
                 .find(|h| matches!(&h.kind, HitKind::Click(crate::actions::Action::ToggleLauncher)))
@@ -2493,3 +2540,4 @@ fn osd_side_resolves_all_bar_positions() {
         }
     }
 }
+

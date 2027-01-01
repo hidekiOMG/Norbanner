@@ -63,6 +63,8 @@ pub struct BarState {
     /// Rounded desktop bar's actual visible and interactive bounds.
     pub floating_rect: Option<Rect>,
     pub floating_radius: f32,
+    /// Real Mewon artwork destination and cache generation from this draw.
+    pub(crate) logo_anchor: Option<LogoAnchor>,
 }
 
 /// The place, among the app folders', of the button that shows the apps the
@@ -90,6 +92,7 @@ impl Default for BarState {
             hidden: Vec::new(),
             floating_rect: None,
             floating_radius: 0.0,
+            logo_anchor: None,
         }
     }
 }
@@ -478,7 +481,7 @@ fn plan_once(ui: &mut Ui, bar: Rect, monitor: isize, dock_progress: f32) -> BarP
 }
 
 pub(crate) fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize,
-    dock_progress: f32, plan: BarPlan)
+    dock_progress: f32, plan: BarPlan, jump: Option<JumpRequest>) -> Option<JumpPaint>
 {
     let tokens = plan.tokens;
     let mut compact = Ui {
@@ -486,11 +489,11 @@ pub(crate) fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize,
         hits: &mut *ui.hits, pointer: ui.pointer, pressed: ui.pressed,
         now: ui.now, layer: ui.layer,
     };
-    draw_plan(&mut compact, bar, state, monitor, dock_progress, plan);
+    draw_plan(&mut compact, bar, state, monitor, dock_progress, plan, jump)
 }
 
 fn draw_plan(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize,
-    dock_progress: f32, plan: BarPlan)
+    dock_progress: f32, plan: BarPlan, jump: Option<JumpRequest>) -> Option<JumpPaint>
 {
     let BarPlan { entries, apps, fit, slots, pill, shape, .. } = plan;
     let t = *ui.t;
@@ -549,13 +552,19 @@ fn draw_plan(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize,
     state.keyboard = None;
     state.battery = None;
     state.power = None;
+    state.logo_anchor = None;
+    let mut jump_paint = None;
     // The items sit in the frame itself, whole or gathered in the middle:
     // the bar is one with it, with no pane, edge or island of its own.
     for (entry, slot) in entries.iter().zip(&slots) {
         let Some(slot) = *slot else { continue };
         let rect = along.rect(slot, (cross, inner));
         match entry {
-            Entry::Logo => logo(ui, rect),
+            Entry::Logo => {
+                let (anchor, paint) = logo(ui, rect, jump);
+                state.logo_anchor = anchor;
+                jump_paint = paint;
+            }
             Entry::Workspaces => {
                 workspaces(ui, rect, state, &apps, fit, along, monitor);
             }
@@ -573,6 +582,7 @@ fn draw_plan(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize,
             Entry::Music => music(ui, rect, along),
         }
     }
+    jump_paint
 }
 
 /// The corners of the apps' group: squarer than a pill, so the tiles inside
@@ -874,7 +884,43 @@ fn logo_colour(mode: BarLogoColorMode, custom: &str, playing: bool, cover: Optio
 
 /// The logo, on its own (no background): the image set in `bar.logo`, or
 /// Norbanner's. It grows a little under the pointer. Click: the launcher.
-fn logo(ui: &mut Ui, rect: Rect) {
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LogoAnchor {
+    pub rect: Rect,
+    key: u64,
+}
+impl LogoAnchor {
+    fn matches(self, other: Self) -> bool {
+        self.key == other.key && (self.rect.x-other.rect.x).abs() < 0.25
+            && (self.rect.y-other.rect.y).abs() < 0.25
+            && (self.rect.w-other.rect.w).abs() < 0.25
+            && (self.rect.h-other.rect.h).abs() < 0.25
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct JumpRequest {
+    pub anchor: LogoAnchor,
+    pub bounds: Rect,
+    pub clip: Rect,
+    pub t: f32,
+}
+
+pub(crate) struct JumpPaint {
+    image: Arc<IconImage>,
+    key: u64,
+    pose: super::overlay::JumpPose,
+}
+impl JumpPaint {
+    pub(crate) fn draw(self, p: &mut crate::render::paint::Painter) {
+        let (cx, cy) = self.pose.rect.center();
+        p.push_scale_xy(self.pose.sx, self.pose.sy, cx, cy);
+        p.image_fit(self.key, &self.image, self.pose.rect);
+        p.pop_transform();
+    }
+}
+
+fn logo(ui: &mut Ui, rect: Rect, jump: Option<JumpRequest>) -> (Option<LogoAnchor>, Option<JumpPaint>) {
     let hovered = ui.hovered(rect);
     ui.click(rect, Action::ToggleLauncher);
     let mewon = ui.config.bar.effective_logo_kind() == norbanner_config::BarLogoKind::Mewon;
@@ -888,12 +934,24 @@ fn logo(ui: &mut Ui, rect: Rect) {
     );
     if let Some(logo) = ui.state.logo.clone() {
         let (logo, key) = cached_logo(logo, colour);
+        let anchor = LogoAnchor { rect: image, key };
+        if mewon && let Some(request) = jump
+            && request.anchor.matches(anchor)
+            && super::overlay::fully_inside(image, request.clip)
+            && super::overlay::fully_inside(image, request.bounds)
+        {
+            // The same image and tint, painted once outside the bar's clip.
+            let pose = super::overlay::jump_pose(image, request.bounds, ui.config.bar.side, request.t);
+            return (Some(anchor), Some(JumpPaint { image: logo, key, pose }));
+        }
         ui.p.image_fit(key, &logo, image);
+        return (mewon.then_some(anchor), None);
     } else {
         let (cx, cy) = rect.center();
         let colour = colour.map_or(ui.pal.primary, Color::from_u32);
         ui.p.icon(icons::DEPLOYED_CODE, cx, cy, side * 0.8, 1.0, colour);
     }
+    (None, None)
 }
 
 /// The workspaces holding windows, in order. A new one appears as soon as
@@ -2160,3 +2218,4 @@ mod floating_bar_motion_tests {
             vec![Some((210.0, 40.0)), Some((680.0, 40.0))]);
     }
 }
+

@@ -1,7 +1,7 @@
-name: Mewon's 0.2.10 - Original wallpaper and responsive glass
+name: Mewon's 0.2.10 - Startup mascot jump
 on:
   push:
-    branches: [mewons-wallpaper-sources-materials-0.2.10]
+    branches: [mewons-startup-jump-0.2.10]
   workflow_dispatch:
 permissions:
   contents: read
@@ -78,6 +78,8 @@ jobs:
           cargo test --locked --release -p norbanner modules::overlay::tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner live_wallpaper::tests
+      - name: Verify Windows taskbar preference restoration
+        run: cargo test --locked --release -p norbanner-shell taskbar::tests
       - name: Test category labels and icon sizing
         run: |
           cargo test --locked --release -p norbanner-config desktop_category_polish
@@ -140,7 +142,7 @@ jobs:
         id: package
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Original-Wallpaper-Glass
+          name: Mewons-0.2.10-Startup-Jump
           path: portable/
           if-no-files-found: error
           retention-days: 14
@@ -174,9 +176,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Original-Wallpaper-Glass-Verification
+          name: Mewons-Startup-Jump-Verification
           path: |
             antivirus-report/
             antivirus-exact/
           if-no-files-found: warn
           retention-days: 14
+

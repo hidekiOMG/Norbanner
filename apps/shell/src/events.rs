@@ -125,5 +125,7 @@ pub fn startup_interaction_pending() -> bool {
         Event::MouseDown { .. } | Event::PointerPressed { .. } | Event::Key { .. }
         | Event::SuperTap | Event::Workspace(_) | Event::AppKey { .. } | Event::WinKey(true)
         | Event::Command(_) | Event::Quit | Event::Wheel { .. }
+        | Event::DisplayChange | Event::DesktopReveal | Event::Service(crate::app::WM_CONFIG)
     )))
 }
+

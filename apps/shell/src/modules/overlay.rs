@@ -39,7 +39,7 @@ pub fn mark_welcome_seen(config: &Path) {
     }
 }
 
-const HABITUAL_DURATION: f32 = 1.05;
+const HABITUAL_DURATION: f32 = 0.95;
 const FAREWELL_DURATION: f32 = 1.25;
 
 impl Overlay {
@@ -161,13 +161,68 @@ fn landing(t:f32,initial:Pose)->Pose {
         tilt:initial.tilt*(1.0-ramp(t,0.0,0.43)),
         mouth:0.0,alpha:1.0-ramp(t,0.90,1.04)}
 }
-fn habitual(t:f32)->Pose {
-    let s=pop(t,0.23,0.62);
-    let z=ramp(t,1.51,2.09);
-    Pose { y:450.0-44.0*s,
-        scale:mix(mix(0.005,0.595,out(t/0.48)),4.7,z),
-        stretch:1.0+0.32*s,
-        eye:0.0,tilt:0.0,mouth:0.0,alpha:1.0-ramp(t,1.52,1.81) }
+/// Progress for the routine jump, independent of the welcome/farewell clocks.
+pub(crate) fn jump_progress(overlay: Overlay, now: Instant) -> Option<f32> {
+    match overlay {
+        Overlay::Habitual(_) => Some((overlay.elapsed(now) / HABITUAL_DURATION).clamp(0.0, 1.0)),
+        _ => None,
+    }
+}
+
+/// The real logo's square, in logical monitor coordinates. Its transparent
+/// padding and fitted aspect ratio are preserved by drawing the same bitmap.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct JumpPose {
+    pub rect: Rect,
+    pub sx: f32,
+    pub sy: f32,
+}
+
+pub(crate) fn fully_inside(rect: Rect, bounds: Rect) -> bool {
+    rect.w > 0.0 && rect.h > 0.0 && rect.x >= bounds.x - 0.01
+        && rect.y >= bounds.y - 0.01 && rect.right() <= bounds.right() + 0.01
+        && rect.bottom() <= bounds.bottom() + 0.01
+}
+
+pub(crate) fn jump_pose(anchor: Rect, bounds: Rect, side: norbanner_config::Side, t: f32) -> JumpPose {
+    use norbanner_config::Side;
+    let t = t.clamp(0.0, 1.0);
+    // Keep the exact fitted logo at the two endpoints. Anticipation, a single
+    // arcing hop, then a tiny squash/rebound are all driven by wall time.
+    if t <= 0.0 || t >= 1.0 {
+        return JumpPose { rect: anchor, sx: 1.0, sy: 1.0 };
+    }
+    let (ox, oy) = anchor.center();
+    let hop = ((t - 0.08) / 0.74).clamp(0.0, 1.0);
+    let arc = if hop <= 0.0 || hop >= 1.0 { 0.0 } else { (PI * hop).sin() };
+    let rebound = beat(t, 0.82, 0.98);
+    let squeeze = beat(t, 0.0, 0.08) * 0.14 + beat(t, 0.79, 0.91) * 0.13;
+    let stretch = beat(t, 0.08, 0.30) * 0.10;
+    let normal = 1.0 - squeeze + stretch;
+    let across = 1.0 / normal.sqrt();
+    let (sx, sy) = match side {
+        Side::Top | Side::Bottom => (across, normal),
+        Side::Left | Side::Right => (normal, across),
+    };
+    let size = anchor.w.max(anchor.h).max(1.0);
+    let span = bounds.w.min(bounds.h);
+    let max_scale = (span * 0.23 / size).clamp(1.0, 3.2);
+    let scale = 1.0 + (max_scale - 1.0) * arc + 0.08 * rebound;
+    let (w, h) = (anchor.w * scale, anchor.h * scale);
+    let travel = (span * 0.22).min(size * 5.5) * arc + size * 0.11 * rebound;
+    let (dx, dy) = match side {
+        Side::Left => (travel, 0.0),
+        Side::Right => (-travel, 0.0),
+        Side::Top => (0.0, travel),
+        Side::Bottom => (0.0, -travel),
+    };
+    let keep_inside = |v: f32, start: f32, span: f32, half: f32| {
+        if half * 2.0 >= span { start + span * 0.5 }
+        else { v.clamp(start + half, start + span - half) }
+    };
+    let cx = keep_inside(ox + dx, bounds.x, bounds.w, w * sx * 0.5);
+    let cy = keep_inside(oy + dy, bounds.y, bounds.h, h * sy * 0.5);
+    JumpPose { rect: Rect::new(cx - w * 0.5, cy - h * 0.5, w, h), sx, sy }
 }
 
 fn rgba(r:f32,g:f32,b:f32,a:f32)->Color { Color::rgba(r,g,b,a) }
@@ -298,10 +353,10 @@ fn welcome_glass(glass: &LifecycleGlass, p: &mut Painter, r: Rect, t: f32, colla
     p.animation_mask(&mask, r, |p| glass.paint(p, r, projected, alpha, t));
 }
 
-fn habitual_glass_alpha(t: f32) -> f32 {
-    ramp(t, 0.0, 0.25) * (1.0 - ramp(t, 1.51, 2.12))
-}
 pub fn draw(ui:&mut Ui,r:Rect,overlay:Overlay,now:Instant,logo:Option<Rect>) {
+    // The regular bar renders its own jump outside its clip. No full-screen
+    // glass, additional texture, or modal hit layer for routine startup.
+    if matches!(overlay, Overlay::Habitual(_)) { return; }
     let t=overlay.timeline(now);
     let (cx,cy)=r.center();
     let u=unit(r);
@@ -335,26 +390,7 @@ pub fn draw(ui:&mut Ui,r:Rect,overlay:Overlay,now:Instant,logo:Option<Rect>) {
             let p=landing(t,initial);
             mascot(ui.p,(cx,r.y+p.y/900.0*r.h),p,u);
         }
-        Overlay::Habitual(_) => {
-            // Only the small, pre-blurred wallpaper texture (never the full
-            // wallpaper). No capture, decoding or blur on the animation thread.
-            // For moving wallpapers or an unavailable texture keep the live veil.
-            let alpha=habitual_glass_alpha(t);
-            let texture_alpha = ui.state.backdrop_received_at.map_or(1.0, |ready| {
-                ramp(now.saturating_duration_since(ready).as_secs_f32(), 0.0, 0.15)
-            });
-            if alpha>0.003 {
-                ui.p.faded(alpha, |p| {
-                    if let Some((key, image)) = glass.blurred {
-                        p.faded(0.86 * texture_alpha, |p| p.image_window(key, image, r, r, 0.0));
-                    }
-                    p.rect(r,0.0,glass.tint);
-                    p.rect_vgradient(r,0.0,white(0.045),rgba(0.0,0.0,0.0,0.09));
-                });
-            }
-            let p=habitual(t);
-            mascot(ui.p,(cx,cy+(p.y-450.0)*u),p,u);
-        }
+        Overlay::Habitual(_) => {}
         Overlay::Bye(_) => {
             let target=logo.unwrap_or(Rect::new(r.x+r.w*0.14,r.bottom()-42.0*u,42.0*u,42.0*u));
             let (ox,oy)=target.center();
@@ -454,12 +490,38 @@ mod tests {
         assert!(!uses_still_glass(&config, &state));
     }
     #[test]
-    fn glass_fades_with_the_normal_startup() {
-        assert_eq!(habitual_glass_alpha(0.0),0.0);
-        assert_eq!(habitual_glass_alpha(0.5),1.0);
-        assert_eq!(habitual_glass_alpha(1.4),1.0);
-        assert!(habitual_glass_alpha(1.8)>0.0 && habitual_glass_alpha(1.8)<1.0);
-        assert_eq!(habitual_glass_alpha(2.3),0.0);
+    fn startup_jump_lands_exactly_and_stays_inside_each_edge() {
+        use norbanner_config::Side;
+        for bounds in [Rect::new(0.0, 0.0, 1366.0, 768.0),
+            Rect::new(0.0, 0.0, 640.0, 360.0), Rect::new(0.0, 0.0, 480.0, 800.0)] {
+            for size in [22.0, 36.0, 52.0] {
+                for (side, anchor) in [
+                    (Side::Left, Rect::new(4.0, 5.0, size, size)),
+                    (Side::Right, Rect::new(bounds.w-size-4.0, 5.0, size, size)),
+                    (Side::Top, Rect::new(4.0, 5.0, size, size)),
+                    (Side::Bottom, Rect::new(4.0, bounds.h-size-5.0, size, size)),
+                ] {
+                    for end in [0.0, 1.0] {
+                        let p = jump_pose(anchor, bounds, side, end);
+                        assert_eq!((p.rect.x, p.rect.y, p.rect.w, p.rect.h, p.sx, p.sy),
+                            (anchor.x, anchor.y, anchor.w, anchor.h, 1.0, 1.0));
+                    }
+                    let mid = jump_pose(anchor, bounds, side, 0.45);
+                    assert!(mid.rect.w > anchor.w);
+                    let (x, y) = mid.rect.center();
+                    let (ox, oy) = anchor.center();
+                    assert!(match side { Side::Left => x > ox, Side::Right => x < ox,
+                        Side::Top => y > oy, Side::Bottom => y < oy });
+                    for step in 0..=100 {
+                        let p = jump_pose(anchor, bounds, side, step as f32 / 100.0);
+                        let (x, y) = p.rect.center();
+                        let w = p.rect.w * p.sx;
+                        let h = p.rect.h * p.sy;
+                        assert!(fully_inside(Rect::new(x-w/2.0, y-h/2.0, w, h), bounds));
+                    }
+                }
+            }
+        }
     }
     #[test]
     fn pop_rebounds_and_settles() {
@@ -634,3 +696,4 @@ const SMILE_R: &[(f32, f32)] = &[
     (585.30, 746.94),     (578.10, 748.25),     (570.82, 747.95),     (564.88, 744.00),
  
 ];
+

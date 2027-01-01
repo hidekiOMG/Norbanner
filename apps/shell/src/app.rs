@@ -1752,6 +1752,7 @@ pub struct App {
     /// overlay is independent: Explorer stays visible until the reveal.
     desktop_active: bool,
     lifecycle_last_frame: Option<Instant>,
+    startup_jump_foreground: Option<isize>,
     startup_phase: Option<StartupPhase>,
     startup_began: Instant,
     startup_visible_since: Option<Instant>,
@@ -1975,6 +1976,7 @@ impl App {
             return_to_windows: false,
             desktop_active: startup_overlay.is_none(),
             lifecycle_last_frame: None,
+            startup_jump_foreground: None,
             startup_phase: matches!(startup_overlay, Some(Overlay::Habitual(_)))
                 .then_some(StartupPhase::WaitingForDesktop),
             startup_began,
@@ -2022,6 +2024,12 @@ impl App {
             // Prepare native surfaces now; defer hiding or reserving
             // Explorer's UI until the first replacement frame is drawn.
             app.activate_desktop();
+            // The bundled, bounded 128px logo needs to exist in the first
+            // actual bar frame. COM is initialized on this thread already.
+            // Never synchronously load a user file or substitute custom art.
+            if app.config.bar.effective_logo_kind() == BarLogoKind::Mewon {
+                app.state.logo = load_logo(BarLogoKind::Mewon, "").map(Arc::new);
+            }
             app.state.clock = Clock::now();
             app.state.battery = system::battery();
             app.recompute_theme();
@@ -2085,7 +2093,11 @@ impl App {
         if !self.has_habitual_intro() { return; }
         self.state.overlay = None;
         self.lifecycle_last_frame = None;
-        for screen in &mut self.screens { screen.covered = false; }
+        self.startup_jump_foreground = None;
+        for screen in &mut self.screens {
+            screen.covered = false;
+            screen.clear_startup_jump();
+        }
         self.mark_all_dirty();
     }
 
@@ -2213,12 +2225,15 @@ impl App {
         let tx = self.work_tx.clone();
         let logo_path = self.config.bar.logo.clone();
         let logo_kind = self.config.bar.effective_logo_kind();
+        // Routine startup already decoded the bundled logo. Reuse it.
+        let bundled_ready = self.startup_phase.is_some() && logo_kind == BarLogoKind::Mewon
+            && self.state.logo.is_some();
         let _ = thread::Builder::new()
             .name("identity".into())
             .spawn(move || {
                 // SAFETY: COM for this worker thread only.
                 let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-                if let Some(logo) = load_logo(logo_kind, &logo_path) {
+                if !bundled_ready && let Some(logo) = load_logo(logo_kind, &logo_path) {
                     let _ = tx.send(Work::Logo(logo_kind, logo_path, logo));
                 }
                 if let Some(avatar) = norbanner_shell::user::picture()
@@ -9070,6 +9085,21 @@ impl App {
     // already-visible Mewon's desktop. Its clock starts with the next paint.
     fn begin_habitual_intro(&mut self) {
         use crate::modules::overlay::Overlay;
+        // Never wait for a hidden bar, a replacement logo, or another monitor.
+        // Keep the one-time welcome and manual farewell independent.
+        if self.config.bar.effective_logo_kind() != BarLogoKind::Mewon
+            || !self.config.appearance.mascot_startup_animation
+            || self.config.appearance.anim() <= 0.0 || crate::events::startup_interaction_pending() {
+            return;
+        }
+        let Some(screen) = self.screens.iter_mut()
+            .find(|s| s.rect.left == 0 && s.rect.top == 0) else { return; };
+        // Use the existing desktop coverage filter even for the full bar.
+        // Never raise a mascot over a restored application on sign-in.
+        let desktop = self.desks.iter().find(|d| d.monitor == screen.monitor).map(|d| d.hwnd);
+        if crate::desktop::floating_bar_blocker(screen.rect, desktop).is_some()
+            || !screen.arm_startup_jump() { return; }
+        self.startup_jump_foreground = Some(tracker::foreground_window());
         self.state.overlay = Some(Overlay::Habitual(Instant::now()));
         self.lifecycle_last_frame = None;
         norbanner_shell::log::line(&format!("lifecycle: routine startup ready to animate ({} ms)",
@@ -9131,6 +9161,12 @@ impl App {
     pub fn render(&mut self) -> bool {
         use crate::modules::overlay::Overlay;
         let now = Instant::now();
+        // A new foreground window or secure desktop interrupts only the
+        // decorative jump; no application or user's input is delayed.
+        if self.has_habitual_intro() && (self.startup_jump_foreground != Some(tracker::foreground_window())
+            || !startup_input_desktop_visible()) {
+            self.cancel_habitual_intro();
+        }
         // Never spend time on an invisible animation over a fullscreen app.
         if self.state.overlay.is_some()
             && !self.screens.is_empty()
@@ -9139,8 +9175,12 @@ impl App {
             let farewell = matches!(self.state.overlay, Some(Overlay::Bye(_)));
             self.state.overlay = None;
             self.lifecycle_last_frame = None;
+            self.startup_jump_foreground = None;
             crate::hotkeys::set_star_play(false);
-            for screen in &mut self.screens { screen.covered = false; }
+            for screen in &mut self.screens {
+                screen.covered = false;
+                screen.clear_startup_jump();
+            }
             if farewell {
                 self.quit = true;
                 return false;
@@ -9150,7 +9190,11 @@ impl App {
         // wall time, while first-run welcome retains its expressive timing.
         if let Some(overlay) = self.state.overlay {
             if self.lifecycle_last_frame.is_none() {
-                for screen in &self.screens { screen.raise_lifecycle(); }
+                // The routine jump stays in the already-visible shell layer.
+                // Modal welcome and farewell retain their original stacking.
+                if !matches!(overlay, Overlay::Habitual(_)) {
+                    for screen in &self.screens { screen.raise_lifecycle(); }
+                }
                 if matches!(overlay, Overlay::Habitual(_)) {
                     norbanner_shell::log::line(&format!("lifecycle: routine startup first frame ({} ms)",
                         self.startup_began.elapsed().as_millis()));
@@ -9179,6 +9223,8 @@ impl App {
                 }
                 self.state.overlay = None;
                 self.lifecycle_last_frame = None;
+                self.startup_jump_foreground = None;
+                for screen in &mut self.screens { screen.clear_startup_jump(); }
                 if matches!(overlay, Overlay::Bye(_)) {
                     self.quit = true;
                     return false;
@@ -9186,7 +9232,10 @@ impl App {
             }
             for screen in &mut self.screens {
                 screen.covered = self.state.overlay.is_some_and(|o| !matches!(o, Overlay::Habitual(_)));
-                screen.dirty = true;
+                if !matches!(self.state.overlay, Some(Overlay::Habitual(_))) ||
+                    (screen.rect.left == 0 && screen.rect.top == 0) {
+                    screen.dirty = true;
+                }
             }
             let visibility = overlay.shell_visibility(now);
             if overlay.done(now) || (visibility > 0.0 && visibility < 1.0) {
@@ -9273,6 +9322,12 @@ impl App {
                 }
             }
             animating |= screen.animating(now);
+        }
+        // If the primary logo disappeared, changed colour/size, was clipped,
+        // or a frame failed, restore the normal bar instead of chasing an old
+        // rectangle or replaying on a secondary monitor.
+        if self.has_habitual_intro() && !self.screens.iter().any(|s| s.startup_jump_drawn) {
+            self.cancel_habitual_intro();
         }
         self.follow_panels();
         if lost {
@@ -10092,3 +10147,4 @@ mod tests {
         assert!(check.due(last - Duration::from_secs(60)));
     }
 }
+

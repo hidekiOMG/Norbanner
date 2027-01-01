@@ -77,6 +77,10 @@ fn take_over_taskbars(bars: &[HWND], file: &std::path::Path) -> bool {
     if bars.is_empty() {
         return false;
     }
+    if file.exists() && fs::read_to_string(file).ok().as_deref().and_then(saved_autohide).is_none() {
+        crate::log::line("cannot take over Windows taskbar: unreadable saved preference");
+        return false;
+    }
     if !file.exists() {
         let original = if autohide_enabled() { "1" } else { "0" };
         let saved = file
@@ -132,8 +136,32 @@ pub fn give_back() {
     for hwnd in taskbars() {
         set_ghost(hwnd, false);
     }
-    set_autohide(original.trim() == "1");
-    let _ = fs::remove_file(file);
+    let Some(enabled) = saved_autohide(&original) else {
+        crate::log::line("invalid saved Windows taskbar preference; not guessing its value");
+        return;
+    };
+    // Explorer may be restarting. Never delete the only record of the user's
+    // original preference until a real native taskbar confirms restoration.
+    if explorer_tray().is_none() {
+        crate::log::line("Windows taskbar restoration deferred: Explorer absent");
+        return;
+    }
+    if autohide_enabled() != enabled {
+        set_autohide(enabled);
+    }
+    if explorer_tray().is_some() && autohide_enabled() == enabled {
+        let _ = fs::remove_file(file);
+    } else {
+        crate::log::line("Windows taskbar restoration not confirmed; saved preference retained");
+    }
+}
+
+fn saved_autohide(original: &str) -> Option<bool> {
+    match original.trim() {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
 }
 
 /// Whether `hwnd` is a taskbar Norbanner has hidden. Windows still gives it the
@@ -219,6 +247,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saved_taskbar_preference_preserves_both_choices_and_rejects_invalid_state() {
+        assert_eq!(saved_autohide("0"), Some(false));
+        assert_eq!(saved_autohide("1\r\n"), Some(true));
+        assert_eq!(saved_autohide(""), None);
+        assert_eq!(saved_autohide("unknown"), None);
+    }
+
+    #[test]
     fn an_absent_shell_does_not_save_a_false_original_taskbar_state() {
         let file =
             env::temp_dir().join(format!("norbanner-absent-shell-{}.txt", std::process::id()));
@@ -269,3 +305,4 @@ mod tests {
         Ok(())
     }
 }
+
