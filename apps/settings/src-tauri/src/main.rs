@@ -137,7 +137,7 @@ fn read_config(path: &Path) -> Result<Config, String> {
 /// The defaults live in `norbanner-config`; the window asks for them to reset.
 #[tauri::command]
 fn default_config() -> Config {
-    Config::default().sanitized()
+    Config::first_run().sanitized()
 }
 
 /// Merges `patch` (nested objects merge) into `shell.json`.
@@ -844,8 +844,14 @@ fn show_window(app: &AppHandle) {
     }
     match WebviewWindowBuilder::from_config(app, &config).and_then(|window| window.build()) {
         Ok(window) => corners::attach(&window, app.state::<corners::SettingsCorners>().inner().clone()),
-        Err(error) => eprintln!("norbanner-settings: {error}"),
+        Err(error) => norbanner_shell::log::line(&format!("could not create Settings window: {error}")),
     }
+}
+
+/// The signature policy protects background updates, not the ordinary
+/// local Settings window. Explicit portable paths must still exist.
+fn settings_start_allowed(background: bool, signed_updates: bool, explicit_config_exists: Option<bool>) -> bool {
+    (!background || signed_updates) && explicit_config_exists != Some(false)
 }
 
 fn main() {
@@ -859,11 +865,15 @@ fn main() {
         // SAFETY: Before Tauri or other worker threads start.
         unsafe { env::set_var("NORBANNER_CONFIG", config); }
     }
-    if background && !updates_available() { return; }
-    if env::var_os("NORBANNER_CONFIG").is_some_and(|path| !Path::new(&path).is_file()) {
+    let explicit_config_exists = env::var_os("NORBANNER_CONFIG")
+        .map(|path| Path::new(&path).is_file());
+    if !settings_start_allowed(background, updates_available(), explicit_config_exists) {
+        if !background {
+            norbanner_shell::log::line("could not open Settings: explicit configuration path is missing");
+            norbanner_shell::log::flush();
+        }
         return;
     }
-    if !updates_available() && env::var_os("NORBANNER_CONFIG").is_none() { return; }
     // Opening Settings itself must not restart a deliberately stopped shell.
     let result = tauri::Builder::default()
         // First, so a second launch exits before doing anything else.
@@ -940,7 +950,8 @@ fn main() {
         ])
         .run(tauri::generate_context!());
     if let Err(error) = result {
-        eprintln!("norbanner-settings: {error}");
+        norbanner_shell::log::line(&format!("could not start Settings: {error}"));
+        norbanner_shell::log::flush();
     }
 }
 
@@ -948,6 +959,27 @@ fn main() {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn settings_open_without_signed_updates_in_normal_and_portable_copies() {
+        assert!(settings_start_allowed(false, false, None));
+        assert!(settings_start_allowed(false, false, Some(true)));
+        assert!(settings_start_allowed(false, true, None));
+        assert!(!settings_start_allowed(false, false, Some(false)));
+        assert!(!settings_start_allowed(true, false, None));
+        assert!(!settings_start_allowed(true, false, Some(true)));
+        assert!(settings_start_allowed(true, true, None));
+        assert!(!settings_start_allowed(true, true, Some(false)));
+    }
+
+    #[test]
+    fn settings_reset_uses_the_clean_first_run_defaults() {
+        let config = default_config();
+        assert_eq!(config.theme.material_transparency, 0.55);
+        assert_eq!(config.theme.selected_material(), norbanner_config::SystemMaterial::Liquid);
+        assert_eq!(config.bar.side, norbanner_config::Side::Bottom);
+        assert!(!config.desktop.icons);
+    }
 
     #[test]
     fn windows_10_glass_has_no_native_shadow_insets() {

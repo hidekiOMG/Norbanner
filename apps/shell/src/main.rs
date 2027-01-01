@@ -135,6 +135,17 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Some("--recover") => return guard::recover_existing(),
+        Some("--set-glass-transparency") => {
+            let percent: u32 = args.get(1)
+                .and_then(|value| value.parse().ok())
+                .filter(|percent| *percent <= 100)
+                .context("usage: norbanner --set-glass-transparency 0..100")?;
+            norbanner_config::update(&norbanner_config::default_path(), |mut config| {
+                config.theme.material_transparency = percent as f32 / 100.0;
+                config
+            })?;
+            return Ok(());
+        }
         Some("--apply-mewons-layout") => {
             norbanner_config::update(&norbanner_config::default_path(), |mut config| {
                 config.apply_mewons_layout();

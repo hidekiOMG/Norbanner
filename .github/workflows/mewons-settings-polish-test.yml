@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Minimal desktop and virtual pins
+name: Mewon's 0.2.10 - Clean desktop: settings and default transparency
 on:
   push:
     branches: [mewons-clean-desktop-0.2.10]
@@ -144,7 +144,7 @@ jobs:
         id: package
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Clean-Desktop
+          name: Mewons-0.2.10-Clean-Desktop-Settings-Fix
           path: portable/
           if-no-files-found: error
           retention-days: 14
@@ -178,7 +178,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Clean-Desktop-Verification
+          name: Mewons-Clean-Desktop-Settings-Fix-Verification
           path: |
             antivirus-report/
             antivirus-exact/

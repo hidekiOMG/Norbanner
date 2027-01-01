@@ -183,6 +183,9 @@ impl SystemMaterial {
     }
 }
 pub const MATERIAL_REFERENCE: f32 = 0.75;
+/// Initial transparency for the clean Mewon desktop; the reference stays
+/// at 75% so existing material rendering and saved preferences do not change.
+pub const MEWONS_INITIAL_TRANSPARENCY: f32 = 0.55;
 
 /// Clear-coat strength: at 75% the widget's original material is unchanged.
 pub fn material_strength(transparency: f32) -> f32 {
@@ -1183,7 +1186,7 @@ impl Config {
         self.appearance.neon_frame = false;
         self.theme.source = SchemeSource::Wallpaper;
         self.theme.select_material(SystemMaterial::Liquid);
-        self.theme.material_transparency = MATERIAL_REFERENCE;
+        self.theme.material_transparency = MEWONS_INITIAL_TRANSPARENCY;
         self.desktop.enabled = true;
         self.desktop.icons = false;
         self.desktop.clean_native_icons = true;
@@ -1775,6 +1778,8 @@ mod tests {
         assert_eq!(config.border.thickness, 0.0);
         assert!(!config.appearance.neon_frame);
         assert_eq!(config.theme.selected_material(), SystemMaterial::Liquid);
+        assert_eq!(config.theme.material_transparency, 0.55);
+        assert_eq!(MATERIAL_REFERENCE, 0.75);
         assert_eq!(config.desktop.widgets.len(), 4);
         assert!(config.desktop.widgets.iter().all(|w| w.background == "glass" && w.background_follows_theme));
         let mut existing = Config::default();
