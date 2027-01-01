@@ -1029,7 +1029,7 @@ impl App {
                         icons,
                         fences,
                         band,
-                        dragged,
+                        dragged: dragged.clone(),
                         hover: hover.clone(),
                         hover_left: hover_left.clone(),
                         slots: &places[i].0,
