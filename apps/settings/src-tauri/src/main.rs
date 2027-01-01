@@ -809,6 +809,8 @@ fn settings_window_material(config: &mut tauri::utils::config::WindowConfig, win
     // material and the lens supplies the static refraction when available.
     // Never apply legacy native effects, even if no still image is available.
     config.decorations = false;
+    config.shadow = false;
+    config.visible = false; // attach legacy non-client handler before showing
     config.window_effects = None;
 }
 
@@ -839,10 +841,6 @@ fn show_window(app: &AppHandle) {
     }
     match WebviewWindowBuilder::from_config(app, &config).and_then(|window| window.build()) {
         Ok(window) => {
-            // Reassert the frameless state after the native window exists.
-            if !norbanner_shell::system::is_windows_11() {
-                let _ = window.set_decorations(false);
-            }
             corners::attach(&window, app.state::<corners::SettingsCorners>().inner().clone());
         },
         Err(error) => norbanner_shell::log::line(&format!("could not create Settings window: {error}")),
@@ -983,6 +981,7 @@ mod tests {
         assert!(!legacy.decorations);
         assert!(legacy.transparent && legacy.resizable && legacy.maximizable);
         assert!(legacy.window_effects.is_none());
+        assert!(!legacy.visible);
         let mut recent = original;
         settings_window_material(&mut recent, true);
         assert!(recent.shadow);

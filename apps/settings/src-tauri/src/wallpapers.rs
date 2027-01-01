@@ -25,28 +25,13 @@ use windows::{
 };
 
 struct Wallpaper {
+    id: u8,
     name: &'static str,
     bytes: &'static [u8],
 }
 
-macro_rules! wallpaper {
-    ($name:literal) => {
-        Wallpaper {
-            name: $name,
-            bytes: include_bytes!(concat!("../../wallpapers/", $name)),
-        }
-    };
-}
-
-// Originals are embedded once in Settings, not downloaded or decoded at startup.
-static CATALOG: [Wallpaper; 6] = [
-    wallpaper!("desktop-01.jpg"),
-    wallpaper!("desktop-02.jpg"),
-    wallpaper!("desktop-03.jpg"),
-    wallpaper!("desktop-04.jpg"),
-    wallpaper!("desktop-05.jpg"),
-    wallpaper!("desktop-06.jpg"),
-];
+// Generated from the same manifest as the lightweight frontend thumbnails.
+include!(concat!(env!("OUT_DIR"), "/wallpaper_catalog.rs"));
 static APPLYING: AtomicBool = AtomicBool::new(false);
 static TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
@@ -108,20 +93,19 @@ fn cache_dir() -> Result<PathBuf, String> {
 }
 
 fn entry(id: u8) -> Result<&'static Wallpaper, String> {
-    id.checked_sub(1)
-        .and_then(|index| CATALOG.get(usize::from(index)))
+    CATALOG.iter().find(|asset| asset.id == id)
         .ok_or_else(|| "Unknown wallpaper".into())
 }
 
 fn selected_path(root: &Path, current: &Path) -> Option<u8> {
     CATALOG
         .iter()
-        .position(|asset| {
+        .find(|asset| {
             root.join(asset.name)
                 .to_string_lossy()
                 .eq_ignore_ascii_case(&current.to_string_lossy())
         })
-        .map(|index| index as u8 + 1)
+        .map(|asset| asset.id)
 }
 
 /// Read-only snapshot; an empty/multi-monitor/slideshow result is not a gallery selection.
@@ -284,9 +268,8 @@ mod tests {
     #[test]
     fn catalog_is_complete_and_every_original_decodes_with_bounded_memory() -> Result<(), String> {
         let _apartment = Apartment::new()?;
-        for id in 1..=6 {
-            let asset = entry(id)?;
-            assert_eq!(asset.name, format!("desktop-{id:02}.jpg"));
+        for asset in CATALOG {
+            assert_eq!(entry(asset.id)?.name, asset.name);
             let image = norbanner_shell::imagery::decode(asset.bytes, 128, 40_000_000)
                 .ok_or("invalid packaged wallpaper")?;
             assert!(image.width <= 128 && image.height <= 128);
@@ -300,7 +283,7 @@ mod tests {
             "norbanner-wallpaper-rejected-{}",
             std::process::id()
         ));
-        for id in [0, 7, 255] {
+        for id in (0..=255).filter(|id| entry(*id).is_err()) {
             let result = apply_at(id, &root, |_| panic!("invalid ID must never reach Windows"));
             assert!(result.is_err());
         }

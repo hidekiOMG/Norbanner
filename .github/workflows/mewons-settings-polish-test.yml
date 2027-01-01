@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Settings and wallpaper modes
+name: Mewon's 0.2.10 - Compact wallpaper collections
 on:
   push:
     branches: [mewons-static-wallpapers-0.2.10]
@@ -144,7 +144,7 @@ jobs:
         id: package
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Settings-Wallpaper-Modes
+          name: Mewons-0.2.10-Compact-Wallpaper-Collections
           path: portable/
           if-no-files-found: error
           retention-days: 14
@@ -178,7 +178,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Settings-Wallpaper-Modes-Verification
+          name: Mewons-Compact-Wallpaper-Collections-Verification
           path: |
             antivirus-report/
             antivirus-exact/

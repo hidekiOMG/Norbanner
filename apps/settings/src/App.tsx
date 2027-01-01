@@ -444,6 +444,10 @@ export function App() {
       if (jump.target) {
         const target = document.getElementById(jump.target);
         if (target) {
+          // Search targets inside the compact source/quick-gallery sections.
+          for (let node: HTMLElement | null = target; node; node = node.parentElement) {
+            if (node instanceof HTMLDetailsElement) node.open = true;
+          }
           target.scrollIntoView({ behavior: "smooth", block: "center" });
           target.classList.add("search-target");
           window.setTimeout(() => target.classList.remove("search-target"), 1800);
@@ -699,19 +703,6 @@ export function App() {
 
   const pages: Record<Section, ReactNode> = {
     wallpaper: <>
-      <div className="hero">
-        <div className="hero-wallpaper" style={externalVisible
-          ? { display: "grid", placeItems: "center", textAlign: "center" }
-          : wallpaper ? { backgroundImage: `url(${wallpaper})` } : undefined}>
-          {externalVisible
-            ? <span className="wallpaper-hint"><Glyph name="wallpaper" size={22} /> {t.wallpaperExternalPreview}</span>
-            : <div className="hero-frame" />}
-        </div>
-        {palette ? <div className="swatches" aria-label={t.palette}>
-          {["primary", "secondary", "tertiary", "primaryContainer", "secondaryContainer", "tertiaryContainer", "surfaceContainerHigh", "error"]
-            .map((role) => <span key={role} className="swatch" title={role} style={{ background: palette[role] }} />)}
-        </div> : null}
-      </div>
       {desktopEnabled && <Card id="desktop-wallpaper">
         <Row label={t.desktopWallpaper} hint={t.desktopWallpaperHint}>
           <Toggle label={t.desktopWallpaper} checked={ownWallpaper}
@@ -721,14 +712,21 @@ export function App() {
       <div id="wallpaper">
         <WallpaperGallery texts={t} ownWallpaper={ownWallpaper} externalVisible={externalVisible}
           desktopEnabled={desktopEnabled}
-          onUseWindows={() => change({ desktop: { wallpaper: false } })}
+          library={<WallpaperFolderCard t={t} config={config} change={change} inline />}
+          onImportFile={(path) => {
+            const files = config.paths.wallpaperFiles ?? [];
+            if (!files.some(file => file.toLowerCase() === path.toLowerCase())) {
+              change({ paths: { wallpaperFiles: [...files, path] } });
+            }
+          }}
           onApplied={(preview) => {
             setWallpaper(preview);
             if (desktopEnabled && !ownWallpaper) change({ desktop: { wallpaper: true } });
           }} />
       </div>
-      <WallpaperFolderCard t={t} config={config} change={change} />
-      <Card id="wallpaper-gallery" title={t.galleryStyle}>
+      <details id="wallpaper-gallery" className="wallpaper-quick-options">
+        <summary>{t.wallpaperQuickGallery}</summary>
+      <Card>
         <Row label={t.galleryStyle}>
           <Segmented label={t.galleryStyle} value={config.launcher.galleryStyle}
             options={[
@@ -743,6 +741,7 @@ export function App() {
             onChange={(galleryAnimation) => change({ launcher: { galleryAnimation } })} />
         </Row>
       </Card>
+      </details>
     </>,
     style: <>
       <Card id="theme-colour" title={t.colourSource}>
@@ -1382,7 +1381,7 @@ export function App() {
       "--material-pane": `${Math.round((fill + (1 - fill) * (liquid ? 0.10 : 0.22) * strength) * 100)}%`,
     } as CSSProperties} data-mode={config.theme.mode}
       data-scheme={isLightPalette(palette) ? "light" : "dark"}
-      data-material={material} data-glass={liquid ? "liquid" : undefined} data-lens={(showGlass && still && lensed) || undefined}
+      data-external-wallpaper={externalVisible || undefined} data-material={material} data-glass={liquid ? "liquid" : undefined} data-lens={(showGlass && still && lensed) || undefined}
       data-soft-corners={(wantsSoftEdge && softEdge) || undefined}>
       {showGlass ? <canvas key={wallpaper} ref={canvas} className="lens" aria-hidden="true" /> : null}
       <nav className="nav" data-tauri-drag-region>

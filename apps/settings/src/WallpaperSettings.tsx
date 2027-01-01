@@ -3,10 +3,10 @@ import { Card } from "./controls";
 import { pickFolder, wallpaperFolder, type Config, type Patch, type WallpaperFolder } from "./config";
 import type { Texts } from "./i18n";
 
-interface Props { t: Texts; config: Config; change: (patch: Patch<Config>) => void }
+interface Props { t: Texts; config: Config; change: (patch: Patch<Config>) => void; inline?: boolean }
 
 /** Where the launcher's `>wallpaper` looks, and whether it has been chosen. */
-export function WallpaperFolderCard({ t, config, change }: Props) {
+export function WallpaperFolderCard({ t, config, change, inline = false }: Props) {
   const configured = config.paths.wallpaperDir;
   const disabled = !configured && !!config.paths.wallpaperDefaultDisabled;
   const [folder, setFolder] = useState<WallpaperFolder | null>(null);
@@ -36,7 +36,7 @@ export function WallpaperFolderCard({ t, config, change }: Props) {
     <button type="button" className="text-link" aria-label={t.wallpaperRemoveSource + " " + path}
       onClick={() => remove(path, file)}>{t.wallpaperRemoveSource}</button>
   </div>;
-  return <Card id="wallpaper-dir" title={t.wallpaperDir} hint={t.wallpaperDirHint}>
+  const content = <>
     <div className="folder-status" data-kind={folder?.kind} role="status">{text}</div>
     <div className="folder-actions">
       {configured ? <button type="button" className="text-link" onClick={() => remove(configured, false)}>
@@ -54,7 +54,9 @@ export function WallpaperFolderCard({ t, config, change }: Props) {
       <summary>{t.wallpaperFiles} ({files.length})</summary>
       <div style={{ maxHeight: 208, overflowY: "auto" }}>{files.map((file) => source(file, true))}</div>
     </details>}
-  </Card>;
+  </>;
+  return inline ? <div id="wallpaper-dir" className="wallpaper-library">{content}</div>
+    : <Card id="wallpaper-dir" title={t.wallpaperDir} hint={t.wallpaperDirHint}>{content}</Card>;
 }
 
 const fileName = (path: string) => path.split(/[\\/]/).pop() || path;

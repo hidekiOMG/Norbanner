@@ -569,10 +569,10 @@ page::before {
 
 /* ---- Wallpaper gallery (shared component) ---------------------------- */
 .wallpaper-hint { margin: 4px 20px 0; color: var(--m3-on-surface-variant); font-size: 12px; }
-.wallpaper-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 10px; padding: 12px 16px; }
+.wallpaper-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 12px 16px; }
 .wallpaper-choice { display: flex; flex-direction: column; gap: 6px; text-align: left; }
 .wallpaper-image {
-  position: relative; display: block; aspect-ratio: 16 / 10; border-radius: var(--radius-m); overflow: hidden;
+  position: relative; display: block; aspect-ratio: 16 / 9; border-radius: var(--radius-m); overflow: hidden;
   outline: 3px solid transparent; outline-offset: 2px;
   transition: outline-color 200ms, border-radius 300ms cubic-bezier(0.38, 1.21, 0.22, 1);
 }
@@ -1054,3 +1054,34 @@ page::before {
 .material-hint { padding: 8px 18px 14px; color: var(--m3-on-surface-variant); font-size: 12px; line-height: 1.45; }
 .app[data-material="liquid"][data-scheme="dark"] :is(.nav-title, .nav-item, .row-label, .row-hint, .card-title, .header-title, .visual-choice-label) { text-shadow: 0 1px 2px #0006; }
 .app[data-material="liquid"][data-scheme="light"] :is(.nav-title, .nav-item, .row-label, .row-hint, .card-title, .header-title, .visual-choice-label) { text-shadow: 0 1px 2px #fff8; }
+
+
+/* Compact wallpaper catalogue. Only selected tiles get an outline. */
+.wallpaper-filters { display:flex; flex-wrap:wrap; gap:6px; padding: 2px 16px 3px; }
+.wallpaper-filter { border-radius: 999px; padding: 6px 12px; color: var(--m3-on-surface-variant); font-size: 12px; }
+.wallpaper-filter:hover { background: var(--glass); }
+.wallpaper-filter[aria-pressed="true"] { background: var(--m3-primary-container); color: var(--m3-on-primary-container); }
+.wallpaper-choice { min-width:0; width:100%; }
+.wallpaper-image { width:100%; }
+.wallpaper-choice:focus-visible { outline: 2px solid var(--m3-primary); outline-offset: 3px; border-radius: var(--radius-m); }
+.wallpaper-import { margin: 0 16px 10px; border-top: 1px solid var(--m3-outline-variant); }
+.wallpaper-import summary, .wallpaper-quick-options summary { display:flex; align-items:center; gap:9px; padding:12px 3px; cursor:pointer; font-size:13px; font-weight:600; list-style:none; }
+.wallpaper-import summary::-webkit-details-marker, .wallpaper-quick-options summary::-webkit-details-marker { display:none; }
+.wallpaper-chevron { margin-left:auto; transition:transform 160ms; }
+.wallpaper-import[open] .wallpaper-chevron { transform:rotate(90deg); }
+.wallpaper-import-body { display:flex; flex-direction:column; gap:10px; padding:0 0 8px; }
+.wallpaper-library { display:flex; flex-direction:column; gap:8px; }
+.wallpaper-quick-options { margin:0; }
+.wallpaper-quick-options > summary { color:var(--m3-on-surface-variant); }
+.wallpaper-quick-options > summary::after { content:"›"; margin-left:auto; }
+.wallpaper-quick-options[open] > summary::after { transform:rotate(90deg); }
+.wallpaper-status:empty { display:none; }
+/* Transparent fallback over a live external background: keep text legible
+   without resurrecting DWM blur, taking a screenshot, or reading frames. */
+.app[data-external-wallpaper]:is([data-material="glass"],[data-material="liquid"]):not([data-lens]) {
+  background: color-mix(in srgb, var(--m3-surface) max(55%, var(--material-root)), transparent);
+}
+.app[data-external-wallpaper]:is([data-material="glass"],[data-material="liquid"]):not([data-lens]) :is(.nav,.card,.search-box,.update) {
+  background: color-mix(in srgb, var(--m3-surface-container) max(38%, var(--material-pane)), transparent);
+}
+@media(max-width: 620px) { .wallpaper-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }

@@ -41,6 +41,9 @@ unsafe extern "system" {
     fn MonitorFromWindow(hwnd: Handle, flags: u32) -> Handle;
     fn GetMonitorInfoW(monitor: Handle, info: *mut MonitorInfo) -> Bool;
     fn GetDpiForWindow(hwnd: Handle) -> u32;
+    fn GetWindowLongPtrW(hwnd: Handle, index: i32) -> isize;
+    fn SetWindowLongPtrW(hwnd: Handle, index: i32, value: isize) -> isize;
+    fn SetWindowPos(hwnd: Handle, after: Handle, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> Bool;
 }
 #[link(name = "gdi32")]
 unsafe extern "system" {
@@ -48,6 +51,95 @@ unsafe extern "system" {
     fn CreateRoundRectRgn(left: i32, top: i32, right: i32, bottom: i32, width: i32, height: i32) -> Handle;
     fn EqualRgn(first: Handle, second: Handle) -> Bool;
     fn DeleteObject(object: Handle) -> Bool;
+}
+
+// Native Windows 10 non-client handling. Keep the thick-frame capability
+// (resize, Snap and maximize) but never let the classic caption/border paint.
+type SubclassProc = unsafe extern "system" fn(Handle, u32, usize, isize, usize, usize) -> isize;
+#[link(name = "comctl32")]
+unsafe extern "system" {
+    fn SetWindowSubclass(hwnd: Handle, proc: SubclassProc, id: usize, data: usize) -> Bool;
+    fn RemoveWindowSubclass(hwnd: Handle, proc: SubclassProc, id: usize) -> Bool;
+    fn DefSubclassProc(hwnd: Handle, message: u32, wparam: usize, lparam: isize) -> isize;
+}
+const FRAME_SUBCLASS: usize = 0x4d45574f;
+const WS_CAPTION: isize = 0x00c0_0000;
+const WS_THICKFRAME: isize = 0x0004_0000;
+const GWL_STYLE: i32 = -16;
+const WM_STYLECHANGING: u32 = 0x007c;
+#[repr(C)]
+struct StyleStruct { old_style: u32, new_style: u32 }
+const WM_NCCALCSIZE: u32 = 0x0083;
+const WM_NCHITTEST: u32 = 0x0084;
+const WM_NCPAINT: u32 = 0x0085;
+const WM_NCACTIVATE: u32 = 0x0086;
+const WM_NCDESTROY: u32 = 0x0082;
+const HTCLIENT: isize = 1;
+fn frameless_style(style: isize) -> isize {
+    style & !WS_CAPTION
+}
+
+fn resize_hit(rect: Rect, x: i32, y: i32, edge: i32) -> Option<isize> {
+    if x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom { return None; }
+    let l = x - rect.left < edge;
+    let r = rect.right - x <= edge;
+    let t = y - rect.top < edge;
+    let b = rect.bottom - y <= edge;
+    match (l, r, t, b) {
+        (true, _, true, _) => Some(13), (_, true, true, _) => Some(14),
+        (true, _, _, true) => Some(16), (_, true, _, true) => Some(17),
+        (true, _, _, _) => Some(10), (_, true, _, _) => Some(11),
+        (_, _, true, _) => Some(12), (_, _, _, true) => Some(15),
+        _ => None,
+    }
+}
+
+unsafe extern "system" fn settings_frame_proc(hwnd: Handle, message: u32, wparam: usize, lparam: isize, id: usize, _: usize) -> isize {
+    // The subclass is installed only on our Settings HWND, on its GUI thread.
+    // On maximize, defer geometry to Tao so the work-area insets stay correct.
+    unsafe {
+        match message {
+            WM_STYLECHANGING if wparam as i32 == GWL_STYLE && lparam != 0 => {
+                // Theme changes and Restore/Maximize can reapply native
+                // styles. Constrain only the caption bits on this HWND.
+                let style = &mut *(lparam as *mut StyleStruct);
+                style.new_style = frameless_style(style.new_style as isize) as u32;
+            }
+            WM_NCCALCSIZE if IsZoomed(hwnd) == 0 => return 0,
+            WM_NCPAINT => return 0,
+            WM_NCACTIVATE => return DefSubclassProc(hwnd, message, wparam, -1),
+            WM_NCDESTROY => { RemoveWindowSubclass(hwnd, settings_frame_proc, id); }
+            WM_NCHITTEST => {
+                let original = DefSubclassProc(hwnd, message, wparam, lparam);
+                if original == HTCLIENT && IsZoomed(hwnd) == 0
+                    && GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME != 0
+                {
+                    let mut rect = Rect::default();
+                    let x = (lparam as u16 as i16) as i32;
+                    let y = ((lparam >> 16) as u16 as i16) as i32;
+                    let edge = (5 * GetDpiForWindow(hwnd).clamp(96, 480) / 96) as i32;
+                    if GetWindowRect(hwnd, &mut rect) != 0 {
+                        if let Some(hit) = resize_hit(rect, x, y, edge) { return hit; }
+                    }
+                }
+                return original;
+            }
+            _ => {}
+        }
+        DefSubclassProc(hwnd, message, wparam, lparam)
+    }
+}
+
+fn install_legacy_frame(hwnd: Handle) -> bool {
+    if !our_window(hwnd) { return false; }
+    unsafe {
+        if SetWindowSubclass(hwnd, settings_frame_proc, FRAME_SUBCLASS, 0) == 0 { return false; }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let new_style = frameless_style(style);
+        if new_style != style { SetWindowLongPtrW(hwnd, GWL_STYLE, new_style); }
+        // SWP_NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | FRAMECHANGED.
+        SetWindowPos(hwnd, ptr::null_mut(), 0, 0, 0, 0, 0x0037) != 0
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -356,12 +448,23 @@ impl SettingsCorners {
 
 pub fn attach(window: &WebviewWindow, state: SettingsCorners) {
     if window.label() != "main" || state.0.system_managed { return; }
-    let Ok(hwnd) = window.hwnd() else { return; };
+    let Ok(hwnd) = window.hwnd() else { let _ = window.show(); return; };
     let id = hwnd.0 as isize;
     let initial = state.clone();
     let app = window.app_handle().clone();
     let initial_app = app.clone();
-    let _ = window.run_on_main_thread(move || initial.refresh(id, &initial_app));
+    let show = window.clone();
+    // The legacy HWND starts hidden: configure non-client geometry before
+    // showing it, avoiding the flash of a Windows title bar.
+    if window.run_on_main_thread(move || {
+        if !install_legacy_frame(id as Handle) {
+            norbanner_shell::log::line("could not install the Settings non-client frame handler");
+        }
+        initial.refresh(id, &initial_app);
+        let _ = show.show();
+    }).is_err() {
+        let _ = window.show();
+    }
     window.on_window_event(move |event| match event {
         WindowEvent::Resized(_) | WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Focused(true) => {
             state.refresh(id, &app);
@@ -416,6 +519,16 @@ mod tests {
     use super::*;
 
     fn r(left: i32, top: i32, right: i32, bottom: i32) -> Rect { Rect { left, top, right, bottom } }
+
+    #[test]
+    fn native_caption_is_removed_without_losing_resizing() {
+        assert_eq!(frameless_style(WS_CAPTION | WS_THICKFRAME | 0x80000), WS_THICKFRAME | 0x80000);
+        let rect = r(-800, 10, -20, 570);
+        assert_eq!(resize_hit(rect, -799, 11, 5), Some(13));
+        assert_eq!(resize_hit(rect, -21, 568, 5), Some(17));
+        assert_eq!(resize_hit(rect, -400, 100, 5), None);
+        assert_eq!(resize_hit(rect, 1, 30, 5), None);
+    }
 
     #[test]
     fn ordinary_maximized_fullscreen_and_tiled_geometry() {

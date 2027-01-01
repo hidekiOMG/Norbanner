@@ -157,22 +157,34 @@ test("shortcuts are read as the shell writes them, and never take a typing key",
   assert.equal(showShortcut("ctrl+shift+w"), "Ctrl + Shift + W");
 });
 
-test("an external wallpaper marks Windows mode, never a static gallery image", async () => {
+test("compact collections render only actual categories and mark no image when external is visible", async () => {
   const config = await load("config.ts", tauri);
   const controls = await load("controls.tsx");
   const { WallpaperGallery } = await load("WallpaperGallery.tsx", {
-    "./config": config, "./controls": controls, "./wallpaper-catalog": { WALLPAPERS: [{ id: 1, preview: "a.jpg" }] },
+    "./config": config, "./controls": controls, "./wallpaper-catalog": { WALLPAPERS: [
+      { id: 1, preview: "a.jpg", collection: "other", name: "First" },
+      { id: 12, preview: "b.jpg", collection: "mewons", name: "New art" },
+    ] },
   });
   const texts = { ...JSON.parse(readFileSync(path.join(source, "i18n", "en.json"), "utf8")) };
   const html = renderToStaticMarkup(React.createElement(WallpaperGallery, {
     texts, ownWallpaper: false, externalVisible: true, desktopEnabled: true,
-    onApplied: () => {}, onUseWindows: () => {},
+    onApplied: () => {}, onImportFile: () => {}, library: null,
   }));
   assert.match(html, /data-wallpaper-id="1"[^>]*aria-pressed="false"/);
-  assert.match(html, /aria-label="Use Windows wallpaper" aria-pressed="true"/);
+  assert.match(html, /data-wallpaper-id="12"[^>]*aria-pressed="false"/);
+  assert.match(html, /Mewon&#x27;s/);
+  assert.match(html, />Other<\/button>/);
+  assert.doesNotMatch(html, />Menucito<\/button>/);
+  assert.doesNotMatch(html, /class="wallpaper-name"/);
+  assert.doesNotMatch(html, /Use Windows wallpaper/);
+  assert.match(html, /Import custom wallpapers/);
   const gallery = readFileSync(path.join(source, "WallpaperGallery.tsx"), "utf8");
-  assert.doesNotMatch(gallery, /clearWallpaper/);
-  assert.match(gallery, /onUseWindows\(\)/);
+  assert.doesNotMatch(gallery, /clearWallpaper|onUseWindows/);
+  const manifest = readFileSync(path.join(source, "wallpaper-catalog.tsv"), "utf8")
+    .split(/\r?\n/).filter(line => line.trim() && !line.startsWith("#")).map(line => line.split("\t"));
+  assert.ok(manifest.length > 0 && manifest.every(row => row.length === 4));
+  assert.equal(new Set(manifest.map(row => row[0])).size, manifest.length);
 });
 
 test("the glass lines the wallpaper up with the window's place on the screen", async () => {
