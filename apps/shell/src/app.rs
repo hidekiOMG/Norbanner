@@ -2065,7 +2065,7 @@ impl App {
 
     fn detect_startup_engine(&mut self) {
         let external = norbanner_shell::wallpaper::external_showing();
-        if external.is_some() { self.external_wallpaper_changed(external); }
+        if external != self.external_wallpaper { self.external_wallpaper_changed(external); }
     }
 
     pub fn startup_pending(&self) -> bool {
@@ -5572,6 +5572,8 @@ impl App {
             _ => None,
         };
         self.external_wallpaper = external;
+        // Hide the native icons before we reveal an external wallpaper.
+        self.sync_native_desktop_icons();
         self.wallpaper_forced = true;
         // Invalidate the panel snapshot immediately, then check the next
         // static colour source as before. No video frames are read here.
@@ -9079,7 +9081,8 @@ impl App {
                 self.tray_host = crate::tray_host::TrayHost::start();
             }
         }
-        crate::desktop::hide_windows_icons(!self.desks.is_empty() && self.config.desktop.icons);
+        self.detect_startup_engine();
+        self.sync_native_desktop_icons();
         self.reserve_space();
         self.refresh_desktop_dock();
         norbanner_shell::log::line(&format!("startup timing: safe desktop takeover {} ms",

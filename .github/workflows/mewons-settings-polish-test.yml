@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - External wallpaper and Settings
+name: Mewon's 0.2.10 - Clean external wallpaper
 on:
   push:
     branches: [mewons-static-wallpapers-0.2.10]
@@ -121,6 +121,8 @@ jobs:
           cargo test --locked --release -p norbanner icon_recovery
       - name: Test folder repair using the existing launcher catalogue
         run: cargo test --locked --release -p norbanner folder_repair
+      - name: Verify clean native desktop with external wallpaper
+        run: cargo test --locked --release -p norbanner external_wallpaper_native_icons
       - name: Test foreground and wallpaper-driven glass backdrop changes
         run: cargo test --locked --release -p norbanner panel_backdrop_events
       - name: Compile matching shell and Settings
@@ -142,7 +144,7 @@ jobs:
         id: package
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-External-Wallpaper-Fix
+          name: Mewons-0.2.10-Clean-External-Wallpaper
           path: portable/
           if-no-files-found: error
           retention-days: 14
@@ -176,7 +178,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-External-Wallpaper-Fix-Verification
+          name: Mewons-Clean-External-Wallpaper-Verification
           path: |
             antivirus-report/
             antivirus-exact/

@@ -88,7 +88,41 @@ fn desktop_item_layer_covers_only_its_visible_rectangles() {
     assert!(!item_layer_contains(&icons, &fences, 120.0, 60.0));
 }
 
+/// Hidden native icons are a temporary part of owning the desktop, not a
+/// change to Explorer's preference. When a wallpaper is shown, "show icons"
+/// must control the shell's items, not reveal a second set under the widgets.
+fn native_desktop_icons_hidden(desktop: bool, icons: bool, wallpaper: bool, external: bool) -> bool {
+    desktop && (icons || wallpaper || external)
+}
+
+#[cfg(test)]
+#[test]
+fn external_wallpaper_native_icons_follow_desktop_takeover() {
+    for icons in [false, true] {
+        for wallpaper in [false, true] {
+            assert!(native_desktop_icons_hidden(true, icons, wallpaper, true));
+            assert!(!native_desktop_icons_hidden(false, icons, wallpaper, true));
+            assert_eq!(native_desktop_icons_hidden(true, icons, wallpaper, false), icons || wallpaper);
+            assert!(!native_desktop_icons_hidden(false, icons, wallpaper, false));
+        }
+    }
+}
+
 impl App {
+    /// Reapply to a recreated Explorer view without changing its original
+    /// icon visibility. A disabled desktop and exiting the shell restore it.
+    pub(super) fn sync_native_desktop_icons(&self) {
+        if self.startup_defers_takeover() {
+            return;
+        }
+        crate::desktop::hide_windows_icons(native_desktop_icons_hidden(
+            self.desktop_active && self.config.desktop.enabled && !self.desks.is_empty(),
+            self.config.desktop.icons,
+            self.config.desktop.wallpaper,
+            self.state.engine,
+        ));
+    }
+
     /// Creates, moves or removes desktop layers to match the screens (none
     /// while the desktop is turned off).
     pub(super) fn sync_desks(&mut self) {
@@ -134,10 +168,8 @@ impl App {
         if self.state.wallpaper.is_none() {
             self.load_backdrop(self.wallpaper_generation);
         }
-        // Norbanner's icons in place of Windows' ones, never both.
-        if !self.startup_defers_takeover() {
-            crate::desktop::hide_windows_icons(!self.desks.is_empty() && self.config.desktop.icons);
-        }
+        // Keep the replacement desktop clean even with a transparent backdrop.
+        self.sync_native_desktop_icons();
         self.request_desk_items();
     }
 
@@ -692,7 +724,7 @@ impl App {
             return;
         }
         // Explorer, restarted, shows its icons again.
-        crate::desktop::hide_windows_icons(self.config.desktop.icons);
+        self.sync_native_desktop_icons();
         for desk in &mut self.desks {
             desk.check_covered();
         }
