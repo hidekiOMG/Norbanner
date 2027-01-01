@@ -167,7 +167,7 @@ impl App {
             desk.check_covered();
             desk.dirty = true;
         }
-        if self.state.wallpaper.is_none() {
+        if !self.state.live && self.state.wallpaper.is_none() {
             self.load_backdrop(self.wallpaper_generation);
         }
         // Norbanner's icons in place of Windows' ones, never both.

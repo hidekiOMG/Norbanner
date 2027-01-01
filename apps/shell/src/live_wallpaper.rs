@@ -65,6 +65,8 @@ use windows::{
 
 use crate::render::{Gpu, paint::Painter};
 
+mod reader;
+
 /// A video that gives no picture for this long will not give one: Windows
 /// has no decoder for it, or it is only sound.
 const NO_PICTURE: Duration = Duration::from_secs(12);
@@ -119,7 +121,7 @@ impl Live {
     pub fn safe_to_trim(&self) -> bool {
         match self {
             Self::Gif(gif) => gif.paused,
-            Self::Video(video) => video.paused && video.decoder.is_none(),
+            Self::Video(video) => video.paused && video.decoder.is_none() && video.reader.is_none(),
         }
     }
 
@@ -149,7 +151,7 @@ impl Live {
     pub fn advance(&mut self, gpu: &Gpu, now: Instant) -> bool {
         match self {
             Self::Gif(gif) => gif.advance(gpu, now),
-            Self::Video(video) => video.advance(gpu),
+            Self::Video(video) => video.advance(gpu, now),
         }
     }
 
@@ -505,6 +507,10 @@ pub struct Video {
     // Release the decoding engine after a sustained covered-desktop pause,
     // while keeping only the last presented GPU frame for seamless wake-up.
     decoder: Option<VideoDecoder>,
+    reader: Option<reader::Reader>,
+    // Once a source needs compatibility playback, do not retry it every
+    // time an application is minimized.
+    prefer_reader: bool,
     /// What frames are copied to, as a texture and as a picture to draw.
     texture: Option<(ID3D11Texture2D, ID2D1Bitmap1, u32, u32)>,
     /// The same picture, once it has a frame.
@@ -524,6 +530,7 @@ impl Drop for Video {
     fn drop(&mut self) {
         // Release our own picture and texture before shutting down the
         // decoder. The caller flushes/cleans graphics state after this drop.
+        drop(self.reader.take());
         drop(self.bitmap.take());
         drop(self.texture.take());
         drop(self.decoder.take());
@@ -582,6 +589,7 @@ impl VideoDecoder {
                 let _ = engine.Shutdown();
                 return Err(error);
             }
+            norbanner_shell::log::line("wallpaper backend: Media Engine (compatibility)");
             Ok(Self { engine, _manager: manager, error, _foundation: foundation })
         }
     }
@@ -589,10 +597,13 @@ impl VideoDecoder {
 
 impl Video {
     fn open(path: &Path, side: u32, gpu: &Gpu) -> windows::core::Result<Self> {
-        let decoder = VideoDecoder::open(path, gpu)?;
+        let reader = reader::Reader::open(path, gpu, 0.0).ok();
+        let decoder = if reader.is_none() { Some(VideoDecoder::open(path, gpu)?) } else { None };
         Ok(Self {
                 path: path.to_path_buf(),
-                decoder: Some(decoder),
+                decoder,
+                prefer_reader: reader.is_some(),
+                reader,
                 texture: None,
                 bitmap: None,
                 last: -1,
@@ -611,13 +622,23 @@ impl Video {
             self.paused = paused;
             self.paused_at = paused.then_some(now);
             // Time covered does not count as time without a picture.
-            self.waiting = (!paused && (self.bitmap.is_none() || self.decoder.is_none())).then_some(now);
+            self.waiting = (!paused && (self.bitmap.is_none() ||
+                (self.decoder.is_none() && self.reader.is_none()))).then_some(now);
+            if let Some(reader) = &mut self.reader { reader.pause(paused, now); }
             if let Some(decoder) = &self.decoder {
                 // SAFETY: Plain calls on our own engine.
                 unsafe {
                     let _ = if paused { decoder.engine.Pause() } else { decoder.engine.Play() };
                 }
             }
+        }
+        if paused && video_idle_release(self.paused_at, now)
+            && let Some(reader) = self.reader.take()
+        {
+            self.resume_at = video_resume_position(reader.position());
+            self.last = -1;
+            drop(reader);
+            return true;
         }
         if paused && video_idle_release(self.paused_at, now)
             && let Some(decoder) = self.decoder.take()
@@ -638,55 +659,11 @@ impl Video {
             || self.waiting.is_some_and(|since| since.elapsed() > NO_PICTURE)
     }
 
-    fn advance(&mut self, gpu: &Gpu) -> bool {
-        if self.paused || self.reopen_failed {
-            return false;
-        }
-        if self.decoder.is_none() {
-            match VideoDecoder::open(&self.path, gpu) {
-                Ok(decoder) => {
-                    self.decoder = Some(decoder);
-                    self.waiting = Some(Instant::now());
-                }
-                Err(error) => {
-                    norbanner_shell::log::line(&format!("live wallpaper: resume failed: {error}"));
-                    self.reopen_failed = true;
-                    return false;
-                }
-            }
-        }
-        let Some(decoder) = &self.decoder else { return false; };
-        let engine = &decoder.engine;
-        // SAFETY: The engine, device and textures are ours; the frame is
-        // copied into a texture of exactly the size asked for.
+    /// Shared destination for both playback paths. The texture is allocated
+    /// once, only when dimensions change. Its D2D bitmap references the same pixels.
+    fn ensure_texture(&mut self, gpu: &Gpu, w: u32, h: u32) -> Option<()> {
+        // SAFETY: The requested texture is owned by our device.
         unsafe {
-            // S_FALSE (no newer frame) is not an error, so the plain call
-            // would read as a frame.
-            let mut time = 0;
-            let ticked = (Interface::vtable(engine).OnVideoStreamTick)(
-                Interface::as_raw(engine),
-                &raw mut time,
-            );
-            if ticked != S_OK || (time == self.last && self.bitmap.is_some()) {
-                return false;
-            }
-            let (mut w, mut h) = (0, 0);
-            if engine.GetNativeVideoSize(Some(&mut w), Some(&mut h))
-                .is_err()
-                || w == 0
-                || h == 0
-            {
-                return false;
-            }
-            // Metadata and the first decoded tick are now available. Seek
-            // back to the approximate paused position before presenting.
-            // If seeking isn't supported, fall back to the start of the loop.
-            if let Some(position) = self.resume_at.take() {
-                if engine.SetCurrentTime(position).is_ok() {
-                    return false;
-                }
-            }
-            let (w, h) = frame_size(w, h, self.side);
             if self
                 .texture
                 .as_ref()
@@ -715,21 +692,94 @@ impl Video {
                     .CreateTexture2D(&desc, None, Some(&mut texture))
                     .is_err()
                 {
-                    return false;
+                    return None;
                 }
                 let Some(texture) = texture else {
-                    return false;
+                    return None;
                 };
                 let Ok(surface) = texture.cast::<IDXGISurface>() else {
-                    return false;
+                    return None;
                 };
                 // A video is opaque, whatever its frames leave in the alpha.
                 let props = bitmap_properties(D2D1_ALPHA_MODE_IGNORE);
                 let Ok(bitmap) = gpu.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props)) else {
-                    return false;
+                    return None;
                 };
                 self.texture = Some((texture, bitmap, w, h));
             }
+        }
+        Some(())
+    }
+
+    fn advance(&mut self, gpu: &Gpu, now: Instant) -> bool {
+        if self.paused || self.reopen_failed {
+            return false;
+        }
+        if self.prefer_reader && self.decoder.is_none() && self.reader.is_none() {
+            self.reader = reader::Reader::open(&self.path, gpu, self.resume_at.unwrap_or(0.0)).ok();
+            self.prefer_reader = self.reader.is_some();
+        }
+        if let Some(mut reader) = self.reader.take() {
+            match reader.poll(self, gpu, now) {
+                Ok(changed) => {
+                    self.reader = Some(reader);
+                    return changed;
+                }
+                Err(error) => {
+                    self.resume_at = video_resume_position(reader.position());
+                    self.prefer_reader = false;
+                    self.last = -1;
+                    drop(reader);
+                    norbanner_shell::log::line(&format!("wallpaper reader fallback: {error:#}"));
+                }
+            }
+        }
+        if self.decoder.is_none() {
+            match VideoDecoder::open(&self.path, gpu) {
+                Ok(decoder) => {
+                    self.decoder = Some(decoder);
+                    self.waiting = Some(Instant::now());
+                }
+                Err(error) => {
+                    norbanner_shell::log::line(&format!("live wallpaper: resume failed: {error}"));
+                    self.reopen_failed = true;
+                    return false;
+                }
+            }
+        }
+        let Some(decoder) = &self.decoder else { return false; };
+        let engine = decoder.engine.clone();
+        // SAFETY: The engine, device and textures are ours; the frame is
+        // copied into a texture of exactly the size asked for.
+        unsafe {
+            // S_FALSE (no newer frame) is not an error, so the plain call
+            // would read as a frame.
+            let mut time = 0;
+            let ticked = (Interface::vtable(&engine).OnVideoStreamTick)(
+                Interface::as_raw(&engine),
+                &raw mut time,
+            );
+            if ticked != S_OK || (time == self.last && self.bitmap.is_some()) {
+                return false;
+            }
+            let (mut w, mut h) = (0, 0);
+            if engine.GetNativeVideoSize(Some(&mut w), Some(&mut h))
+                .is_err()
+                || w == 0
+                || h == 0
+            {
+                return false;
+            }
+            // Metadata and the first decoded tick are now available. Seek
+            // back to the approximate paused position before presenting.
+            // If seeking isn't supported, fall back to the start of the loop.
+            if let Some(position) = self.resume_at.take() {
+                if engine.SetCurrentTime(position).is_ok() {
+                    return false;
+                }
+            }
+            let (w, h) = frame_size(w, h, self.side);
+            if self.ensure_texture(gpu, w, h).is_none() { return false; }
             if let Some((texture, bitmap, w, h)) = &self.texture {
                 let target = RECT {
                     left: 0,

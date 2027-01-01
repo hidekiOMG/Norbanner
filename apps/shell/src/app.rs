@@ -283,6 +283,7 @@ enum Work {
     Avatar(IconImage),
     Logo(BarLogoKind, String, IconImage),
     Backdrop(u64, IconImage),
+    BackdropDone(u64),
     /// The colours beside the corners of the windows' hole, per monitor.
     Corners(Vec<(isize, [[f32; 4]; 4])>),
     /// Pictures of windows for the windows panel.
@@ -1801,6 +1802,8 @@ pub struct App {
     wallpaper_picker: Option<(String, bool, bool, usize, usize)>,
     /// Since when the wallpaper's picture is being read.
     wall_reading: Option<Instant>,
+    wall_job: Option<u64>,
+    cleanup_startup: bool,
     /// Whether liquid glass was on when the colours were last worked out.
     liquid: bool,
     /// When the music last redrew the frame and the bar.
@@ -2016,6 +2019,8 @@ impl App {
             wall_setting: None,
             wallpaper_picker: None,
             wall_reading: None,
+            wall_job: None,
+            cleanup_startup: true,
             liquid: false,
             music_tick: Instant::now(),
             config_stamp: std::fs::metadata(&config_path)
@@ -2387,21 +2392,32 @@ impl App {
     /// until the new ones are ready.
     fn read_wallpaper(&mut self) {
         self.wallpaper_generation = self.wallpaper_generation.wrapping_add(1);
-        self.wall_reading = Some(Instant::now());
         self.load_backdrop(self.wallpaper_generation);
     }
 
     /// Reads the wallpaper once, off the UI thread, for all that needs it:
     /// the desktop and the lens (sharp), the frosted glass (blurred) and the
     /// theme (its colours).
-    fn load_backdrop(&self, generation: u64) {
+    fn load_backdrop(&mut self, generation: u64) {
+        // The monitor, theme and worker setup can all request the same
+        // background before its first frame. Share the in-flight decode.
+        if self.wall_job == Some(generation) { return; }
+        self.wall_job = Some(generation);
+        self.wall_reading = Some(Instant::now());
         let tx = self.work_tx.clone();
         let control = self.control.0 as isize;
         // The desktop shows the wallpaper itself, at the largest screen's
         // size - and the liquid glass lens needs it sharp even when a
         // wallpaper program draws its own.
         let needed = self.config.desktop.enabled || self.config.effective_material() != norbanner_config::SystemMaterial::Solid;
-        let full_side = needed.then(|| {
+        // The already-displayed sharp still covers handover. When switching
+        // to video, only the palette and frosted glass need a new thumbnail.
+        // Keep a full poster on cold start and when returning to an image.
+        let palette_only = self.state.wallpaper.is_some() && self.wall_setting.is_none()
+            && !self.state.engine && self.config.desktop.enabled
+            && norbanner_shell::wallpaper::media(std::path::Path::new(&self.config.desktop.live_wallpaper))
+                == Some(norbanner_shell::wallpaper::Media::Video);
+        let full_side = (needed && !palette_only).then(|| {
             self.screens
                 .iter()
                 .map(|s| (s.rect.right - s.rect.left).max(s.rect.bottom - s.rect.top))
@@ -2426,55 +2442,63 @@ impl App {
         } else {
             Vec::new()
         };
-        let _ = thread::Builder::new()
+        let job = thread::Builder::new()
             .name("backdrop".into())
             .spawn(move || {
-                // SAFETY: COM for this worker thread only, balanced at every exit.
-                let _com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
-                    .is_ok().then(|| WallpaperCom);
-                use norbanner_shell::wallpaper;
-                let sharp = if from_screen {
-                    // A game in front is not what is behind the card: keep
-                    // the last picture instead of photographing it.
-                    if full_screen_app() {
-                        return;
+                let load = || {
+                    // SAFETY: COM for this worker thread only, balanced at every exit.
+                    let _com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+                        .is_ok().then(|| WallpaperCom);
+                    use norbanner_shell::wallpaper;
+                    let sharp = if from_screen {
+                        // A game in front is not what is behind the card: keep
+                        // the last picture instead of photographing it.
+                        if full_screen_app() {
+                            return;
+                        }
+                        let layers = HiddenLayers::hide(layers);
+                        std::thread::sleep(Duration::from_millis(120));
+                        // The capture is of this rect: scale it to its own
+                        // size, not the largest monitor's.
+                        let side = (rect.right - rect.left)
+                            .max(rect.bottom - rect.top)
+                            .max(640) as u32;
+                        let captured = wallpaper::capture(rect, side);
+                        drop(layers);
+                        captured
+                    } else {
+                        // A file that cannot be read (a scene of Wallpaper
+                        // Engine's, a damaged one) leaves its place to the next.
+                        files().iter().find_map(|path| match full_side {
+                            Some(side) => wallpaper::full(path, side),
+                            None => wallpaper::thumbnail(path, 360),
+                        })
+                    };
+                    let Some(sharp) = sharp else { return; };
+                    let mut small = crate::backdrop::shrink(&sharp, 360);
+                    let colours = crate::backdrop::shrink(&small, 128);
+                    // Prioritize the small glass texture. Colour detection and
+                    // the full-sized wallpaper must not hold up the mascot.
+                    let radius = (small.width.max(small.height) / 30).max(2) as usize;
+                    crate::backdrop::blur(&mut small, radius);
+                    let _ = tx.send(Work::Backdrop(generation, small));
+                    wake(control);
+                    let pixels = wallpaper::pixels_of(&colours);
+                    if let Some(source) = norbanner_theme::source_from_pixels(&pixels) {
+                        let _ = tx.send(Work::Theme(generation, source));
                     }
-                    let layers = HiddenLayers::hide(layers);
-                    std::thread::sleep(Duration::from_millis(120));
-                    // The capture is of this rect: scale it to its own
-                    // size, not the largest monitor's.
-                    let side = (rect.right - rect.left)
-                        .max(rect.bottom - rect.top)
-                        .max(640) as u32;
-                    let captured = wallpaper::capture(rect, side);
-                    drop(layers);
-                    captured
-                } else {
-                    // A file that cannot be read (a scene of Wallpaper
-                    // Engine's, a damaged one) leaves its place to the next.
-                    files().iter().find_map(|path| match full_side {
-                        Some(side) => wallpaper::full(path, side),
-                        None => wallpaper::thumbnail(path, 360),
-                    })
+                    if from_screen || full_side.is_some() {
+                        let _ = tx.send(Work::Wallpaper(generation, sharp));
+                    }
                 };
-                let Some(sharp) = sharp else { return; };
-                let mut small = crate::backdrop::shrink(&sharp, 360);
-                let colours = crate::backdrop::shrink(&small, 128);
-                // Prioritize the small glass texture. Colour detection and
-                // the full-sized wallpaper must not hold up the mascot.
-                let radius = (small.width.max(small.height) / 30).max(2) as usize;
-                crate::backdrop::blur(&mut small, radius);
-                let _ = tx.send(Work::Backdrop(generation, small));
-                wake(control);
-                let pixels = wallpaper::pixels_of(&colours);
-                if let Some(source) = norbanner_theme::source_from_pixels(&pixels) {
-                    let _ = tx.send(Work::Theme(generation, source));
-                }
-                if from_screen || full_side.is_some() {
-                    let _ = tx.send(Work::Wallpaper(generation, sharp));
-                }
+                load();
+                let _ = tx.send(Work::BackdropDone(generation));
                 wake(control);
             });
+        if job.is_err() {
+            self.wall_job = None;
+            self.wall_reading = None;
+        }
     }
 
     fn desired_music_source(&self) -> Option<u32> {
@@ -2526,7 +2550,7 @@ impl App {
             self.liquid = liquid;
         }
         if self.config.effective_material() != norbanner_config::SystemMaterial::Solid
-            && self.state.wallpaper.is_none() && !self.startup_pending() && self.wall_reading.is_none() {
+            && !self.state.live && self.state.wallpaper.is_none() && !self.startup_pending() && self.wall_reading.is_none() {
             self.read_wallpaper();
         }
         self.mark_all_dirty();
@@ -7995,6 +8019,12 @@ impl App {
                     }
                 }
                 Work::Backdrop(generation, image) => self.accept_backdrop(generation, image),
+                Work::BackdropDone(generation) => {
+                    if self.wall_job == Some(generation) {
+                        self.wall_job = None;
+                        self.wall_reading = None;
+                    }
+                }
                 Work::Previews(pictures) => {
                     self.preview_busy = false;
                     self.rest_at = Some(now + REST_AFTER);
@@ -8260,6 +8290,20 @@ impl App {
                 interactive_panel_visible(s, now) || s.animating(now)
             });
         self.retire_wallpaper_if_idle(now, open);
+        // A one-time cleanup after the first stable desktop. Do not keep
+        // startup scratch space until the normal idle grace period expires.
+        if self.cleanup_startup && !open && !self.startup_pending()
+            && self.wall_job.is_none() && now.saturating_duration_since(self.startup_began) >= Duration::from_secs(2)
+        {
+            self.cleanup_startup = false;
+            if self.live.as_ref().is_none_or(crate::live_wallpaper::Live::safe_to_trim) {
+                self.gpu.rest();
+            } else {
+                self.gpu.reclaim_cold_ui_images();
+            }
+            norbanner_shell::power::release_heap();
+            wallpaper::log_wallpaper_memory("startup settled");
+        }
         if open {
             self.rest_at = Some(now + REST_AFTER);
         } else if self.rest_at.is_some_and(|at| now >= at) {

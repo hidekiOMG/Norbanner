@@ -260,7 +260,7 @@ impl App {
         if let Some(gallery) = &mut self.launcher.gallery {
             gallery.applied(path);
         }
-        // Its still shows, and gives the colours, until the first frame.
+        // Keep the existing sharp backdrop until the new first frame.
         self.read_wallpaper();
         self.sync_live();
         if self.live.is_some() {
@@ -546,7 +546,7 @@ fn wallpaper_retire_due(at: Option<Instant>, now: Instant, busy: bool) -> bool {
 
 /// Diagnostic only: report working set AND actual private committed bytes.
 /// Do not empty the working set just to make Task Manager show a smaller number.
-fn log_wallpaper_memory(stage: &str) {
+pub(super) fn log_wallpaper_memory(stage: &str) {
     use windows::Win32::System::{
         ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
         Threading::GetCurrentProcess,

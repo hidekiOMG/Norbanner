@@ -344,7 +344,8 @@ pub fn full(path: &Path, side: u32) -> Option<IconImage> {
     if media(path) == Some(Media::Video) {
         return crate::icons::file_thumbnail(path, side.min(1920));
     }
-    crate::imagery::decode_large(&read_limited(path)?, side, 200_000_000)
+    crate::imagery::wallpaper_file(path, side, 200_000_000, MAX_FILE)
+        .or_else(|| crate::imagery::decode_large(&read_limited(path)?, side, 200_000_000))
 }
 
 /// The image's pixels as 0xRRGGBB, scaled to fit 128×128, for picking the

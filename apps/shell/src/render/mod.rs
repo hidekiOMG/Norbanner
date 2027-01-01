@@ -57,6 +57,13 @@ pub use blob::{BlobScene, Liquid, Picture};
 pub use fonts::Fonts;
 pub use paint::Painter;
 
+struct StillWallpaper {
+    generation: u32,
+    key: u64,
+    view: ID3D11ShaderResourceView,
+    bitmap: Option<ID2D1Bitmap1>,
+}
+
 /// The device and everything created from it once.
 pub struct Gpu {
     pub d3d: ID3D11Device,
@@ -72,7 +79,7 @@ pub struct Gpu {
     /// The liquid that drips; `None` inside: it could not be made.
     gel: std::cell::OnceCell<Option<gel::Pipeline>>,
     /// The sharp wallpaper for liquid glass, and its generation.
-    wallpaper: RefCell<Option<(u32, ID3D11ShaderResourceView)>>,
+    wallpaper: RefCell<Option<StillWallpaper>>,
     /// What the frame being drawn goes to, for lenses among Direct2D's.
     target: RefCell<Option<(ID3D11RenderTargetView, u32, u32)>>,
 }
@@ -414,7 +421,40 @@ impl Gpu {
     }
 
     pub fn reclaim_cold_ui_images(&self) {
-        paint::with_cache(paint::Cache::reclaim_cold_images);
+        // Release drawing scratch resources between frames without resetting
+        // the immediate D3D context that the decoder is currently using.
+        paint::with_cache(paint::Cache::rest);
+        unsafe {
+            if let Ok(device) = self.dc.GetDevice() {
+                device.ClearResources(0);
+            }
+        }
+    }
+
+    /// Direct2D can sample the top mip of the existing sharp glass texture.
+    /// On an adapter without subresource surfaces the regular bitmap path
+    /// remains available, with exactly the same pixel format and DPI.
+    fn wallpaper_bitmap(&self, view: &ID3D11ShaderResourceView) -> Option<ID2D1Bitmap1> {
+        use windows::Win32::Graphics::Dxgi::IDXGIResource1;
+        // SAFETY: this view and the D2D context belong to the same D3D device.
+        unsafe {
+            let resource: IDXGIResource1 = view.GetResource().ok()?.cast().ok()?;
+            let surface: IDXGISurface = resource.CreateSubresourceSurface(0).ok()?.cast().ok()?;
+            self.dc.CreateBitmapFromDxgiSurface(&surface, Some(&D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                ..Default::default()
+            })).ok()
+        }
+    }
+
+    fn shared_wallpaper(&self, key: u64) -> Option<ID2D1Bitmap1> {
+        self.wallpaper.try_borrow().ok()?.as_ref()
+            .filter(|entry| entry.key == key)?.bitmap.clone()
     }
 
     /// The sharp wallpaper over a `w`×`h` target, for liquid glass.
@@ -426,11 +466,14 @@ impl Gpu {
     ) -> Option<Picture> {
         let (generation, image) = wallpaper.as_ref()?;
         let mut cached = self.wallpaper.borrow_mut();
-        if cached.as_ref().is_none_or(|(made, _)| made != generation) {
+        if cached.as_ref().is_none_or(|made| made.generation != *generation) {
             let view = blob::mipped(&self.d3d, &self.ctx, image).ok()?;
-            *cached = Some((*generation, view));
+            let key = crate::state::image_key(&format!("desk-wallpaper:{generation}"));
+            let bitmap = self.wallpaper_bitmap(&view);
+            if bitmap.is_some() { paint::forget_image(key); }
+            *cached = Some(StillWallpaper { generation: *generation, key, view, bitmap });
         }
-        let view = cached.as_ref()?.1.clone();
+        let view = cached.as_ref()?.view.clone();
         Some(Picture {
             view,
             cover: blob::cover(image.width, image.height, w, h),
@@ -807,5 +850,19 @@ fn live_widget_cache_composite_matches_combined_rendering() -> Result<()> {
         .map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
     // Premultiplied 8-bit layers can differ by a few rounding units.
     assert!(max_difference <= 3, "pixel difference: {max_difference}");
+
+    // Compare the original D2D upload and the lens-backed texture at 1:1.
+    let still = std::sync::Arc::new(IconImage { width: w, height: h, bgra: reference });
+    let key = crate::state::image_key("desk-wallpaper:123");
+    let paint_still = |p: &mut Painter| p.image(key, &still, bounds, 0.0);
+    gpu.render_widget_layer(&mut combined, w, h, 96.0, now, paint_still)?;
+    let expected = read(&combined)?;
+    let _picture = gpu.wallpaper_picture(&Some((123, still.clone())), w, h).context("missing lens")?;
+    println!("Shared wallpaper texture available: {}", gpu.shared_wallpaper(key).is_some());
+    gpu.render_widget_layer(&mut separated, w, h, 96.0, now, paint_still)?;
+    assert!(read(&separated)? == expected, "wallpaper pixels changed");
+    gpu.release_still_lens();
+    assert!(gpu.shared_wallpaper(key).is_none());
+    paint::forget_image(key);
     Ok(())
 }

@@ -1041,6 +1041,7 @@ impl<'a> Painter<'a> {
     }
 
     fn bitmap(&self, key: u64, image: &IconImage) -> Option<ID2D1Bitmap1> {
+        if let Some(shared) = self.gpu.shared_wallpaper(key) { return Some(shared); }
         with_cache(|cache| {
             let now = cache.frame_at;
             if let Some((bitmap, _, used)) = cache.images.get_mut(&key) {

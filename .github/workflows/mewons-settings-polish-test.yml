@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Lean live wallpaper and glass
+name: Mewon's 0.2.10 - Native video and startup memory
 on:
   push:
     branches: [mewons-wallpaper-sources-materials-0.2.10]
@@ -122,7 +122,12 @@ jobs:
       - name: Test foreground and wallpaper-driven glass backdrop changes
         run: cargo test --locked --release -p norbanner panel_backdrop_events
       - name: Test bounded wallpaper widget cache and material-only reload
-        run: cargo test --locked --release -p norbanner live_widget_cache
+        run: cargo test --locked --release -p norbanner live_widget_cache -- --nocapture
+      - name: Verify bounded WIC and real H264 playback timestamps on Windows
+        run: |
+          cargo test --locked --release -p norbanner-shell wallpaper_ram -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner live_wallpaper::reader::tests -- --nocapture
       - name: Compile matching shell and Settings
         run: cargo build --locked --release -p norbanner -p norbanner-settings
       - name: Package checksummed shell and Settings
@@ -142,7 +147,7 @@ jobs:
         id: package
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Live-Wallpaper-Performance
+          name: Mewons-0.2.10-Native-Video-RAM
           path: portable/
           if-no-files-found: error
           retention-days: 14
@@ -176,7 +181,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Live-Wallpaper-Performance-Verification
+          name: Mewons-Native-Video-RAM-Verification
           path: |
             antivirus-report/
             antivirus-exact/

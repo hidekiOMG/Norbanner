@@ -43,6 +43,38 @@ fn decode_sized(bytes: &[u8], side: u32, max_pixels: u64) -> Option<IconImage> {
         let decoder = factory
             .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
             .ok()?;
+        first_frame(&factory, &decoder, side, max_pixels)
+    }
+}
+
+/// Stream local wallpapers directly into WIC. Avoid holding both the encoded
+/// file and a copied SHCreateMemStream alongside the decoded desktop pixels.
+pub(crate) fn wallpaper_file(path: &std::path::Path, side: u32, max_pixels: u64, max_bytes: u64) -> Option<IconImage> {
+    if !(1..=8192).contains(&side) { return None; }
+    let info = path.metadata().ok()?;
+    let len = info.len();
+    if !info.is_file() || len == 0 || len > max_bytes { return None; }
+    // SAFETY: caller initialized COM. The bounded stream cannot read past
+    // the checked extent even if the source grows while decoding.
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let stream = factory.CreateStream().ok()?;
+        stream.InitializeFromFilename(&windows::core::HSTRING::from(path.as_os_str()),
+            windows::Win32::Foundation::GENERIC_READ.0).ok()?;
+        let bounded = factory.CreateStream().ok()?;
+        bounded.InitializeFromIStreamRegion(&stream, 0, len).ok()?;
+        let decoder = factory.CreateDecoderFromStream(&bounded, std::ptr::null(),
+            WICDecodeMetadataCacheOnDemand).ok()?;
+        first_frame(&factory, &decoder, side, max_pixels)
+    }
+}
+
+fn first_frame(factory: &IWICImagingFactory, decoder: &windows::Win32::Graphics::Imaging::IWICBitmapDecoder,
+               side: u32, max_pixels: u64) -> Option<IconImage> {
+    // SAFETY: Factory and decoder are live throughout this read. Each caller
+    // caps the longest side at 8192 before allocating the destination.
+    unsafe {
         let frame = decoder.GetFrame(0).ok()?;
         let (mut width, mut height) = (0, 0);
         frame.GetSize(&mut width, &mut height).ok()?;
@@ -258,4 +290,32 @@ mod tests {
         assert!(decode(bytes, 513, 1_000_000).is_none());
         Ok(())
     }
+}
+
+#[test]
+fn wallpaper_ram_streamed_pixels_match_and_limits_apply() {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    // SAFETY: dedicated test worker, COM balanced after the streams close.
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap(); }
+    let mut bmp = vec![0u8; 70];
+    bmp[..2].copy_from_slice(b"BM");
+    for (i, n) in [(2, 70u32), (10, 54), (14, 40), (18, 2), (22, 2), (34, 16)] {
+        bmp[i..i+4].copy_from_slice(&n.to_le_bytes());
+    }
+    bmp[26] = 1;
+    bmp[28] = 24;
+    bmp[54..].copy_from_slice(&[0,0,255, 0,255,0, 0,0, 255,0,0, 20,40,60, 0,0]);
+    let path = std::env::temp_dir().join(format!("mewons wic-{}.bmp", std::process::id()));
+    std::fs::write(&path, &bmp).unwrap();
+    for size in [1, 2, 1920] {
+        let expected = decode_large(&bmp, size, 4).unwrap();
+        let actual = wallpaper_file(&path, size, 4, 70).unwrap();
+        assert_eq!((expected.width, expected.height), (actual.width, actual.height));
+        assert_eq!(expected.bgra, actual.bgra);
+    }
+    assert!(wallpaper_file(&path, 2, 3, 70).is_none());
+    assert!(wallpaper_file(&path, 2, 4, 69).is_none());
+    assert!(wallpaper_file(&path, 8193, 4, 70).is_none());
+    std::fs::remove_file(path).unwrap();
+    unsafe { CoUninitialize(); }
 }
