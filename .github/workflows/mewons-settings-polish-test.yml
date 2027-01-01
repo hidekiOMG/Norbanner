@@ -1,10 +1,11 @@
-name: Mewon's 0.2.10 - Responsive glass backdrop
+name: Mewon's 0.2.10 - Original wallpaper and responsive glass
 on:
   push:
     branches: [mewons-wallpaper-sources-materials-0.2.10]
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   build:
     runs-on: windows-latest
@@ -47,7 +48,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner gallery
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --release -p norbanner wallpaper_proxy
+          cargo test --locked --release -p norbanner-config wallpaper_original
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner wallpaper_original
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner wallpaper_picker_native_close -- --ignored --nocapture
       - name: Test original settings backend
@@ -116,7 +119,7 @@ jobs:
           cargo test --locked --release -p norbanner icon_recovery
       - name: Test folder repair using the existing launcher catalogue
         run: cargo test --locked --release -p norbanner folder_repair
-      - name: Test foreground-driven glass backdrop changes
+      - name: Test foreground and wallpaper-driven glass backdrop changes
         run: cargo test --locked --release -p norbanner panel_backdrop_events
       - name: Compile matching shell and Settings
         run: cargo build --locked --release -p norbanner -p norbanner-settings
@@ -133,17 +136,47 @@ jobs:
       - name: Microsoft Defender scan
         shell: pwsh
         run: ./scripts/Assert-ReleaseAntivirus.ps1 -Path @('portable/norbanner.exe','portable/norbanner-settings.exe','portable-scan.zip') -ReportDirectory antivirus-report
+      - name: Upload scanned package
+        id: package
+        uses: actions/upload-artifact@v7
+        with:
+          name: Mewons-0.2.10-Original-Wallpaper-Glass
+          path: portable/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Verify the exact downloadable archive
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.package.outputs.artifact-id }}
+          EXPECTED_DIGEST: ${{ steps.package.outputs.artifact-digest }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:ARTIFACT_ID/zip"
+          Invoke-WebRequest -Uri $url -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' } -OutFile exact.zip
+          $digest = (Get-FileHash -LiteralPath exact.zip -Algorithm SHA256).Hash
+          if (-not $env:EXPECTED_DIGEST -or $digest -ne ($env:EXPECTED_DIGEST -replace '^sha256:', '')) { throw 'Downloaded archive digest differs from the uploaded artifact.' }
+          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path exact.zip).Path)
+          try {
+            $expected = @('Install-MewonsVisualPolishTest.ps1','SHA256.txt','norbanner-settings.exe','norbanner.exe')
+            if (Compare-Object $expected @($archive.Entries | ForEach-Object FullName)) { throw 'Unexpected archive contents.' }
+            foreach ($entry in $archive.Entries) {
+              $stream = $entry.Open()
+              try {
+                $actual = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
+                $original = (Get-FileHash -LiteralPath (Join-Path portable $entry.FullName) -Algorithm SHA256).Hash
+                if ($actual -ne $original) { throw "Archived file differs: $($entry.FullName)" }
+              } finally { $stream.Dispose() }
+            }
+          } finally { $archive.Dispose() }
+          ./scripts/Assert-ReleaseAntivirus.ps1 -Path @('exact.zip') -ReportDirectory antivirus-exact
       - name: Verification report
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Responsive-Glass-Verification
-          path: antivirus-report/
+          name: Mewons-Original-Wallpaper-Glass-Verification
+          path: |
+            antivirus-report/
+            antivirus-exact/
           if-no-files-found: warn
-          retention-days: 14
-      - uses: actions/upload-artifact@v7
-        with:
-          name: Mewons-0.2.10-Responsive-Glass
-          path: portable/
-          if-no-files-found: error
           retention-days: 14

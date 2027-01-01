@@ -14,7 +14,7 @@ use windows::Win32::{
     System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
 };
 
-use super::{App, Work, wake, wallpaper_proxy::{Choice, Notice as ProxyNotice}};
+use super::{App, Work, wake};
 use crate::{
     live_wallpaper::Live,
     picker::WallpaperPick,
@@ -138,7 +138,7 @@ impl App {
         }
         let tx = self.work_tx.clone();
         let control = self.control.0 as isize;
-        let side = if self.config.desktop.live_wallpaper_quality == norbanner_config::LiveWallpaperQuality::Performance { 224 } else { 320 };
+        let side = 320;
         let _ = thread::Builder::new()
             .name("wallpaper-thumbs".into())
             .spawn(move || {
@@ -241,8 +241,7 @@ impl App {
         let live = !self.config.desktop.live_wallpaper.is_empty();
         if live {
             self.save_live(String::new());
-            // Cancel an in-flight optimized copy now, not on the next desktop
-            // tick. sync_live keeps the prior frame during a pending handover.
+            // sync_live keeps the prior frame during a pending handover.
             self.sync_live();
         }
         self.tell(
@@ -264,7 +263,6 @@ impl App {
         // Its still shows, and gives the colours, until the first frame.
         self.read_wallpaper();
         self.sync_live();
-        // Optimized videos announce preparation/completion themselves.
         if self.live.is_some() {
             self.tell(
                 Kind::Done,
@@ -299,16 +297,14 @@ impl App {
         self.tell(Kind::Failed, word("wall_live_failed"), word(why));
     }
 
-    /// Recover to the Windows still when the selected video cannot be prepared
-    /// or played. A late error must not erase a newer choice made in Settings.
+    /// Recover to the Windows still when the selected video cannot be played.
+    /// A late error must not erase a newer choice made in Settings.
     fn discard_failed_live(&mut self) {
         self.drop_live_decoder();
-        self.live_proxy.clear();
         let failed = std::mem::take(&mut self.config.desktop.live_wallpaper);
-        let quality = self.config.desktop.live_wallpaper_quality;
         if !failed.is_empty() {
             if let Err(error) = norbanner_config::update(&self.config_path, |mut saved| {
-                clear_failed_selection(&mut saved, &failed, quality);
+                clear_failed_selection(&mut saved, &failed);
                 saved
             }) {
                 norbanner_shell::log::line(&format!("could not clear failed live wallpaper: {error}"));
@@ -318,12 +314,17 @@ impl App {
             gallery.stopped();
         }
         self.state.live = false;
+        self.invalidate_panel_wallpapers();
         self.read_wallpaper();
         self.mark_all_dirty();
     }
 
     fn save_live(&mut self, path: String) {
+        let changed = self.config.desktop.live_wallpaper != path;
         self.save_config(|c| c.desktop.live_wallpaper = path);
+        if changed {
+            self.invalidate_panel_wallpapers();
+        }
     }
 
     pub(super) fn pick_wallpaper_sources(&mut self, pick: WallpaperPick) {
@@ -419,31 +420,12 @@ impl App {
         }
     }
 
-    fn proxy_notice(&mut self) {
-        if let Some(notice) = self.live_proxy.take_notice() {
-            if matches!(notice, ProxyNotice::Ready | ProxyNotice::Failed | ProxyNotice::TooHeavy) {
-                // The transcoder has finished; release its unused allocations
-                // before opening the new decoder, not only after panel closure.
-                if self.live.is_none() {
-                    self.gpu.rest();
-                }
-                norbanner_shell::power::release_heap();
-            }
-            let (kind, title, body) = match notice {
-                ProxyNotice::Preparing => (Kind::Info, "wall_proxy_preparing", "wall_proxy_preparing_body"),
-                ProxyNotice::Ready => (Kind::Done, "wall_proxy_ready", "wall_proxy_ready_body"),
-                ProxyNotice::Failed => (Kind::Failed, "wall_proxy_failed", "wall_proxy_failed_body"),
-                ProxyNotice::TooHeavy => (Kind::Failed, "wall_proxy_heavy", "wall_proxy_heavy_body"),
-            };
-            self.tell(kind, word(title), word(body));
-        }
-    }
-
     fn drop_live_decoder(&mut self) {
         if let Some(live) = self.live.take() {
             log_wallpaper_memory("before decoder shutdown");
             drop(live);
             self.state.live = false;
+            self.invalidate_panel_wallpapers();
             self.gpu.rest();
             norbanner_shell::power::release_heap();
             log_wallpaper_memory("after decoder shutdown");
@@ -452,11 +434,11 @@ impl App {
         }
     }
 
-    /// The decoder and optional transcode worker may retire asynchronously.
+    /// The decoder may retire asynchronously.
     /// Give the graphics driver, preview worker and COM servers time to release
     /// references, then reclaim caches once with the static desktop stable.
     pub(super) fn retire_wallpaper_if_idle(&mut self, now: Instant, panel_open: bool) {
-        let busy = panel_open || self.live.is_some() || self.live_proxy.is_preparing()
+        let busy = panel_open || self.live.is_some()
             || self.wall_reading.is_some_and(|since| now.saturating_duration_since(since) < HANDOVER);
         if !wallpaper_retire_due(self.wallpaper_cleanup_at, now, busy) {
             return;
@@ -466,22 +448,17 @@ impl App {
         self.drop_old_wallpaper();
         self.gpu.retire_wallpaper_resources();
         // SAFETY: Called on the initialized UI COM apartment after the video
-        // and its preparation worker exit. Only servers reporting themselves
+        // decoder exits. Only servers reporting themselves
         // unused can be unloaded; no DLL is forcibly unloaded.
         unsafe { windows::Win32::System::Com::CoFreeUnusedLibraries(); }
         norbanner_shell::power::release_heap();
         log_wallpaper_memory("after idle resource release");
     }
 
-    /// Keep the original selection in the config. Only the actual playback
-    /// path may be a finished optimized copy; no decoder runs while it is prepared.
+    /// Play the exact user-selected source. No transcoding or optimized copy.
     pub(super) fn sync_live(&mut self) {
         let path = self.live_path().to_string();
         if path.is_empty() {
-            if self.live_proxy.is_preparing() && self.wallpaper_cleanup_at.is_none() {
-                self.wallpaper_cleanup_at = Some(Instant::now() + WALLPAPER_CLEANUP_DELAY);
-            }
-            self.live_proxy.clear();
             let waits = self.wall_reading.is_some_and(|since| since.elapsed() < HANDOVER)
                 && self.config.desktop.wallpaper;
             if !waits {
@@ -490,7 +467,6 @@ impl App {
             return;
         }
         if self.state.engine || self.desks.is_empty() {
-            self.live_proxy.clear();
             self.drop_live_decoder();
             return;
         }
@@ -503,46 +479,20 @@ impl App {
         let side = self.desks.iter()
             .map(|d| (d.rect.right - d.rect.left).max(d.rect.bottom - d.rect.top))
             .max().unwrap_or(1920).max(2) as u32;
-        let choice = self.live_proxy.choose(source, self.config.desktop.live_wallpaper_quality, side, !covered);
-        self.proxy_notice();
-        let actual = match choice {
-            Choice::Ready(path) => path,
-            Choice::Pending => {
-                self.drop_live_decoder();
-                return;
-            }
-            Choice::Failed => {
-                self.discard_failed_live();
-                return;
-            }
-        };
-        let optimized = actual.as_path() != source;
-        if self.live.as_ref().is_some_and(|l| l.path() != actual.as_path()) {
+        if self.live.as_ref().is_some_and(|l| l.path() != source) {
             self.drop_live_decoder();
         }
         if self.live.is_none() && covered {
             return;
         }
         if self.live.is_none() {
-            self.live = Live::open(&actual.to_string_lossy(), side, &self.gpu);
+            self.live = Live::open(&path, side, &self.gpu);
             if self.live.is_none() {
-                if optimized {
-                    self.live_proxy.fail_output(&actual);
-                    self.proxy_notice();
-                    self.discard_failed_live();
-                    return;
-                }
                 return self.live_failed("wall_live_failed_body");
             }
         }
         if self.live.as_ref().is_some_and(Live::failed) {
             self.drop_live_decoder();
-            if optimized {
-                self.live_proxy.fail_output(&actual);
-                self.proxy_notice();
-                self.discard_failed_live();
-                return;
-            }
             return self.live_failed("wall_live_failed_body");
         }
         if let Some(live) = self.live.as_mut() {
@@ -564,7 +514,11 @@ impl App {
             return false;
         };
         let changed = live.advance(&self.gpu, now);
-        self.state.live = live.shown();
+        let shown = live.shown();
+        if self.state.live != shown {
+            self.state.live = shown;
+            self.invalidate_panel_wallpapers();
+        }
         changed
     }
 }
@@ -594,9 +548,9 @@ fn log_wallpaper_memory(stage: &str) {
     }
 }
 
-/// A late failure may only clear the exact selection and quality it belongs to.
-fn clear_failed_selection(config: &mut norbanner_config::Config, failed: &str, quality: norbanner_config::LiveWallpaperQuality) {
-    if config.desktop.live_wallpaper == failed && config.desktop.live_wallpaper_quality == quality {
+/// A late failure may only clear the exact selection it belongs to.
+fn clear_failed_selection(config: &mut norbanner_config::Config, failed: &str) {
+    if config.desktop.live_wallpaper == failed {
         config.desktop.live_wallpaper.clear();
     }
 }
@@ -622,7 +576,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wallpaper_proxy_retirement_waits_for_idle_and_delay() {
+    fn wallpaper_original_retirement_waits_for_idle_and_delay() {
         let now = Instant::now();
         let due = now + WALLPAPER_CLEANUP_DELAY;
         assert!(!wallpaper_retire_due(None, due, false));
@@ -632,16 +586,13 @@ mod tests {
     }
 
     #[test]
-    fn wallpaper_proxy_recovery_does_not_erase_a_newer_selection() {
-        use norbanner_config::{Config, LiveWallpaperQuality::*};
+    fn wallpaper_original_recovery_does_not_erase_a_newer_selection() {
+        use norbanner_config::Config;
         let mut config = Config::default();
         config.desktop.live_wallpaper = "new.mp4".into();
-        config.desktop.live_wallpaper_quality = Balanced;
-        clear_failed_selection(&mut config, "old.mp4", Balanced);
+        clear_failed_selection(&mut config, "old.mp4");
         assert_eq!(config.desktop.live_wallpaper, "new.mp4");
-        clear_failed_selection(&mut config, "new.mp4", Performance);
-        assert_eq!(config.desktop.live_wallpaper, "new.mp4");
-        clear_failed_selection(&mut config, "new.mp4", Balanced);
+        clear_failed_selection(&mut config, "new.mp4");
         assert!(config.desktop.live_wallpaper.is_empty());
     }
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Card, Row, Select } from "./controls";
+import { Card } from "./controls";
 import { pickAnimation, pickFolder, wallpaperFolder, type Config, type Patch, type WallpaperFolder } from "./config";
 import type { Texts } from "./i18n";
 
@@ -29,15 +29,6 @@ export function AnimatedWallpaper({ t, config, change }: Props) {
     }
   };
   return <Card id="wallpaper-animated" title={t.wallpaperAnimated} hint={t.wallpaperAnimatedHint}>
-    <Row label={t.wallpaperQuality} hint={t.wallpaperQualityHint} stacked>
-      <Select label={t.wallpaperQuality} value={config.desktop.liveWallpaperQuality ?? "balanced"}
-        options={[
-          { value: "performance", label: t.wallpaperQualityPerformance },
-          { value: "balanced", label: t.wallpaperQualityBalanced },
-          { value: "original", label: t.wallpaperQualityOriginal },
-        ]}
-        onChange={(liveWallpaperQuality) => change({ desktop: { liveWallpaperQuality } })} />
-    </Row>
     <div className="folder-status" title={playing || undefined}>{playing ? fileName(playing) : t.hotkeyNone}</div>
     <div className="folder-actions">
       {playing ? <button type="button" className="text-link" disabled={picking} onClick={() => set("")}>{t.wallpaperAnimatedOff}</button> : null}

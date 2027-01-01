@@ -120,10 +120,6 @@ fn main() -> Result<()> {
     }
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some(app::wallpaper_proxy::WORKER_FLAG) => {
-            // A bounded conversion only: no shell, tray, UI or startup task.
-            std::process::exit(app::wallpaper_proxy::worker_main(&args[1..]));
-        }
         Some(guard::FLAG) => {
             let pid = args
                 .get(1)

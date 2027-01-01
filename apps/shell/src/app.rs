@@ -85,7 +85,6 @@ use crate::{
 mod desk;
 mod desk_icons;
 mod wallpaper;
-pub(crate) mod wallpaper_proxy;
 
 /// Balances a successful COM initialization on a wallpaper worker, including early returns.
 struct WallpaperCom;
@@ -1761,7 +1760,6 @@ pub struct App {
     renaming_folder: Option<usize>,
     /// The animated wallpaper playing behind the desktop, if any.
     live: Option<crate::live_wallpaper::Live>,
-    live_proxy: wallpaper_proxy::ProxyState,
     /// One deferred resource cleanup after an animation stops, not a periodic trim.
     wallpaper_cleanup_at: Option<Instant>,
     /// The launcher commands with a shortcut (id, keys), in the order they
@@ -1983,7 +1981,6 @@ impl App {
             startup_visible_since: None,
             renaming_folder: None,
             live: None,
-            live_proxy: wallpaper_proxy::ProxyState::default(),
             wallpaper_cleanup_at: None,
             shortcuts: Vec::new(),
             shortcuts_taken: Vec::new(),
@@ -2387,8 +2384,6 @@ impl App {
         // the wallpaper: a wallpaper program draws its own picture, and a
         // preview can look nothing like it.
         let from_screen = self.samples_screen();
-        let low_memory_video = self.config.desktop.live_wallpaper_quality
-            == norbanner_config::LiveWallpaperQuality::Performance;
         let rect = self
             .screens
             .iter()
@@ -2429,9 +2424,6 @@ impl App {
                     // A file that cannot be read (a scene of Wallpaper
                     // Engine's, a damaged one) leaves its place to the next.
                     files().iter().find_map(|path| match full_side {
-                        Some(side) if low_memory_video && wallpaper::media(path) == Some(wallpaper::Media::Video) => {
-                            wallpaper::full(path, side.min(640))
-                        }
                         Some(side) => wallpaper::full(path, side),
                         None => wallpaper::thumbnail(path, 360),
                     })
@@ -3050,6 +3042,14 @@ impl App {
         }
     }
 
+    /// A new wallpaper is ready; open glass panels must stop sampling the old
+    /// snapshot, even when no foreground or pointer event has occurred.
+    fn invalidate_panel_wallpapers(&mut self) {
+        for screen in &mut self.screens {
+            screen.invalidate_panel_wallpaper();
+        }
+    }
+
     fn refresh_active(&mut self) {
         self.refresh_desktop_dock();
         let foreground = tracker::foreground_window();
@@ -3279,7 +3279,6 @@ impl App {
                 d.wallpaper,
                 d.sample_screen,
                 d.live_wallpaper.clone(),
-                d.live_wallpaper_quality,
             )
         };
         let wallpaper_changed = wallpaper(&config) != wallpaper(&self.config);
@@ -3311,6 +3310,7 @@ impl App {
             self.sync_desks();
         }
         if wallpaper_changed {
+            self.invalidate_panel_wallpapers();
             self.read_wallpaper();
             self.sync_live();
         }
@@ -7871,6 +7871,7 @@ impl App {
                         self.drop_old_wallpaper();
                     }
                     self.state.wallpaper = Some((next, Arc::new(image)));
+                    self.invalidate_panel_wallpapers();
                     self.rest_at = Some(now + REST_AFTER);
                     // The animated one it replaces can go now.
                     self.wall_reading = None;

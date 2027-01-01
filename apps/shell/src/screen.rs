@@ -314,6 +314,7 @@ enum BackdropMode {
 struct PanelBackdrop {
     mode: BackdropMode,
     invalidated: bool,
+    wallpaper_changed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -331,6 +332,16 @@ impl PanelBackdrop {
         }
         self.invalidated = true;
         true
+    }
+
+    /// Distinguish a new wallpaper from ordinary focus/visibility events.
+    /// Even if a window event is already queued, discard the old snapshot.
+    fn invalidate_wallpaper(&mut self) -> bool {
+        if self.mode == BackdropMode::Closed {
+            return false;
+        }
+        self.wallpaper_changed = true;
+        self.invalidate()
     }
 
     fn veil(self) -> Option<f32> {
@@ -354,13 +365,14 @@ impl PanelBackdrop {
             return BackdropChange::Keep;
         }
         self.invalidated = false;
+        let wallpaper_changed = std::mem::take(&mut self.wallpaper_changed);
         if let Some(veil) = probe() {
             self.mode = BackdropMode::Live(veil);
             BackdropChange::Release
         } else if opening {
             self.mode = BackdropMode::Snapshot;
             BackdropChange::Capture
-        } else if matches!(self.mode, BackdropMode::Live(_)) {
+        } else if wallpaper_changed || matches!(self.mode, BackdropMode::Live(_)) {
             self.mode = BackdropMode::Wallpaper;
             BackdropChange::Release
         } else {
@@ -1951,6 +1963,13 @@ impl Screen {
         }
     }
 
+    /// The new wallpaper texture is ready. Never keep an old snapshot over it.
+    pub fn invalidate_panel_wallpaper(&mut self) {
+        if self.panel_backdrop.invalidate_wallpaper() {
+            self.dirty = true;
+        }
+    }
+
     /// Snapshot a still desktop only on opening. Over an application use
     /// real transparency, selected again after a window event. Never
     /// capture an already displayed panel or run a background capture loop.
@@ -2394,6 +2413,32 @@ mod panel_backdrop_events_tests {
         // Other monitor is still on the desktop: keep its original image.
         assert_eq!(other.update(true, || None), BackdropChange::Keep);
         assert_eq!(other.mode, BackdropMode::Snapshot);
+    }
+
+    #[test]
+    fn panel_backdrop_events_static_wallpaper_replaced_while_panel_open() {
+        let mut state = PanelBackdrop::default();
+        assert_eq!(state.update(true, || None), BackdropChange::Capture);
+        assert!(state.invalidate()); // a pending window event must not mask the update
+        assert!(!state.invalidate_wallpaper());
+        assert_eq!(state.update(true, || None), BackdropChange::Release);
+        assert_eq!(state.mode, BackdropMode::Wallpaper);
+        assert_eq!(state.update(true, || panic!("idle frame queried Windows")), BackdropChange::Keep);
+    }
+
+    #[test]
+    fn panel_backdrop_events_switch_still_video_and_back() {
+        let mut state = PanelBackdrop::default();
+        assert!(!state.invalidate_wallpaper()); // no work for closed panels
+        assert_eq!(state.update(true, || None), BackdropChange::Capture);
+        assert!(state.invalidate_wallpaper());
+        assert_eq!(state.update(true, || Some(crate::ui::VEIL)), BackdropChange::Release);
+        assert_eq!(state.veil(), Some(crate::ui::VEIL));
+        assert!(state.invalidate_wallpaper());
+        assert_eq!(state.update(true, || None), BackdropChange::Release);
+        assert_eq!(state.mode, BackdropMode::Wallpaper);
+        assert_eq!(state.update(false, || panic!("closed")), BackdropChange::Release);
+        assert_eq!(state.update(true, || None), BackdropChange::Capture);
     }
 
     #[test]
