@@ -213,8 +213,9 @@ fn select_own_wallpaper(path: &Path) -> Result<(), String> {
 /// Whether Wallpaper Engine manages the wallpaper: the gallery leaves the
 /// desktop to it then.
 #[tauri::command]
-pub fn wallpaper_engine_running() -> bool {
+pub fn wallpaper_engine_running(window: tauri::WebviewWindow) -> bool {
     norbanner_shell::wallpaper::external_showing().is_some()
+        || window.hwnd().ok().is_some_and(|hwnd| crate::external_backdrop::exists(hwnd.0 as isize))
 }
 
 /// Puts Windows' own desktop back (a solid colour): the gallery's "off".

@@ -9,6 +9,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod corners;
+mod external_backdrop;
 mod fonts;
 mod plugins;
 mod wallpapers;
@@ -480,6 +481,14 @@ async fn wallpaper_picture(window: tauri::WebviewWindow, prefer_own_wallpaper: O
     tauri::ipc::Response::new(bytes.ok().flatten().unwrap_or_default())
 }
 
+/// Bounded sample of an external wallpaper renderer for the existing glass shader.
+#[tauri::command]
+async fn external_wallpaper_picture(window: tauri::WebviewWindow) -> tauri::ipc::Response {
+    let owner = window.hwnd().ok().map(|hwnd| hwnd.0 as isize);
+    let bytes = tauri::async_runtime::spawn_blocking(move || external_backdrop::picture(owner?)).await;
+    tauri::ipc::Response::new(bytes.ok().flatten().unwrap_or_default())
+}
+
 /// Asks for an image with Windows' own open dialog; the chosen file's path,
 /// or `None` when cancelled. `filter` names the image types in the dialog.
 #[tauri::command]
@@ -947,6 +956,7 @@ fn main() {
             edit_desktop,
             wallpaper_preview,
             wallpaper_picture,
+            external_wallpaper_picture,
             pick_logo,
             pick_wallpaper,
             pick_folder,

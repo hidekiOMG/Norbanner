@@ -188,12 +188,16 @@ function program(gl: WebGL2RenderingContext) {
 }
 
 /** Puts the glass on `canvas`, for the panes of `app`. `null` when there is
- * no still wallpaper to look through, or no WebGL. */
-export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, first: Look, signal?: AbortSignal, onUnavailable?: () => void, preferOwnWallpaper = false): Promise<Lens | null> {
+ * no usable wallpaper sample, or no WebGL. */
+export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, first: Look, signal?: AbortSignal, onUnavailable?: () => void, preferOwnWallpaper = false, externalWallpaper = false): Promise<Lens | null> {
+  const requestPicture = async () => {
+    const sent = await invoke<ArrayBuffer | number[]>(
+      externalWallpaper ? "external_wallpaper_picture" : "wallpaper_picture", { preferOwnWallpaper }
+    ).catch(() => null);
+    return Array.isArray(sent) ? new Uint8Array(sent).buffer : sent;
+  };
   // Width, height, then the pixels.
-  const sent = await invoke<ArrayBuffer | number[]>("wallpaper_picture", { preferOwnWallpaper }).catch(() => null);
-  // Tauri's slower channel, its fallback, hands bytes over as a plain list.
-  const picture = Array.isArray(sent) ? new Uint8Array(sent).buffer : sent;
+  const picture = await requestPicture();
   if (signal?.aborted || !picture || picture.byteLength <= 8) return null;
   const [initialW, initialH] = new Uint32Array(picture, 0, 2);
   if (!initialW || !initialH || picture.byteLength !== 8 + initialW * initialH * 4) return null;
@@ -283,28 +287,55 @@ export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, fir
     if (!frame) frame = requestAnimationFrame(step);
   };
 
+  const upload = (data: ArrayBuffer | null) => {
+    if (!data || data.byteLength <= 8 || stopped || signal?.aborted) return false;
+    const [w, h] = new Uint32Array(data, 0, 2);
+    if (!w || !h || data.byteLength !== 8 + w * h * 4) return false;
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(data, 8));
+    gl.generateMipmap(gl.TEXTURE_2D);
+    imageW = w; imageH = h;
+    return true;
+  };
+  let sampleTimer: ReturnType<typeof setTimeout> | undefined;
+  let sampling = false;
+  let missed = 0;
+  // Only sample while visible. One request at a time, including when moved.
+  const scheduleSample = (delay = 800) => {
+    clearTimeout(sampleTimer);
+    if (!externalWallpaper || stopped || signal?.aborted || document.hidden || sampling) return;
+    sampleTimer = setTimeout(async () => {
+      if (stopped || signal?.aborted || document.hidden) return;
+      sampling = true;
+      const previousMonitor = monitorId;
+      try {
+        const data = await requestPicture();
+        if (stopped || signal?.aborted || document.hidden || previousMonitor !== monitorId) return;
+        if (upload(data)) { missed = 0; wake(); }
+        else if (++missed >= 3) onUnavailable?.();
+      } finally {
+        sampling = false;
+        scheduleSample();
+      }
+    }, delay);
+  };
   const view = getCurrentWindow();
   const locate = async (current: () => boolean) => {
     const [position, outer, monitor] = await Promise.all([view.innerPosition(), view.outerPosition(), currentMonitor()]);
     if (!current() || signal?.aborted || !monitor) return;
     const id = `${monitor.position.x},${monitor.position.y},${monitor.size.width},${monitor.size.height}`;
-    if (monitorId !== null && monitorId !== id) {
-      const sent = await invoke<ArrayBuffer | number[]>("wallpaper_picture", { preferOwnWallpaper }).catch(() => null);
+    if (monitorId !== null && monitorId !== id && !externalWallpaper) {
+      const data = await requestPicture();
       if (!current() || signal?.aborted) return;
-      const data = Array.isArray(sent) ? new Uint8Array(sent).buffer : sent;
-      if (!data || data.byteLength <= 8) { onUnavailable?.(); return; }
-      const [w, h] = new Uint32Array(data, 0, 2);
-      if (!w || !h || data.byteLength !== 8 + w * h * 4) { onUnavailable?.(); return; }
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(data, 8));
-      gl.generateMipmap(gl.TEXTURE_2D);
-      imageW = w; imageH = h;
+      if (!upload(data)) { onUnavailable?.(); return; }
     }
+    const changedMonitor = monitorId !== id;
     monitorId = id;
     origin = monitor.position;
     offset = { x: position.x - outer.x, y: position.y - outer.y };
     Object.assign(place, moveCoverage(outer, offset, origin), { w: monitor.size.width, h: monitor.size.height });
     positionReady = true;
+    if (changedMonitor) scheduleSample(0);
     geometryDirty = true;
     wake();
   };
@@ -312,8 +343,8 @@ export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, fir
   const moving = () => { geometryDirty = true; wake(350); };
   const scrolled = () => { geometryDirty = true; wake(90); };
   const visibility = () => {
-    if (document.hidden) { cancelAnimationFrame(frame); frame = 0; until = 0; }
-    else { geometryDirty = true; moves.moved(); wake(); }
+    if (document.hidden) { clearTimeout(sampleTimer); cancelAnimationFrame(frame); frame = 0; until = 0; }
+    else { geometryDirty = true; moves.moved(); scheduleSample(0); wake(); }
   };
   const contextLost = (event: Event) => { event.preventDefault(); cancelAnimationFrame(frame); frame = 0; onUnavailable?.(); };
   const unmoved = await view.onMoved(({ payload: position }) => {
@@ -326,7 +357,7 @@ export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, fir
   }).catch(() => () => {});
   try { await locate(() => !stopped && !signal?.aborted); } catch { /* Native blur fallback. */ }
   if (!positionReady || signal?.aborted) {
-    moves.stop(); unmoved(); cancelAnimationFrame(frame); gl.deleteTexture(texture); gl.deleteVertexArray(vao); gl.deleteProgram(shader);
+    clearTimeout(sampleTimer); moves.stop(); unmoved(); cancelAnimationFrame(frame); gl.deleteTexture(texture); gl.deleteVertexArray(vao); gl.deleteProgram(shader);
     return null;
   }
   const changes = new MutationObserver(moving);
@@ -342,6 +373,7 @@ export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, fir
     stop() {
       if (stopped) return;
       stopped = true;
+      clearTimeout(sampleTimer);
       moves.stop();
       cancelAnimationFrame(frame);
       unmoved();

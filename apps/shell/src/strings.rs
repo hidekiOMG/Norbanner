@@ -2142,6 +2142,15 @@ const WORDS: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
+        "remove_own_wallpaper",
+        [
+            "Remove wallpaper",
+            "Quitar fondo",
+            "Retirer le fond d'écran",
+            "Remover papel de parede",
+        ],
+    ),
+    (
         "norbanner_settings",
         [
             "Mewon's settings",

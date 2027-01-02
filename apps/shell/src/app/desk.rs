@@ -1997,6 +1997,10 @@ impl App {
         ];
         // With more than one arrangement of screens saved: copy this one.
         let mut entries = entries;
+        if self.config.desktop.enabled && self.config.desktop.wallpaper {
+            entries.insert(entries.len() - 1,
+                Entry::Icon(7, word("remove_own_wallpaper").into(), crate::icons::CLOSE));
+        }
         // Settings also disables this effect in maximum-performance mode.
         // Keep its stored preference, rather than advertising an inactive effect.
         if !self.config.appearance.glass() {
@@ -2064,6 +2068,7 @@ impl App {
                 // the previous popup is still handing the mouse/focus back.
                 self.defer_wallpaper_gallery();
             }
+            7 => self.clear_own_wallpaper(),
             8 => self.perform(Action::OpenSettings),
             9 => self.sync_layouts(),
             11 => self.perform(Action::ToggleNeon),

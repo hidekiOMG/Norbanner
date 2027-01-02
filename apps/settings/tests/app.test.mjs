@@ -401,5 +401,16 @@ test("appearance exposes one global material card and one transparency slider", 
   assert.match(card, /materialTransparency: v \/ 100/);
   assert.doesNotMatch(card, /glassTint|glassFrame|frameTransparency/);
   assert.match(app, /data-material=\{material\}/);
-  assert.match(app, /if \(!showGlass \|\| !still/);
+  assert.match(app, /if \(!showGlass \|\| !canvas.current/);
+  assert.match(app, /ownWallpaperShown, externalVisible/);
+  assert.match(app, /data-lens=\{\(showGlass && lensed\)/);
+});
+
+test("external wallpaper samples feed the same lens without a hidden-window capture loop", () => {
+  const lens = readFileSync(path.join(source, "lens.ts"), "utf8");
+  assert.match(lens, /externalWallpaper \? "external_wallpaper_picture" : "wallpaper_picture"/);
+  assert.match(lens, /document.hidden \|\| sampling/);
+  assert.match(lens, /sampling = true/);
+  assert.match(lens, /if \(upload\(data\)\)/);
+  assert.match(lens, /clearTimeout\(sampleTimer\)/);
 });

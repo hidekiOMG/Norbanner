@@ -370,31 +370,56 @@ export function App() {
   const fill = materialFill(transparency);
   const strength = materialStrength(transparency);
   const liquid = material === "liquid";
-  const still = !externalVisible;
   const look: Look = { surface: palette?.surface ?? "#101418", dark: !lightScheme, material, transparency };
   const latestLook = useRef(look);
   latestLook.current = look;
   useEffect(() => {
-    if (!showGlass || !still || !canvas.current || !app.current) return;
+    if (!showGlass || !canvas.current || !app.current) return;
     let alive = true;
+    let starting = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController();
-    startLens(canvas.current, app.current, latestLook.current, controller.signal, () => {
+    const schedule = () => {
+      clearTimeout(retry);
+      if (alive && externalVisible && !document.hidden) retry = setTimeout(begin, 3000);
+    };
+    const unavailable = () => {
       if (!alive) return;
-      lens.current?.stop(); lens.current = null; setLensed(false);
-    }, ownWallpaperShown).then((made) => {
-      if (!alive) { made?.stop(); return; }
-      lens.current = made;
-      made?.look(latestLook.current);
-      setLensed(made !== null);
-    }).catch(() => {});
+      lens.current?.stop();
+      lens.current = null;
+      setLensed(false);
+      schedule();
+    };
+    async function begin() {
+      if (!alive || starting || lens.current || document.hidden || !canvas.current || !app.current) return;
+      starting = true;
+      try {
+        const made = await startLens(canvas.current, app.current, latestLook.current,
+          controller.signal, unavailable, ownWallpaperShown, externalVisible);
+        if (!alive) { made?.stop(); return; }
+        lens.current = made;
+        made?.look(latestLook.current);
+        setLensed(made !== null);
+        if (!made) schedule();
+      } catch { schedule(); }
+      finally { starting = false; }
+    }
+    const visible = () => {
+      if (document.hidden) clearTimeout(retry);
+      else void begin();
+    };
+    document.addEventListener("visibilitychange", visible);
+    void begin();
     return () => {
       alive = false;
+      clearTimeout(retry);
+      document.removeEventListener("visibilitychange", visible);
       controller.abort();
       lens.current?.stop();
       lens.current = null;
       setLensed(false);
     };
-  }, [showGlass, still, wallpaper, ownWallpaperShown]);
+  }, [showGlass, externalVisible, wallpaper, ownWallpaperShown]);
   useEffect(() => { lens.current?.look(latestLook.current); }, [look.surface, look.dark, look.material, look.transparency]);
 
   const checkForUpdate = useCallback(() => {
@@ -1415,7 +1440,7 @@ export function App() {
       "--material-pane": `${Math.round((fill + (1 - fill) * (liquid ? 0.10 : 0.22) * strength) * 100)}%`,
     } as CSSProperties} data-mode={config.theme.mode}
       data-scheme={isLightPalette(palette) ? "light" : "dark"}
-      data-external-wallpaper={externalVisible || undefined} data-material={material} data-glass={liquid ? "liquid" : undefined} data-lens={(showGlass && still && lensed) || undefined}
+      data-external-wallpaper={externalVisible || undefined} data-material={material} data-glass={liquid ? "liquid" : undefined} data-lens={(showGlass && lensed) || undefined}
       data-soft-corners={(wantsSoftEdge && softEdge) || undefined}>
       {showGlass ? <canvas key={wallpaper} ref={canvas} className="lens" aria-hidden="true" /> : null}
       <nav className="nav" data-tauri-drag-region>

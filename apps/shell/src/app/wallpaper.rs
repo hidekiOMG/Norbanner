@@ -186,6 +186,20 @@ impl App {
         }
     }
 
+    /// Same preference as the Settings toggle; preserve the chosen file and
+    /// leave Windows or an external wallpaper provider completely untouched.
+    pub(super) fn clear_own_wallpaper(&mut self) {
+        match norbanner_config::patch(&self.config_path, serde_json::json!({
+            "desktop": { "wallpaper": false }
+        })) {
+            Ok(_) => self.reload_config(),
+            Err(error) => {
+                norbanner_shell::log::line(&format!("could not clear wallpaper choice: {error}"));
+                self.tell(Kind::Failed, word("wall_failed"), "");
+            }
+        }
+    }
+
     /// Windows answered: the static picture is set.
     pub(super) fn wallpaper_set(&mut self, path: &Path, ok: bool) {
         if self.wall_setting.as_deref() != Some(path) {
