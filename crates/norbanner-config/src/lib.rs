@@ -1273,7 +1273,7 @@ impl Config {
         self.bar.workspaces.shown = self.bar.workspaces.shown.clamp(1, 20);
         self.bar.workspaces.max_window_icons = self.bar.workspaces.max_window_icons.clamp(1, 20);
         self.bar.custom_spacing = if self.bar.custom_spacing.is_finite() {
-            self.bar.custom_spacing.clamp(4.0, 24.0)
+            self.bar.custom_spacing.clamp(4.0, 100.0)
         } else { 10.0 };
         // Bound repeated separators; every other stored entry keeps its order.
         let mut spacer_count = 0;

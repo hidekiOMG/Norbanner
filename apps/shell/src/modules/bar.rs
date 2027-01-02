@@ -189,9 +189,25 @@ fn bar_spacing(config: &norbanner_config::Config, t: &crate::tokens::Tokens, fit
     let normal = match config.bar.distribution {
         Compact => t.spacing.medium * 0.65,
         Balanced => t.spacing.medium,
-        Custom => config.bar.custom_spacing * scale,
+        Custom => config.bar.custom_spacing.min(24.0) * scale,
     };
     if fit.compact_gaps { normal.min(4.0 * scale) } else { normal }
+}
+
+/// Above the original 24px range, expand towards a screen-relative width.
+/// Preserve the compact fit and actual item sizes on crowded displays.
+fn expanded_custom_gap(config: &norbanner_config::Config, fit: Fit, items: &[Item], available: f32, base: f32) -> f32 {
+    if config.bar.distribution != norbanner_config::BarDistribution::Custom || fit.compact_gaps {
+        return base;
+    }
+    let fraction = ((config.bar.custom_spacing - 24.0) / 76.0).clamp(0.0, 1.0);
+    let gaps = items.iter().filter(|item| item.shown()).count().saturating_sub(1);
+    if fraction <= 0.0 || gaps == 0 { return base; }
+    let fixed = layout::needed(items, 0.0);
+    // Padding and capsule ends are added outside the item run. At maximum
+    // extension we retain a small, resolution-independent margin.
+    let wide = ((available * 0.94 - fixed) / gaps as f32).max(base);
+    base + (wide - base) * fraction
 }
 
 /// The two accent colours every gradient runs between.
@@ -421,6 +437,7 @@ fn plan_once(ui: &mut Ui, bar: Rect, monitor: isize, dock_progress: f32) -> BarP
             active_natural.min(left)
         } else { 0.0 };
         let items = items_for(&heights, active_h);
+        let spacing = expanded_custom_gap(ui.config, fit, &items, available, spacing);
         let slots = layout::flex(
             &items,
             along.span(bar).0 + v_padding,
@@ -2143,6 +2160,38 @@ mod tests {
         assert!(matches!(Along::of(wide), Along::Horizontal));
         assert_eq!(Along::Vertical.span(tall), (0.0, 800.0));
         assert_eq!(Along::Horizontal.span(wide), (0.0, 800.0));
+    }
+
+    #[test]
+    fn custom_bar_spacing_expands_towards_screen_edges_without_overflow() {
+        let mut config = norbanner_config::Config::first_run();
+        config.bar.distribution = norbanner_config::BarDistribution::Custom;
+        let tokens = crate::tokens::Tokens::new(&config);
+        let fit = Fit::levels(3)[0];
+        let items = [Item::fixed(44.0), Item::fixed(120.0), Item::fixed(24.0),
+            Item::fixed(88.0), Item::fixed(124.0)];
+        for width in [800.0, 1366.0, 1920.0, 2560.0] {
+            let available = width - 70.0;
+            config.bar.custom_spacing = 24.0;
+            let base = bar_spacing(&config, &tokens, fit);
+            let old = expanded_custom_gap(&config, fit, &items, available, base);
+            assert_eq!(old, base);
+            config.bar.custom_spacing = 62.0;
+            let middle = expanded_custom_gap(&config, fit, &items, available, base);
+            config.bar.custom_spacing = 100.0;
+            let max = expanded_custom_gap(&config, fit, &items, available, base);
+            assert!(max >= middle && middle >= old);
+            assert!(layout::needed(&items, max) <= available + 0.1);
+            assert!(layout::needed(&items, max) >= available * 0.93);
+            let bar = Rect::new(0.0, 0.0, width, 60.0);
+            let slots = layout::flex(&items, 35.0, available, max, Justify::Center);
+            let pill = floating_bar_rect(bar, &slots).unwrap();
+            assert!(pill.w >= width * 0.90 && pill.w < width * 0.98);
+        }
+        let crowded = Fit::levels(3)[1];
+        let base = bar_spacing(&config, &tokens, crowded);
+        assert_eq!(expanded_custom_gap(&config, crowded, &items, 440.0, base), base);
+        assert_eq!(expanded_custom_gap(&config, fit, &[Item::fixed(44.0)], 1200.0, base), base);
     }
 
     #[test]

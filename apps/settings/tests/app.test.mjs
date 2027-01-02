@@ -135,10 +135,19 @@ test("adding or removing a separator preserves the hidden control centre", async
   assert.deepEqual(restoreEntryOrder([power,spacer,logo,spacer], [logo,spacer,power]), [logo,spacer,power,spacer]);
 });
 
-test("Settings material fallback distinguishes glass and liquid without native blur", () => {
+test("Settings material fallback has a uniform readable tint without native blur", async () => {
   const css = readFileSync(path.join(source, "styles.css"), "utf8");
-  assert.match(css, /data-material="glass"\]:not\(\[data-lens\]\)\s*\{[\s\S]*?linear-gradient/);
-  assert.match(css, /data-material="liquid"\]:not\(\[data-lens\]\)\s*\{[\s\S]*?radial-gradient/);
+  const fallback = css.slice(css.indexOf("/* No live wallpaper capture or native Windows blur."));
+  assert.match(fallback, /background: color-mix\(in srgb, var\(--fallback-base\) var\(--fallback-opacity\), transparent\)/);
+  assert.match(fallback, /data-material="glass"\]:not\(\[data-lens\]\)/);
+  assert.match(fallback, /data-material="liquid"\]:not\(\[data-lens\]\)/);
+  assert.doesNotMatch(fallback, /(?:linear|radial)-gradient|backdrop-filter:\s*blur/);
+  const { settingsFallbackOpacity } = await load("config.ts", tauri);
+  assert.equal(settingsFallbackOpacity("solid", 1), 100);
+  assert.equal(settingsFallbackOpacity("glass", 1), 90);
+  assert.equal(settingsFallbackOpacity("liquid", 1), 82);
+  assert.equal(settingsFallbackOpacity("liquid", 0), 100);
+  assert.ok(settingsFallbackOpacity("liquid", .86) >= 82);
 });
 
 test("the stepper clamps to its range", async () => {

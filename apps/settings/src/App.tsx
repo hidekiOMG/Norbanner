@@ -6,7 +6,7 @@ import {
   checkUpdate, updatesAvailable, defaultConfig, forgetWallpaperPreview, getAutostart, installUpdate, loadConfig, loadWallpaperPreview, listFonts, logoPreview, merge, reconcileConfig,
   editDesktop, openReleaseNotes, openRepository, pickLogo, saveConfig, schemePreview, setAutostart, getShellState, setShellRunning, type ShellState,
   getSettingsCorners, setSettingsCorners, setSettingsSoftCorners, wallpaperEngineRunning, type CornerPreference,
-  selectedMaterial, effectiveMaterial, materialTransparency, materialFill, materialStrength, type SystemMaterial,
+  selectedMaterial, effectiveMaterial, materialTransparency, materialFill, materialStrength, settingsFallbackOpacity, type SystemMaterial,
   DESKTOP_ICON_SIZES, HOVER_EFFECTS, LYRICS_ANIMATIONS, VARIANTS, type Config, type DesktopIconSize, type HoverEffect, type LyricsAnimation, type Palette, type Patch, type UpdateInfo,
 } from "./config";
 import { Card, ColourInput, ListEditor, Row, Segmented, Select, Slider, Stepper, SubRow, Toggle, VisualChoices } from "./controls";
@@ -1070,7 +1070,8 @@ export function App() {
             onChange={(distribution) => change({ bar: { distribution } })} />
         </Row>
         <SubRow open={config.bar.distribution === "custom"} label={t.barSpacing}>
-          <Slider label={t.barSpacing} value={config.bar.customSpacing ?? 10} min={4} max={24}
+          <Slider label={t.barSpacing} value={config.bar.customSpacing ?? 10} min={4} max={100}
+            format={(v) => `${Math.round((v - 4) / 96 * 100)} %`}
             onChange={(customSpacing) => change({ bar: { customSpacing } })} />
         </SubRow>
         {hasBarEntry("workspaces") && <Row id="bar-app-icon-size" label={t.barAppIconSize}>
@@ -1409,6 +1410,7 @@ export function App() {
 
   return (
     <div className="app" ref={app} style={{ ...paletteStyle(palette),
+      "--fallback-opacity": `${settingsFallbackOpacity(material, transparency)}%`,
       "--material-root": `${Math.round((fill + (1 - fill) * (liquid ? 0.20 : 0.45) * strength) * 100)}%`,
       "--material-pane": `${Math.round((fill + (1 - fill) * (liquid ? 0.10 : 0.22) * strength) * 100)}%`,
     } as CSSProperties} data-mode={config.theme.mode}

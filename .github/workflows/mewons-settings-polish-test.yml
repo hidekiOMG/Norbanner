@@ -1,4 +1,4 @@
-name: Mewon's 0.2.10 - Responsive bar and material polish
+name: Mewon's 0.2.10 - Final visual polish
 on:
   push:
     branches: [mewons-static-wallpapers-0.2.10]
@@ -97,6 +97,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner fit_levels_keep_weather_and_reduce_optional_content
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p norbanner custom_bar_spacing_expands_towards_screen_edges_without_overflow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p norbanner bar_app_icon_sizes
       - name: Test ungrouped desktop items, scrollable menus and file association icons
         run: |
@@ -168,7 +170,7 @@ jobs:
         id: package
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-0.2.10-Responsive-Bar-Polish
+          name: Mewons-0.2.10-Final-Visual-Polish
           path: portable/
           if-no-files-found: error
           retention-days: 14
@@ -202,7 +204,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Mewons-Responsive-Bar-Verification
+          name: Mewons-Final-Visual-Verification
           path: |
             antivirus-report/
             antivirus-exact/

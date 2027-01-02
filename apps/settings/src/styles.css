@@ -1092,29 +1092,29 @@ page::before {
 .wallpaper-status:empty { display:none; }
 @media(max-width: 620px) { .wallpaper-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 
-/* Settings stays an independent opaque window when a real static image
-   lens is unavailable. A one-pass themed material approximation preserves
-   contrast and updates immediately: no native frame, live capture or video. */
+/* No live wallpaper capture or native Windows blur. The borderless WebView
+   can composite a subtle uniform tint over whatever is actually behind it.
+   Keep most of the surface opaque for legibility; put glass highlights on
+   the pane edges, never a bright vignette across the whole settings window. */
+.app:is([data-material="glass"], [data-material="liquid"]):not([data-lens]) {
+  background: color-mix(in srgb, var(--fallback-base) var(--fallback-opacity), transparent) !important;
+}
 .app[data-material="glass"]:not([data-lens]) {
-  background: linear-gradient(145deg,
-    color-mix(in srgb, var(--m3-surface) var(--material-root), var(--m3-surface-container-highest)),
-    var(--m3-surface)) !important;
+  --fallback-base: color-mix(in srgb, var(--m3-surface) 96%, var(--m3-primary));
+  --fallback-panel: color-mix(in srgb, var(--m3-surface-container-high) 45%, transparent);
 }
 .app[data-material="liquid"]:not([data-lens]) {
-  background: radial-gradient(ellipse at 14% 2%,
-    color-mix(in srgb, var(--m3-surface) var(--material-root), var(--m3-primary)),
-    var(--m3-surface) 78%) !important;
+  --fallback-base: color-mix(in srgb, var(--m3-surface) 94%, var(--m3-primary));
+  --fallback-panel: color-mix(in srgb, var(--m3-surface-container-high) 28%, transparent);
 }
-.app[data-material="glass"]:not([data-lens]) :is(.nav,.card,.hero,.search-box,.update) {
-  background: color-mix(in srgb,var(--m3-surface-container-high) max(24%,var(--material-pane)), transparent);
-  backdrop-filter:none;
-  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--m3-on-surface) 12%,transparent);
+.app:is([data-material="glass"], [data-material="liquid"]):not([data-lens]) :is(.nav,.card,.hero,.search-box,.update) {
+  background: var(--fallback-panel);
+  backdrop-filter: none;
+  border-color: color-mix(in srgb, var(--m3-on-surface) 20%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb,var(--m3-on-surface) 10%,transparent);
 }
 .app[data-material="liquid"]:not([data-lens]) :is(.nav,.card,.hero,.search-box,.update) {
-  background: linear-gradient(145deg,
-    color-mix(in srgb,var(--m3-surface-container-highest) max(13%,var(--material-pane)),transparent),
-    color-mix(in srgb,var(--m3-surface-container) max(8%,var(--material-pane)),transparent));
-  backdrop-filter:none;
-  box-shadow:inset 1px 1px 1px color-mix(in srgb,var(--m3-on-surface) 42%,transparent),
-    inset -1px -1px 1px color-mix(in srgb,var(--m3-on-surface) 18%,transparent);
+  border-color: color-mix(in srgb, var(--m3-on-surface) 29%, transparent);
+  box-shadow: inset 1px 1px 1px color-mix(in srgb,var(--m3-on-surface) 23%,transparent),
+    inset -1px -1px 1px color-mix(in srgb,var(--m3-on-surface) 11%,transparent);
 }

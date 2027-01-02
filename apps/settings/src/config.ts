@@ -16,6 +16,11 @@ export const effectiveMaterial = (config: Config | null): SystemMaterial =>
 export const materialFill = (t: number) => Math.min(1, Math.max(0, 1 - t / MATERIAL_REFERENCE));
 export const materialStrength = (t: number) => 1 - 0.45 * Math.min(1, Math.max(0, (t - MATERIAL_REFERENCE) / 0.25));
 
+// The external-wallpaper fallback uses real WebView alpha, not the
+// wallpaper-refraction shader. Keep text readable even at maximum glass.
+export const settingsFallbackOpacity = (material: SystemMaterial, transparency: number): number =>
+  Math.round(100 - Math.min(1, Math.max(0, transparency)) * (material === "liquid" ? 18 : material === "glass" ? 10 : 0));
+
 export const VARIANTS = [
   "tonalSpot", "vibrant", "expressive", "neutral", "monochrome",
   "fidelity", "content", "rainbow", "fruitSalad",

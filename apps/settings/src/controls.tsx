@@ -263,7 +263,7 @@ function EntryGlyph({ id }: { id: string }) {
     weather: "M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
     music: "M9 18V5l11-2v13M9 9l11-2M9 18c0 3-6 4-6 1s6-4 6-1M20 16c0 3-6 4-6 1s6-4 6-1",
     clock: "M12 6v6l4 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0",
-    statusIcons: "M3 16h3M9 12h3M15 8h3M21 4v16",
+    statusIcons: "M3 6h5m4 0h9M3 12h11m4 0h3M3 18h3m4 0h11M8 3v6M14 9v6M6 15v6",
     power: "M12 3v9M6 6a9 9 0 1 0 12 0",
     lockStatus: "M6 10h12v11H6zM8 10V6a4 4 0 0 1 8 0v4",
     audio: "M3 9h4l5-4v14l-5-4H3zM15 9a4 4 0 0 1 0 6M18 6a8 8 0 0 1 0 12",
