@@ -88,6 +88,8 @@ export interface Config {
     side: "left" | "right" | "top" | "bottom";
     /** Items gathered in the middle on a glass island. */
     centered?: boolean;
+    distribution?: "compact" | "balanced" | "custom";
+    customSpacing?: number;
     /** Compact rounded dock only while the desktop is in front. */
     floatingDesktop?: boolean;
     persistent: boolean;

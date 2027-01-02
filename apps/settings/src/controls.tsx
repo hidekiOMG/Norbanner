@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 
 interface CardProps {
   /** Heading above the group, as macOS System Settings labels its groups. */
@@ -229,40 +229,132 @@ export function Stepper({ value, min, max, step = 1, label, format, onChange }: 
   );
 }
 
+interface OrderedEntry { id: string; enabled: boolean }
 interface ListEditorProps {
-  items: readonly { id: string; enabled: boolean }[];
+  items: readonly OrderedEntry[];
   names: Record<string, string>;
   upLabel: string;
   downLabel: string;
-  /** Whether items can be reordered (bar entries) or only switched. */
+  dragLabel?: string;
+  addSpacerLabel?: string;
+  removeSpacerLabel?: string;
+  resetLabel?: string;
+  onReset?: () => void;
   reorder?: boolean;
-  onChange: (items: { id: string; enabled: boolean }[]) => void;
+  onChange: (items: OrderedEntry[]) => void;
 }
 
-/** An ordered list of switchable entries. */
-export function ListEditor({ items, names, upLabel, downLabel, reorder = true, onChange }: ListEditorProps) {
-  const move = (index: number, delta: number) => {
-    const next = items.map((item) => ({ ...item }));
-    const [item] = next.splice(index, 1);
-    next.splice(index + delta, 0, item);
-    onChange(next);
+/** Reordering duplicates works by index, not by the shared spacer ID. */
+export function moveListEntry(items: readonly OrderedEntry[], from: number, to: number): OrderedEntry[] {
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || from >= items.length || to < 0 || to >= items.length || from === to) return [...items];
+  const next = [...items];
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item);
+  return next;
+}
+
+function EntryGlyph({ id }: { id: string }) {
+  const paths: Record<string, string> = {
+    logo: "M3 5h8v7H3zM13 5h8v7h-8zM3 14h8v7H3zM13 14h8v7h-8z",
+    workspaces: "M4 5h16v11H4zM8 20h8M12 16v4",
+    spacer: "M4 7v10M20 7v10M7 12h10M7 12l3-3M7 12l3 3M17 12l-3-3M17 12l-3 3",
+    activeWindow: "M3 5h18v14H3zM3 9h18M7 13h9",
+    tray: "M6 15l6-6 6 6",
+    weather: "M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
+    music: "M9 18V5l11-2v13M9 9l11-2M9 18c0 3-6 4-6 1s6-4 6-1M20 16c0 3-6 4-6 1s6-4 6-1",
+    clock: "M12 6v6l4 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0",
+    statusIcons: "M3 16h3M9 12h3M15 8h3M21 4v16",
+    power: "M12 3v9M6 6a9 9 0 1 0 12 0",
+    lockStatus: "M6 10h12v11H6zM8 10V6a4 4 0 0 1 8 0v4",
+    audio: "M3 9h4l5-4v14l-5-4H3zM15 9a4 4 0 0 1 0 6M18 6a8 8 0 0 1 0 12",
+    microphone: "M9 4a3 3 0 0 1 6 0v8a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v4",
+    kbLayout: "M3 6h18v12H3zM6 9h.01M10 9h.01M14 9h.01M18 9h.01M7 14h10",
+    network: "M3 8a14 14 0 0 1 18 0M6 12a9 9 0 0 1 12 0M9 16a4 4 0 0 1 6 0M12 20h.01",
+    bluetooth: "M12 3v18l6-6-12-9M6 18 18 9l-6-6",
+    battery: "M3 7h16v10H3zM21 10v4M6 10h10v4H6z",
+  };
+  return <svg className="editor-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={paths[id] ?? "M5 5h14v14H5z"} />
+  </svg>;
+}
+
+/** A live schematic plus an ordered list. Drop only inside this editor;
+ * focused handles also support arrow keys, without changing a toggle. */
+export function ListEditor({ items, names, upLabel, downLabel, dragLabel, addSpacerLabel, removeSpacerLabel, resetLabel, onReset, reorder = true, onChange }: ListEditorProps) {
+  const dragged = useRef<number | null>(null);
+  const editor = useRef<HTMLDivElement>(null);
+  const handles = useRef<(HTMLButtonElement | null)[]>([]);
+  const [over, setOver] = useState<number | null>(null);
+  const move = (from: number, to: number, focus = false) => {
+    if (from === to || to < 0 || to >= items.length) return;
+    onChange(moveListEntry(items, from, to));
+    if (focus) requestAnimationFrame(() => handles.current[to]?.focus());
+  };
+  const clear = () => { dragged.current = null; setOver(null); };
+  const rowAt = (x: number, y: number) => {
+    const row = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-order-index]");
+    if (!row || !editor.current?.contains(row)) return null;
+    const index = Number(row.dataset.orderIndex);
+    return Number.isInteger(index) && index >= 0 && index < items.length ? index : null;
   };
   return (
-    <ol className="list-editor">
-      {items.map((item, index) => (
-        <li key={`${item.id}-${index}`} className="list-item" data-enabled={item.enabled}>
-          <span className="list-name">{names[item.id] ?? item.id}</span>
-          {reorder ? <span className="list-move">
-            <button type="button" aria-label={upLabel} disabled={index === 0}
-              onClick={() => move(index, -1)}>▲</button>
-            <button type="button" aria-label={downLabel} disabled={index === items.length - 1}
-              onClick={() => move(index, 1)}>▼</button>
-          </span> : null}
-          <Toggle checked={item.enabled} label={names[item.id] ?? item.id}
-            onChange={(enabled) => onChange(items.map((other, i) => i === index ? { ...other, enabled } : other))} />
-        </li>
-      ))}
-    </ol>
+    <div className="ordered-editor" ref={editor}>
+      <div className="ordered-preview" aria-hidden="true">
+        {items.filter(item => item.enabled).map((item, index) =>
+          <span key={`${item.id}-${index}`} className={`preview-slot ${item.id === "spacer" ? "preview-spacer" : ""}`}
+            title={names[item.id] ?? item.id}><EntryGlyph id={item.id}/></span>)}
+      </div>
+      <ol className="list-editor">
+        {items.map((item, index) => {
+          const label = names[item.id] ?? item.id;
+          return <li key={`${item.id}-${index}`} className="list-item" data-enabled={item.enabled}
+            data-order-index={index} data-drop-target={over === index || undefined}>
+            {reorder && <button type="button" className="editor-handle"
+              ref={el => { handles.current[index] = el; }}
+              aria-label={`${dragLabel ?? upLabel + " / " + downLabel}: ${label}`}
+              title={`${dragLabel ?? upLabel + " / " + downLabel} · ↑ ↓`} aria-keyshortcuts="ArrowUp ArrowDown"
+              onPointerDown={event => {
+                if (event.button !== 0 || !event.isPrimary) return;
+                dragged.current = index;
+                setOver(index);
+                event.currentTarget.setPointerCapture(event.pointerId);
+              }}
+              onPointerMove={event => {
+                if (dragged.current !== null && event.currentTarget.hasPointerCapture(event.pointerId)) {
+                  setOver(rowAt(event.clientX, event.clientY));
+                }
+              }}
+              onPointerUp={event => {
+                if (dragged.current === null) return;
+                const target = rowAt(event.clientX, event.clientY);
+                if (target !== null) move(dragged.current, target);
+                clear();
+                if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+              }}
+              onPointerCancel={clear}
+              onLostPointerCapture={clear}
+              onKeyDown={event => {
+                if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                event.preventDefault();
+                move(index, index + (event.key === "ArrowUp" ? -1 : 1), true);
+              }}><svg viewBox="0 0 16 20" aria-hidden="true" fill="currentColor">
+                {[4, 10, 16].map(y => <g key={y}><circle cx="5" cy={y} r="1.45"/><circle cx="11" cy={y} r="1.45"/></g>)}
+              </svg></button>}
+            <span className="editor-item-glyph"><EntryGlyph id={item.id}/></span>
+            <span className="list-name">{label}</span>
+            {removeSpacerLabel && item.id === "spacer" && <button type="button" className="editor-remove" aria-label={removeSpacerLabel}
+              title={removeSpacerLabel} onClick={() => onChange(items.filter((_, n) => n !== index))}>×</button>}
+            <Toggle checked={item.enabled} label={label}
+              onChange={(enabled) => onChange(items.map((other, i) => i === index ? { ...other, enabled } : other))} />
+          </li>;
+        })}
+      </ol>
+      <div className="editor-footer">
+        {addSpacerLabel && items.filter(item => item.id === "spacer").length < 8 &&
+          <button className="editor-add" type="button" onClick={() => onChange([...items, { id: "spacer", enabled: true }])}><span aria-hidden="true">+</span>{addSpacerLabel}</button>}
+        {resetLabel && onReset && <button className="editor-add editor-reset" type="button" onClick={onReset}>{resetLabel}</button>}
+      </div>
+    </div>
   );
 }
 

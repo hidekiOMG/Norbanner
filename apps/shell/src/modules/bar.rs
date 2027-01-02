@@ -157,45 +157,41 @@ fn group_control_entries(entries: Vec<Entry>, centre_enabled: bool) -> Vec<Entry
     }).collect()
 }
 
-/// What the bar leaves out when the screen is too short for everything.
-/// The open apps go last: first the weekday and the tray button, then fewer
-/// app tiles. Weather stays visible because it is a configured bar item.
+/// Responsive fit: first make optional content compact; then send excess
+/// apps to the existing overflow gallery. The tray and main controls stay.
 #[derive(Clone, Copy, Debug)]
 struct Fit {
     max_tiles: usize,
     no_tray: bool,
     no_weekday: bool,
+    compact_music: bool,
+    compact_gaps: bool,
 }
 
 impl Fit {
-    /// From roomiest to tightest.
     fn levels(max_tiles: usize) -> Vec<Self> {
-        let full = Self {
-            max_tiles,
-            no_tray: false,
-            no_weekday: false,
-        };
-        let mut levels = vec![
-            full,
-            Self {
-                no_weekday: true,
-                ..full
-            },
-            Self {
-                no_weekday: true,
-                no_tray: true,
-                ..full
-            },
-        ];
-        let tightest = levels[levels.len() - 1];
+        let full = Self { max_tiles, no_tray: false, no_weekday: false,
+            compact_music: false, compact_gaps: false };
+        let tight = Self { no_weekday: true, compact_music: true,
+            compact_gaps: true, ..full };
+        let mut levels = vec![full, tight];
         for tiles in (0..max_tiles).rev() {
-            levels.push(Self {
-                max_tiles: tiles,
-                ..tightest
-            });
+            levels.push(Self { max_tiles: tiles, ..tight });
         }
         levels
     }
+}
+
+/// Gaps are intentionally bounded in narrow layouts, including custom gaps.
+fn bar_spacing(config: &norbanner_config::Config, t: &crate::tokens::Tokens, fit: Fit) -> f32 {
+    use norbanner_config::BarDistribution::*;
+    let scale = t.bar_inner / 44.0;
+    let normal = match config.bar.distribution {
+        Compact => t.spacing.medium * 0.65,
+        Balanced => t.spacing.medium,
+        Custom => config.bar.custom_spacing * scale,
+    };
+    if fit.compact_gaps { normal.min(4.0 * scale) } else { normal }
 }
 
 /// The two accent colours every gradient runs between.
@@ -330,38 +326,40 @@ fn plan_once(ui: &mut Ui, bar: Rect, monitor: isize, dock_progress: f32) -> BarP
     // Heights of fixed entries. The active window takes what its name
     // needs (up to what is left); spacers share the rest. Entries with
     // nothing to show take no room at all.
-    let active_natural = {
+    let has_active = entries.iter().any(|e| matches!(e, Entry::ActiveWindow));
+    let active_natural = if has_active {
         let style = TextStyle::new(t.font.normal).weight(600.0);
         let (w, _) = ui.p.measure(&active_label(ui), style);
-        // A little slack: text laid out at exactly its width gets ellipsised.
-        w + 6.0
-    };
-    let has_active = entries.iter().any(|e| matches!(e, Entry::ActiveWindow));
+        (w + 6.0).min(inner * 4.0)
+    } else { 0.0 };
     let vertical = matches!(along, Along::Vertical);
     let weather_len = if entries.iter().any(|e| matches!(e, Entry::Weather)) {
         super::weather::chip_length(ui, vertical)
     } else {
         0.0
     };
-    let spacing = t.spacing.medium;
     let normal_padding = t.padding.large;
     let dock_padding = normal_padding.max(cross_len / 2.0 + 5.0).min(along.span(bar).1 / 4.0);
     let progress = dock_progress.clamp(0.0, 1.0);
     let apps = ui.state.bar_apps(ui.config, monitor);
+    let max_tiles = ui.config.bar.workspaces.max_window_icons as usize;
+    let max_tiles = max_tiles.min(apps.iter().map(Vec::len).sum::<usize>());
     let music_len = if entries.iter().any(|e| matches!(e, Entry::Music)) {
-        music_length(ui, vertical)
+        music_length(ui, vertical, false)
     } else {
         0.0
     };
-    let calculate_slots = |centered: bool, v_padding: f32| {
+    let calculate_slots = |centered: bool, v_padding: f32, force: Option<Fit>| {
         let heights_for = |fit: Fit| -> Vec<Option<f32>> {
             entries
                 .iter()
                 .map(|e| match e {
-                    // Gathered in the middle: no room between the items.
-                    Entry::Spacer if centered => Some(0.0),
+                    // A chosen separator is a bounded gap in a centered bar.
+                    // It collapses before important controls lose their space.
+                    Entry::Spacer if fit.compact_gaps => Some(0.0),
+                    Entry::Spacer if centered => Some(inner * 0.28),
                     Entry::Spacer | Entry::ActiveWindow => None,
-                    Entry::Music => Some(music_len),
+                    Entry::Music => Some(if fit.compact_music && music_len > 0.0 { music_length(ui, vertical, true) } else { music_len }),
                     Entry::Logo => Some(inner),
                     Entry::Workspaces => Some(workspaces_height(ui, &apps, fit)),
                     Entry::Tray => Some(if fit.no_tray { 0.0 } else { inner * 0.6 }),
@@ -403,32 +401,25 @@ fn plan_once(ui: &mut Ui, bar: Rect, monitor: isize, dock_progress: f32) -> BarP
                 })
                 .collect()
         };
-        let fixed_for = |heights: &[Option<f32>]| layout::needed(&items_for(heights, 0.0), spacing);
-        // The app's name counts when choosing what to leave out (up to a
-        // reasonable length), so it is not the first thing squeezed.
-        let wanted_name = if has_active {
-            active_natural.min(t.bar_inner * 4.0) + spacing
-        } else {
-            0.0
-        };
-        // The roomiest layout that fits.
-        let available = along.span(bar).1 - v_padding * 2.0;
-        let levels = Fit::levels(ui.config.bar.workspaces.max_window_icons as usize);
-        let (fit, heights) = levels
-            .iter()
-            .map(|&fit| (fit, heights_for(fit)))
-            .find(|(_, heights)| fixed_for(heights) + wanted_name <= available)
+        // Measure each candidate using its own spacing, not the full layout's.
+        // Reserve essential controls before the optional active-window title.
+        let available = (along.span(bar).1 - v_padding * 2.0).max(0.0);
+        let levels = Fit::levels(max_tiles);
+        let (fit, heights) = force.map(|fit| (fit, heights_for(fit))).unwrap_or_else(|| levels.iter().map(|&fit| (fit, heights_for(fit)))
+            .find(|(fit, heights)| {
+                layout::needed(&items_for(heights, 0.0), bar_spacing(ui.config, &t, *fit)) <= available
+            })
             .unwrap_or_else(|| {
                 let fit = levels[levels.len() - 1];
                 (fit, heights_for(fit))
-            });
-        let fixed = fixed_for(&heights);
-        let left = (available - fixed).max(0.0);
-        let active_h = if has_active {
+            }));
+        let spacing = bar_spacing(ui.config, &t, fit);
+        let fixed = layout::needed(&items_for(&heights, 0.0), spacing);
+        // Include the gap introduced by a newly-visible active-window label.
+        let left = (available - fixed - spacing).max(0.0);
+        let active_h = if has_active && left >= (inner * 0.5).max(20.0) {
             active_natural.min(left)
-        } else {
-            0.0
-        };
+        } else { 0.0 };
         let items = items_for(&heights, active_h);
         let slots = layout::flex(
             &items,
@@ -447,15 +438,20 @@ fn plan_once(ui: &mut Ui, bar: Rect, monitor: isize, dock_progress: f32) -> BarP
     // One shared progress moves the items too when the normal alignment
     // is spread out. With a centered bar only the endpoint padding changes.
     let (fit, slots) = if progress <= 0.0 {
-        calculate_slots(ui.config.bar.centered, normal_padding)
+        calculate_slots(ui.config.bar.centered, normal_padding, None)
     } else if progress >= 1.0 {
-        calculate_slots(true, dock_padding)
+        calculate_slots(true, dock_padding, None)
     } else if ui.config.bar.centered {
-        calculate_slots(true, normal_padding + (dock_padding - normal_padding) * progress)
+        calculate_slots(true, normal_padding + (dock_padding - normal_padding) * progress, None)
     } else {
-        let (normal_fit, normal) = calculate_slots(false, normal_padding);
-        let (dock_fit, dock) = calculate_slots(true, dock_padding);
-        let fit = if progress < 0.5 { normal_fit } else { dock_fit };
+        let (normal_fit, _) = calculate_slots(false, normal_padding, None);
+        let (dock_fit, _) = calculate_slots(true, dock_padding, None);
+        // One fit for both endpoints: a wider normal slot must not paint
+        // extra apps into the smaller interpolated dock during the morph.
+        let fit = if (normal_fit.max_tiles, !normal_fit.compact_music)
+            <= (dock_fit.max_tiles, !dock_fit.compact_music) { normal_fit } else { dock_fit };
+        let (_, normal) = calculate_slots(false, normal_padding, Some(fit));
+        let (_, dock) = calculate_slots(true, dock_padding, Some(fit));
         (fit, floating_bar_interpolate_slots(&normal, &dock, progress))
     };
     // An unoccupied flexible spacer is never part of the capsule outline.
@@ -593,13 +589,13 @@ fn group_radius(t: &crate::tokens::Tokens, rect: Rect) -> f32 {
 
 /// How long the music item is: its cover, words and button along a top or
 /// bottom bar; nothing on a side bar or while nothing plays.
-fn music_length(ui: &Ui, vertical: bool) -> f32 {
+fn music_length(ui: &Ui, vertical: bool, compact: bool) -> f32 {
     // Only on a top or bottom bar: a side bar has no room for it.
     if vertical || ui.state.media.is_none() {
         return 0.0;
     }
     // Room for previous, play/pause and next too.
-    ui.t.bar_inner * 7.6
+    ui.t.bar_inner * if compact { 2.2 } else { 7.6 }
 }
 
 /// Three little bars dancing to what plays: the sound when it is analysed,
@@ -659,6 +655,21 @@ fn music(ui: &mut Ui, rect: Rect, along: Along) {
         }
     };
     if matches!(along, Along::Vertical) {
+        return;
+    }
+    // A narrow music pill retains both the original cover/player hit target
+    // and play/pause. The full controls remain in the media widget/panel.
+    // Test physical width too, so an interpolated dock cannot overlap hits.
+    if rect.w < rect.h * 5.8 {
+        if rect.w < rect.h * 1.8 { return; }
+        ui.p.rect(rect, rect.h / 2.0, pal.on_surface.with_alpha(if hovered { 0.12 } else { 0.06 }));
+        let art = cover.inset(side * 0.12);
+        draw_cover(ui, art);
+        let button = Rect::new(rect.right() - side, rect.y, side, side);
+        ui.click(Rect::new(rect.x, rect.y, (button.x - rect.x).max(0.0), rect.h), Action::TogglePlayer);
+        ui.p.icon(if track.playing { icons::PAUSE } else { icons::PLAY_ARROW },
+            button.center().0, button.center().1, side * 0.55, 1.0, pal.on_surface);
+        if track.toggle { ui.click(button, Action::Media(crate::media::Control::PlayPause)); }
         return;
     }
     // A soft glass pill under it all; it lights up under the pointer.
@@ -996,24 +1007,33 @@ fn app_cell(t: &crate::tokens::Tokens) -> f32 {
     (t.bar_inner * 0.72).round()
 }
 
-fn apps_shown(ui: &Ui, apps: &Apps, index: usize, fit: Fit) -> usize {
-    if !ui.config.bar.workspaces.show_windows {
-        return 0;
+/// Allocate the shared tile budget first to the active workspace, then
+/// other workspaces in their existing order. No pins or running apps disappear:
+/// everything after the budget is sent to the already scrollable More panel.
+fn tile_budget(lengths: impl Iterator<Item = usize> + Clone, current: usize, index: usize, max_tiles: usize) -> usize {
+    let mut left = max_tiles;
+    if index == current {
+        return lengths.clone().nth(index).unwrap_or(0).min(left);
     }
-    apps.get(index)
-        .map_or(0, |apps| apps.len().min(fit.max_tiles))
+    left = left.saturating_sub(lengths.clone().nth(current).unwrap_or(0));
+    for (i, len) in lengths.enumerate() {
+        if i == current { continue; }
+        if i == index { return len.min(left); }
+        left = left.saturating_sub(len);
+    }
+    0
 }
 
-/// The apps that do not fit, each with its desktop.
+fn apps_shown(ui: &Ui, apps: &Apps, index: usize, fit: Fit) -> usize {
+    if !ui.config.bar.workspaces.show_windows { return 0; }
+    tile_budget(apps.iter().map(Vec::len), ui.state.desktops.current, index, fit.max_tiles)
+}
+
 fn apps_hidden(ui: &Ui, apps: &Apps, fit: Fit) -> Vec<(usize, DesktopApp)> {
-    if !ui.config.bar.workspaces.show_windows {
-        return Vec::new();
-    }
-    let rest = |(i, list): (usize, &Vec<DesktopApp>)| {
-        let rest = list.iter().skip(fit.max_tiles);
-        rest.map(|app| (i, app.clone())).collect::<Vec<_>>()
-    };
-    apps.iter().enumerate().flat_map(rest).collect()
+    if !ui.config.bar.workspaces.show_windows { return Vec::new(); }
+    apps.iter().enumerate().flat_map(|(i, list)| {
+        list.iter().skip(apps_shown(ui, apps, i, fit)).cloned().map(move |app| (i, app))
+    }).collect()
 }
 
 fn item_height(ui: &Ui, apps: &Apps, index: usize, fit: Fit) -> f32 {
@@ -1030,8 +1050,7 @@ fn workspaces_height(ui: &Ui, apps: &Apps, fit: Fit) -> f32 {
         .collect();
     // The app folders and the + after the apps, and the button for those
     // that do not fit.
-    let more =
-        apps.iter().any(|list| list.len() > fit.max_tiles) && ui.config.bar.workspaces.show_windows;
+    let more = ui.config.bar.workspaces.show_windows && apps.iter().enumerate().any(|(i, list)| list.len() > apps_shown(ui, apps, i, fit));
     let folders = folders_length(ui, more);
     if groups.is_empty() {
         return folders + t.padding.small * 2.0;
@@ -2128,28 +2147,26 @@ mod tests {
 
     #[test]
     fn fit_levels_keep_weather_and_reduce_optional_content() {
+        let groups = [5, 17, 4];
+        let budget = |i| tile_budget(groups.iter().copied(), 1, i, 10);
+        assert_eq!([budget(0), budget(1), budget(2)], [0, 10, 0]);
+        let budget = |i| tile_budget(groups.iter().copied(), 2, i, 10);
+        assert_eq!([budget(0), budget(1), budget(2)], [5, 1, 4]);
         let levels = Fit::levels(3);
-        assert_eq!(levels.len(), 6);
-        assert_eq!(
-            (levels[0].max_tiles, levels[0].no_weekday, levels[0].no_tray),
-            (3, false, false)
-        );
-        assert_eq!(
-            (levels[1].max_tiles, levels[1].no_weekday, levels[1].no_tray),
-            (3, true, false)
-        );
-        assert_eq!(
-            (levels[2].max_tiles, levels[2].no_weekday, levels[2].no_tray),
-            (3, true, true)
-        );
-        assert_eq!(
-            levels
-                .iter()
-                .skip(3)
-                .map(|fit| fit.max_tiles)
-                .collect::<Vec<_>>(),
-            vec![2, 1, 0]
-        );
+        assert_eq!(levels.len(), 5);
+        assert_eq!(levels[0].max_tiles, 3);
+        assert!(!levels[0].compact_music && !levels[0].compact_gaps);
+        assert!(levels[1].compact_music && levels[1].compact_gaps);
+        assert_eq!(levels.iter().skip(2).map(|fit| fit.max_tiles).collect::<Vec<_>>(), vec![2, 1, 0]);
+        assert!(levels.iter().all(|fit| !fit.no_tray));
+        let mut config = norbanner_config::Config::first_run();
+        let tokens = crate::tokens::Tokens::new(&config);
+        let balanced = bar_spacing(&config, &tokens, levels[0]);
+        config.bar.distribution = norbanner_config::BarDistribution::Compact;
+        assert!(bar_spacing(&config, &tokens, levels[0]) < balanced);
+        config.bar.distribution = norbanner_config::BarDistribution::Custom;
+        config.bar.custom_spacing = 24.0;
+        assert!(bar_spacing(&config, &tokens, levels[1]) <= bar_spacing(&config, &tokens, levels[0]));
     }
 }
 

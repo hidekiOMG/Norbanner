@@ -474,18 +474,32 @@ page::before {
 .stepper-button:hover:not(:disabled) { background: color-mix(in srgb, var(--m3-primary) 14%, transparent); }
 .stepper-value { min-width: 54px; text-align: center; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 
-/* ---- Lists ----------------------------------------------------------- */
-.list-editor { list-style: none; margin: 0; padding: 0; }
-.list-item { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 6px 20px; }
-.list-item + .list-item { border-top: 1px solid color-mix(in srgb, var(--m3-outline-variant) 45%, transparent); }
-.list-item[data-enabled="false"] .list-name { color: var(--m3-outline); }
-.list-name { flex: 1; font-size: 13.5px; }
-.list-move { display: flex; gap: 2px; }
-.list-move button {
-  width: 28px; height: 28px; border-radius: 999px; font-size: 10px; color: var(--m3-on-surface-variant);
-  transition: background-color 150ms, color 150ms;
-}
-.list-move button:hover:not(:disabled) { background: color-mix(in srgb, var(--m3-on-surface) 8%, transparent); color: var(--m3-on-surface); }
+/* ---- Ordered bar editors -------------------------------------------- */
+.ordered-editor { padding: 12px 14px; display:flex; flex-direction:column; gap:8px; }
+.ordered-preview { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:5px; min-height:44px; padding:7px 12px; border-radius:16px; background:color-mix(in srgb, var(--m3-primary) 10%, var(--m3-surface-container)); border:1px solid color-mix(in srgb,var(--m3-outline) 32%,transparent); }
+.preview-slot { display:grid; place-items:center; width:24px; height:24px; color:var(--m3-on-surface); }
+.preview-spacer { width:15px; opacity:.52; }
+.editor-glyph { width:19px; height:19px; flex:none; }
+.list-editor { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:5px; }
+.list-item { display:flex; align-items:center; gap:9px; min-height:43px; padding:5px 9px; border-radius:10px; border:1px solid transparent; background:color-mix(in srgb,var(--m3-surface-container-high) 48%,transparent); }
+.list-item[data-drop-target] { border-color:var(--m3-primary); box-shadow:inset 0 0 0 1px var(--m3-primary); }
+.list-item[data-enabled="false"] .list-name { color:var(--m3-outline); }
+.list-item[data-enabled="false"] .editor-item-glyph { opacity:.55; }
+.list-name { flex:1; font-size:13px; min-width:0; }
+.editor-handle,.editor-remove { flex:none; width:24px; height:30px; display:grid; place-items:center; color:var(--m3-on-surface-variant); border-radius:7px; }
+.editor-handle { cursor:grab; touch-action:none; }
+.editor-handle:active { cursor:grabbing; }
+.editor-handle svg { width:13px; height:18px; }
+.editor-handle:hover,.editor-remove:hover { background:color-mix(in srgb,var(--m3-primary) 15%,transparent); }
+.editor-handle:focus-visible,.editor-remove:focus-visible,.editor-add:focus-visible { outline:2px solid var(--m3-primary); outline-offset:2px; }
+.editor-item-glyph { width:25px; display:grid; place-items:center; color:var(--m3-primary); }
+.editor-remove { font-size:20px; }
+.editor-add { display:flex; align-items:center; gap:8px; align-self:flex-start; font-size:13px; padding:6px 9px; border-radius:8px; color:var(--m3-primary); }
+.editor-add:hover { background:color-mix(in srgb,var(--m3-primary) 12%,transparent); }
+.editor-add span { font-size:18px; }
+.editor-footer { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.editor-footer:empty { display:none; }
+.editor-reset { margin-left:auto; color:var(--m3-on-surface-variant); }
 
 /* ---- Inputs ---------------------------------------------------------- */
 .text-input {
@@ -1076,21 +1090,31 @@ page::before {
 .wallpaper-quick-options > summary::after { content:"›"; margin-left:auto; }
 .wallpaper-quick-options[open] > summary::after { transform:rotate(90deg); }
 .wallpaper-status:empty { display:none; }
-/* Transparent fallback over a live external background: keep text legible
-   without resurrecting DWM blur, taking a screenshot, or reading frames. */
-.app[data-external-wallpaper]:is([data-material="glass"],[data-material="liquid"]):not([data-lens]) {
-  background: color-mix(in srgb, var(--m3-surface) max(55%, var(--material-root)), transparent);
-}
-.app[data-external-wallpaper]:is([data-material="glass"],[data-material="liquid"]):not([data-lens]) :is(.nav,.card,.search-box,.update) {
-  background: color-mix(in srgb, var(--m3-surface-container) max(38%, var(--material-pane)), transparent);
-}
 @media(max-width: 620px) { .wallpaper-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 
-/* An independent Settings surface: never expose other apps or the native
-   frame while the static lens is loading or an external renderer is active. */
-.app:is([data-material="glass"],[data-material="liquid"]):not([data-lens]) {
-  background: var(--m3-surface) !important;
+/* Settings stays an independent opaque window when a real static image
+   lens is unavailable. A one-pass themed material approximation preserves
+   contrast and updates immediately: no native frame, live capture or video. */
+.app[data-material="glass"]:not([data-lens]) {
+  background: linear-gradient(145deg,
+    color-mix(in srgb, var(--m3-surface) var(--material-root), var(--m3-surface-container-highest)),
+    var(--m3-surface)) !important;
 }
-.app:is([data-material="glass"],[data-material="liquid"]):not([data-lens]) :is(.nav,.card,.search-box,.update) {
-  background: color-mix(in srgb, var(--m3-surface-container) 86%, var(--m3-surface));
+.app[data-material="liquid"]:not([data-lens]) {
+  background: radial-gradient(ellipse at 14% 2%,
+    color-mix(in srgb, var(--m3-surface) var(--material-root), var(--m3-primary)),
+    var(--m3-surface) 78%) !important;
+}
+.app[data-material="glass"]:not([data-lens]) :is(.nav,.card,.hero,.search-box,.update) {
+  background: color-mix(in srgb,var(--m3-surface-container-high) max(24%,var(--material-pane)), transparent);
+  backdrop-filter:none;
+  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--m3-on-surface) 12%,transparent);
+}
+.app[data-material="liquid"]:not([data-lens]) :is(.nav,.card,.hero,.search-box,.update) {
+  background: linear-gradient(145deg,
+    color-mix(in srgb,var(--m3-surface-container-highest) max(13%,var(--material-pane)),transparent),
+    color-mix(in srgb,var(--m3-surface-container) max(8%,var(--material-pane)),transparent));
+  backdrop-filter:none;
+  box-shadow:inset 1px 1px 1px color-mix(in srgb,var(--m3-on-surface) 42%,transparent),
+    inset -1px -1px 1px color-mix(in srgb,var(--m3-on-surface) 18%,transparent);
 }

@@ -10,7 +10,7 @@ import {
   DESKTOP_ICON_SIZES, HOVER_EFFECTS, LYRICS_ANIMATIONS, VARIANTS, type Config, type DesktopIconSize, type HoverEffect, type LyricsAnimation, type Palette, type Patch, type UpdateInfo,
 } from "./config";
 import { Card, ColourInput, ListEditor, Row, Segmented, Select, Slider, Stepper, SubRow, Toggle, VisualChoices } from "./controls";
-import { barVisibility, visibleBarEntries, mergeVisibleBarEntries } from "./settingsVisibility";
+import { barVisibility, visibleBarEntries, mergeVisibleBarEntries, restoreEntryOrder } from "./settingsVisibility";
 import { LANGUAGE_OPTIONS, resolveLanguage, textsFor, type Texts } from "./i18n";
 import { UpdateBanner } from "./UpdateBanner";
 import { WallpaperGallery } from "./WallpaperGallery";
@@ -1059,6 +1059,20 @@ export function App() {
         </div>
       </Card>
       <Card id="bar-elements" title={t.barEntries}>
+        <Row label={t.barDistribution}>
+          <Segmented<"compact" | "balanced" | "custom"> label={t.barDistribution}
+            value={config.bar.distribution ?? "balanced"}
+            options={[
+              { value: "compact", label: t.barCompact },
+              { value: "balanced", label: t.barBalanced },
+              { value: "custom", label: t.barCustom },
+            ]}
+            onChange={(distribution) => change({ bar: { distribution } })} />
+        </Row>
+        <SubRow open={config.bar.distribution === "custom"} label={t.barSpacing}>
+          <Slider label={t.barSpacing} value={config.bar.customSpacing ?? 10} min={4} max={24}
+            onChange={(customSpacing) => change({ bar: { customSpacing } })} />
+        </SubRow>
         {hasBarEntry("workspaces") && <Row id="bar-app-icon-size" label={t.barAppIconSize}>
             <Segmented<"small" | "medium" | "large"> label={t.barAppIconSize}
               value={config.bar.appIconSize ?? "medium"}
@@ -1070,6 +1084,9 @@ export function App() {
               onChange={(appIconSize) => change({ bar: { appIconSize } })} />
         </Row>}
         <ListEditor items={barItems} names={entryNames} upLabel={t.moveUp} downLabel={t.moveDown}
+          dragLabel={t.dragToReorder} addSpacerLabel={t.addBarSpacer} removeSpacerLabel={t.removeBarSpacer}
+          resetLabel={t.resetBarOrder} onReset={() => change({ bar: { entries: restoreEntryOrder(config.bar.entries,
+            ["logo","workspaces","spacer","activeWindow","spacer","music","tray","weather","clock","statusIcons","power"].map(id => ({ id, enabled: false }))) } })}
           onChange={(entries) => change({ bar: { entries: mergeVisibleBarEntries(config.bar.entries, entries, showPowerPosition) } })} />
         {config.session.enabled && statusEnabled ? (
           <Row label={entryNames.power} hint={t.groupedControlCentre}>
@@ -1081,7 +1098,9 @@ export function App() {
         ) : null}
       </Card>
       {statusEnabled ? <Card id="bar-status" title={t.statusIcons} hint={t.keyboardLanguageHint}>
-        <ListEditor items={config.bar.statusIcons} names={statusNames} upLabel={t.moveUp} downLabel={t.moveDown}
+        <ListEditor items={config.bar.statusIcons} names={statusNames} upLabel={t.moveUp} downLabel={t.moveDown} dragLabel={t.dragToReorder}
+          resetLabel={t.resetBarOrder} onReset={() => change({ bar: { statusIcons: restoreEntryOrder(config.bar.statusIcons,
+            ["lockStatus","audio","microphone","kbLayout","network","bluetooth","battery"].map(id => ({ id, enabled: false }))) } })}
           onChange={(statusIcons) => change({ bar: { statusIcons } })} />
       </Card> : null}
       {hasBarEntry("workspaces") ? <Card id="bar-workspaces" title={t.workspaces}>

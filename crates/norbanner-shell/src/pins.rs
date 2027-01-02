@@ -82,14 +82,17 @@ impl Pin {
 /// then Store apps. Requires COM.
 #[must_use]
 pub fn taskbar(apps: &[App]) -> Vec<Pin> {
+    let favorites = taskbar_favorites();
     let mut pins: Vec<Pin> = Vec::new();
-    let mut push = |id: Option<String>, mut extra: Vec<String>| {
+    let mut positions = Vec::new();
+    let mut push = |id: Option<String>, mut extra: Vec<String>, hints: &[String]| {
         let Some(id) = id else { return };
         if pins.iter().any(|p| p.id == id) {
             return;
         }
         extra.push(id.to_lowercase());
         extra.retain(|k| !k.is_empty());
+        positions.push(unique_favorite_position(&favorites, hints));
         pins.push(Pin { id, keys: extra });
     };
     for shortcut in shortcuts() {
@@ -113,17 +116,28 @@ pub fn taskbar(apps: &[App]) -> Vec<Pin> {
         {
             keys.extend(explorer());
         }
-        if let Some(aumid) = aumid {
+        if let Some(ref aumid) = aumid {
             keys.push(format!("{APPS_FOLDER}{aumid}").to_lowercase());
         }
         if let Some(target) = target {
             keys.push(target.to_lowercase());
         }
-        push(found, keys);
+        let mut hints = vec![path.to_string(), format!("{name}.lnk")];
+        if let Some(aumid) = aumid { hints.push(aumid); }
+        push(found, keys, &hints);
     }
-    for aumid in store_pins() {
+    for aumid in aumids_in(&favorites) {
         let key = format!("{APPS_FOLDER}{aumid}").to_lowercase();
-        push(by_aumid(apps, &aumid), vec![key]);
+        push(by_aumid(apps, &aumid), vec![key], &[aumid]);
+    }
+    // Favorites is Explorer-private binary data. A unique complete ordering
+    // is only a best-effort hint; never write to it or guess missing positions.
+    if positions.iter().all(Option::is_some) {
+        let mut paired: Vec<_> = positions.into_iter().zip(pins.iter().cloned()).collect();
+        paired.sort_by_key(|(position, _)| *position);
+        if paired.windows(2).all(|pair| pair[0].0 != pair[1].0) {
+            return paired.into_iter().map(|(_, pin)| pin).collect();
+        }
     }
     pins
 }
@@ -362,7 +376,7 @@ fn shortcut_property(path: &str, key: &windows::Win32::Foundation::PROPERTYKEY) 
 }
 
 /// Store apps' AppUserModelIDs in the taskbar's `Favorites` value.
-fn store_pins() -> Vec<String> {
+fn taskbar_favorites() -> Vec<u8> {
     let mut size = 0u32;
     let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband");
     // SAFETY: A size query, then a read into a buffer of that size.
@@ -380,6 +394,7 @@ fn store_pins() -> Vec<String> {
         {
             return Vec::new();
         }
+        if size > 2 * 1024 * 1024 { return Vec::new(); }
         let mut bytes = vec![0u8; size as usize];
         if RegGetValueW(
             HKEY_CURRENT_USER,
@@ -395,8 +410,21 @@ fn store_pins() -> Vec<String> {
             return Vec::new();
         }
         bytes.truncate(size as usize);
-        aumids_in(&bytes)
+        bytes
     }
+}
+
+/// Match only a unique UTF-16 occurrence of the most specific available
+/// identifier. Ambiguous or missing identifiers leave the old order intact.
+fn unique_favorite_position(bytes: &[u8], hints: &[String]) -> Option<usize> {
+    for hint in hints.iter().filter(|hint| !hint.is_empty()) {
+        let encoded: Vec<u8> = hint.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let mut found = bytes.windows(encoded.len()).enumerate()
+            .filter(|(_, window)| *window == encoded.as_slice()).map(|(i, _)| i);
+        let Some(first) = found.next() else { continue; };
+        if found.next().is_none() { return Some(first); }
+    }
+    None
 }
 
 /// Finds `Name_publisherid!App` ids among the UTF-16 strings of a blob.
@@ -433,6 +461,14 @@ mod tests {
 
     fn utf16(text: &str) -> Vec<u8> {
         text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn pin_order_uses_only_unique_favorite_hints() {
+        let bytes = utf16("Z.lnk\0Alpha.lnk\0Z.lnk\0");
+        assert!(unique_favorite_position(&bytes, &["Alpha.lnk".into()]).is_some());
+        assert_eq!(unique_favorite_position(&bytes, &["Z.lnk".into()]), None);
+        assert_eq!(unique_favorite_position(&bytes, &["Missing.lnk".into()]), None);
     }
 
     #[test]

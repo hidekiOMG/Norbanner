@@ -14,6 +14,20 @@ export function visibleBarEntries(entries: Entry[], showPowerPosition: boolean):
 /** Preserve hidden values and positions, including duplicate spacer IDs. */
 export function mergeVisibleBarEntries(original: Entry[], visible: Entry[], showPowerPosition: boolean): Entry[] {
   if (showPowerPosition) return visible;
-  let index = 0;
-  return original.map((entry) => entry.id === "power" ? entry : visible[index++] ?? entry);
+  const next = [...visible];
+  for (let i = 0; i < original.length; i++) {
+    if (original[i].id === "power") next.splice(Math.min(i, next.length), 0, original[i]);
+  }
+  return next;
+}
+
+/** Restore the stock order without losing any visibility choices or extra spacers. */
+export function restoreEntryOrder(items: Entry[], defaults: Entry[]): Entry[] {
+  const remaining = [...items];
+  const result: Entry[] = [];
+  for (const entry of defaults) {
+    const index = remaining.findIndex(item => item.id === entry.id);
+    if (index >= 0) result.push(...remaining.splice(index, 1));
+  }
+  return result.concat(remaining);
 }

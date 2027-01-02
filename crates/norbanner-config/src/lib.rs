@@ -404,6 +404,16 @@ pub enum BarLogoColorMode {
     Original,
 }
 
+/// Spacing between the bar's components, independent of other surfaces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BarDistribution {
+    Compact,
+    #[default]
+    Balanced,
+    Custom,
+}
+
 section!(
     /// The bar along one screen edge.
     Bar {
@@ -412,6 +422,8 @@ section!(
         /// Its items gathered in the middle on a soft glass island (as a
         /// dock) instead of spread along the edge.
         centered: bool = false,
+        distribution: BarDistribution = BarDistribution::Balanced,
+        custom_spacing: f32 = 10.0,
         /// A compact rounded bar while the Windows desktop is in front.
         floating_desktop: bool = false,
         /// Always shown and reserved; otherwise it slides out on hover.
@@ -1174,7 +1186,10 @@ impl Config {
             }
         }
         self.border.thickness = 0.0;
-        self.appearance.neon_frame = false;
+        self.appearance.neon_frame = true;
+        self.theme.music_palette = true;
+        self.osd.side = "left".into();
+        self.bar.distribution = BarDistribution::Balanced;
         self.theme.source = SchemeSource::Wallpaper;
         self.theme.select_material(SystemMaterial::Liquid);
         self.theme.material_transparency = MEWONS_INITIAL_TRANSPARENCY;
@@ -1256,6 +1271,15 @@ impl Config {
         a.transparency.base = a.transparency.base.clamp(0.0, 1.0);
         a.transparency.layers = a.transparency.layers.clamp(0.0, 1.0);
         self.bar.workspaces.shown = self.bar.workspaces.shown.clamp(1, 20);
+        self.bar.workspaces.max_window_icons = self.bar.workspaces.max_window_icons.clamp(1, 20);
+        self.bar.custom_spacing = if self.bar.custom_spacing.is_finite() {
+            self.bar.custom_spacing.clamp(4.0, 24.0)
+        } else { 10.0 };
+        // Bound repeated separators; every other stored entry keeps its order.
+        let mut spacer_count = 0;
+        self.bar.entries.retain(|entry| {
+            if entry.id == "spacer" { spacer_count += 1; spacer_count <= 8 } else { true }
+        });
         // Lists saved before an item existed lack it: it joins, switched off,
         // before the clock (or last), so Settings offers it.
         if !self.bar.entries.iter().any(|e| e.id == "weather") {
@@ -1748,6 +1772,9 @@ mod tests {
     fn mewons_first_run_minimal_desktop_and_virtual_pins() {
         let config = Config::first_run().sanitized();
         assert_eq!(config.bar.side, Side::Bottom);
+        assert!(config.appearance.neon_frame && config.theme.music_palette);
+        assert_eq!(config.osd.side, "left");
+        assert_eq!(config.bar.distribution, BarDistribution::Balanced);
         assert!(config.bar.centered && config.bar.floating_desktop);
         assert_eq!(config.theme.selected_material(), SystemMaterial::Liquid);
         assert_eq!(config.theme.material_transparency, MEWONS_INITIAL_TRANSPARENCY);

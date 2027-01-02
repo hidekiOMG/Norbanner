@@ -3502,6 +3502,12 @@ impl App {
         } else {
             self.missing_pins.clear();
         }
+        // Import Windows' pins once after a real catalogue inventory, not
+        // at every boot. A user emptying their own list remains independent.
+        if pins_current && snapshot.pins_config.is_none() && !snapshot.apps.is_empty()
+            && norbanner_shell::taskbar::explorer_tray().is_some() {
+            self.store_pins(&snapshot.pins);
+        }
         let apps_changed = self.state.apps.as_slice() != snapshot.apps.as_slice();
         let pins_changed = pins_current && self.pins != snapshot.pins;
         self.launcher.windows_usage = snapshot.used;

@@ -101,19 +101,44 @@ test("clearing the wallpaper invalidates the cached preview", async () => {
   assert.equal(await loadWallpaperPreview(), "preview-2");
 });
 
-test("the list editor renders entries with switches and reorder buttons", async () => {
-  const { ListEditor } = await load("controls.tsx");
+test("ordered bar editor renders drag handles and toggles; separators are optional", async () => {
+  const { ListEditor, moveListEntry } = await load("controls.tsx");
+  const items = [{ id: "logo", enabled: true }, { id: "spacer", enabled: false }, { id: "clock", enabled: true }, { id: "spacer", enabled: true }];
   const html = renderToStaticMarkup(React.createElement(ListEditor, {
-    items: [{ id: "logo", enabled: true }, { id: "clock", enabled: false }],
-    names: { logo: "Logo", clock: "Clock" },
-    upLabel: "Up", downLabel: "Down", onChange: () => {},
+    items, names: { logo: "Logo", clock: "Clock", spacer: "Space" },
+    upLabel: "Up", downLabel: "Down", dragLabel: "Reorder",
+    addSpacerLabel: "Add separator", removeSpacerLabel: "Remove separator", onChange: () => {},
   }));
-  assert.match(html, /Logo/);
+  assert.match(html, /ordered-preview/);
   assert.match(html, /data-enabled="false"/);
-  assert.equal((html.match(/role="switch"/g) ?? []).length, 2);
-  // The first item cannot move up, the last cannot move down.
-  assert.match(html, /aria-label="Up" disabled/);
-  assert.match(html, /aria-label="Down" disabled/);
+  assert.equal((html.match(/role="switch"/g) ?? []).length, 4);
+  assert.equal((html.match(/class="editor-handle"/g) ?? []).length, 4);
+  assert.match(html, /aria-keyshortcuts="ArrowUp ArrowDown"/);
+  assert.match(html, /Add separator/);
+  assert.equal((html.match(/aria-label="Remove separator"/g) ?? []).length, 2);
+  assert.deepEqual(moveListEntry(items, 3, 1), [items[0], items[3], items[1], items[2]]);
+  assert.deepEqual(moveListEntry(items, -1, 1), items);
+  const status = renderToStaticMarkup(React.createElement(ListEditor, {
+    items: [{ id: "battery", enabled: true }], names: { battery: "Battery" },
+    upLabel:"Up", downLabel:"Down", onChange:()=>{},
+  }));
+  assert.doesNotMatch(status, /editor-add|editor-remove/);
+});
+
+test("adding or removing a separator preserves the hidden control centre", async () => {
+  const { mergeVisibleBarEntries, restoreEntryOrder } = await load("settingsVisibility.ts");
+  const power = { id:"power", enabled:true };
+  const logo = { id:"logo", enabled:true };
+  const spacer = { id:"spacer", enabled:false };
+  assert.deepEqual(mergeVisibleBarEntries([logo, power, spacer], [logo], false), [logo, power]);
+  assert.deepEqual(mergeVisibleBarEntries([logo,power], [logo,spacer], false), [logo,power,spacer]);
+  assert.deepEqual(restoreEntryOrder([power,spacer,logo,spacer], [logo,spacer,power]), [logo,spacer,power,spacer]);
+});
+
+test("Settings material fallback distinguishes glass and liquid without native blur", () => {
+  const css = readFileSync(path.join(source, "styles.css"), "utf8");
+  assert.match(css, /data-material="glass"\]:not\(\[data-lens\]\)\s*\{[\s\S]*?linear-gradient/);
+  assert.match(css, /data-material="liquid"\]:not\(\[data-lens\]\)\s*\{[\s\S]*?radial-gradient/);
 });
 
 test("the stepper clamps to its range", async () => {

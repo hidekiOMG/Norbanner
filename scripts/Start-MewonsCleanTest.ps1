@@ -29,7 +29,9 @@ New-Item -ItemType File -Path (Join-Path $root 'mewons-welcome-v1.seen') | Out-N
 $seed = Start-Process -FilePath (Join-Path $root 'norbanner.exe') -ArgumentList '--initialize-clean-profile' -WorkingDirectory $root -Wait -PassThru
 if ($seed.ExitCode -ne 0) { throw 'Could not seed the minimal desktop. Previous versions remain untouched.' }
 $initial = Get-Content -LiteralPath (Join-Path $root 'shell.json') -Raw | ConvertFrom-Json
-if ($initial.bar.side -ne 'bottom' -or $initial.desktop.icons -ne $false -or @($initial.desktop.widgets).Count -ne 4) {
+if ($initial.bar.side -ne 'bottom' -or $initial.bar.distribution -ne 'balanced' -or
+    $initial.theme.musicPalette -ne $true -or $initial.appearance.neonFrame -ne $true -or
+    $initial.osd.side -ne 'left' -or $initial.desktop.icons -ne $false -or @($initial.desktop.widgets).Count -ne 4) {
     throw 'Minimal desktop initialization failed. Previous versions remain untouched.'
 }
 
