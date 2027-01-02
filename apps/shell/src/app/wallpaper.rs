@@ -148,15 +148,23 @@ impl App {
         let setting = self.wall_setting.clone();
         let own = wallpaper::uses_shell_wallpaper(self.config.desktop.enabled, self.config.desktop.wallpaper);
         let selected = PathBuf::from(&self.config.desktop.wallpaper_path);
-        move || setting.map_or_else(|| if own && selected.is_file() { vec![selected] } else { wallpaper::selected_files(false) }, |path| vec![path])
+        let engine_preview = self.external_wallpaper.as_ref().is_some_and(|provider| provider.engine_folder.is_some());
+        move || {
+            // Never use a saved Mewon's image or an inactive provider's last
+            // preview as the source of the native Windows wallpaper.
+            if own {
+                if let Some(path) = setting.filter(|path| path.is_file()) { return vec![path]; }
+                if selected.is_file() { return vec![selected]; }
+            }
+            [engine_preview.then(wallpaper::engine).flatten(), wallpaper::current()].into_iter().flatten().collect()
+        }
     }
 
-    /// Whether the colours and the glass come from a picture of the screen:
-    /// a wallpaper program draws what no file has.
+    /// The legacy optional desktop sample never reads an external renderer.
     pub(super) fn samples_screen(&self) -> bool {
         self.config.desktop.sample_screen
-            && !self.state.frame_rust
-            && !self.config.desktop.wallpaper
+            && !self.state.engine
+            && !wallpaper::uses_shell_wallpaper(self.config.desktop.enabled, self.config.desktop.wallpaper)
             && self.wall_setting.is_none()
     }
 

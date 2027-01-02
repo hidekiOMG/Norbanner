@@ -186,7 +186,9 @@ fn settings_wallpaper_paths(prefer_own: Option<bool>) -> Vec<PathBuf> {
     let config = read_config(&norbanner_config::default_path()).unwrap_or_default();
     let own = prefer_own.unwrap_or(config.desktop.enabled && config.desktop.wallpaper);
     let path = PathBuf::from(config.desktop.wallpaper_path);
-    if own && path.is_file() { vec![path] } else { norbanner_shell::wallpaper::selected_files(false) }
+    if own {
+        if path.is_file() { vec![path] } else { norbanner_shell::wallpaper::current().into_iter().collect() }
+    } else { norbanner_shell::wallpaper::selected_files(false) }
 }
 
 /// The Material You colours the shell would use with `theme`, as
@@ -458,7 +460,7 @@ async fn wallpaper_picture(window: tauri::WebviewWindow, prefer_own_wallpaper: O
         let own = prefer_own_wallpaper.unwrap_or_else(||
             read_config(&norbanner_config::default_path()).is_ok_and(|c|
                 norbanner_shell::wallpaper::uses_shell_wallpaper(c.desktop.enabled, c.desktop.wallpaper)));
-        if !own && norbanner_shell::wallpaper::external_showing().is_some() {
+        if !own && picture.is_some_and(crate::external_backdrop::exists) {
             return None;
         }
         let image = if own {

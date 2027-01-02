@@ -299,7 +299,6 @@ export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, fir
   };
   let sampleTimer: ReturnType<typeof setTimeout> | undefined;
   let sampling = false;
-  let missed = 0;
   // Only sample while visible. One request at a time, including when moved.
   const scheduleSample = (delay = 800) => {
     clearTimeout(sampleTimer);
@@ -311,8 +310,11 @@ export async function startLens(canvas: HTMLCanvasElement, app: HTMLElement, fir
       try {
         const data = await requestPicture();
         if (stopped || signal?.aborted || document.hidden || previousMonitor !== monitorId) return;
-        if (upload(data)) { missed = 0; wake(); }
-        else if (++missed >= 3) onUnavailable?.();
+        if (upload(data)) { wake(); }
+        // A renderer that stops (or becomes unavailable) must not leave its
+        // last frame painted over the new desktop. Return to the lightweight
+        // material until Settings resolves the newly visible source.
+        else onUnavailable?.();
       } finally {
         sampling = false;
         scheduleSample();

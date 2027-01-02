@@ -128,77 +128,155 @@ pub fn engine_showing() -> Option<PathBuf> {
         .then_some(dir)
 }
 
-/// An external application currently owns visible desktop wallpaper.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ExternalWallpaper {
-    WallpaperEngine(PathBuf),
-    FrameRust,
+/// A renderer that really occupies a Windows desktop host. The identity
+/// includes its process so a recycled HWND cannot be mistaken for the old one.
+#[derive(Clone, Copy, Debug)]
+pub struct DesktopRenderer {
+    pub hwnd: isize,
+    pub pid: u32,
+    pub bounds: windows::Win32::Foundation::RECT,
 }
 
-/// Frame Rust registers a distinct wallpaper window for each monitor. Its
-/// library/settings window does not use this class. The suffix is a counter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalWallpaper {
+    pub renderers: Vec<(isize, u32)>,
+    /// An optional preview-file watcher; never evidence of a visible provider.
+    pub engine_folder: Option<PathBuf>,
+}
+
+/// Kept for the desktop's top-level fullscreen-window exclusion.
 pub fn is_frame_rust_wallpaper_class(class: &str) -> bool {
     class.strip_prefix("FrameRustWallpaperWindow_").is_some_and(|id| {
         !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
     })
 }
 
-/// Look only inside Explorer desktop hosts (including the raised desktop on
-/// Windows 11). No process injection, screen capture, video decoding, or
-/// changes to the other application's window. Hidden/staging windows do not
-/// count. This scan is done at the existing three-second engine check.
-pub fn frame_rust_showing() -> bool {
+fn desktop_host(class: &str) -> bool {
+    matches!(class, "Progman" | "WorkerW")
+}
+
+fn excluded_desktop_class(class: &str) -> bool {
+    let lower = class.to_ascii_lowercase();
+    lower.contains("norbanner") || lower.contains("mewon") || lower.contains("menio")
+        || matches!(lower.as_str(), "shelldll_defview" | "syslistview32" | "directuihwnd")
+}
+
+pub fn covers_display(window: windows::Win32::Foundation::RECT, monitor: windows::Win32::Foundation::RECT) -> bool {
+    monitor.right > monitor.left && monitor.bottom > monitor.top
+        && window.left <= monitor.left && window.top <= monitor.top
+        && window.right >= monitor.right && window.bottom >= monitor.bottom
+}
+
+/// Only visible, foreign, full-display windows attached to Explorer's actual
+/// desktop hosts qualify. An ordinary fullscreen app or Settings window does
+/// not. No class/process allowlist, videos, frame capture, injection or timer.
+pub fn desktop_renderers() -> Vec<DesktopRenderer> {
     use windows::{
         Win32::{
             Foundation::{HWND, LPARAM, RECT},
-            UI::WindowsAndMessaging::{EnumChildWindows, EnumWindows, GetClassNameW,
-                GetWindowRect, IsWindowVisible},
+            Graphics::{Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL},
+                Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED}},
+            UI::{HiDpi::{DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                SetThreadDpiAwarenessContext},
+                WindowsAndMessaging::{EnumChildWindows, EnumWindows, GetClassNameW, GetParent,
+                    GetShellWindow, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
+                    GetWindowLongPtrW, GetLayeredWindowAttributes, GWL_EXSTYLE, LWA_ALPHA, WS_EX_LAYERED}},
         },
         core::BOOL,
     };
 
+    struct Dpi(DPI_AWARENESS_CONTEXT);
+    impl Drop for Dpi {
+        fn drop(&mut self) {
+            if !self.0.0.is_null() {
+                unsafe { SetThreadDpiAwarenessContext(self.0); }
+            }
+        }
+    }
+    struct Search { host: HWND, host_pid: u32, renderers: Vec<DesktopRenderer> }
     fn class(hwnd: HWND) -> String {
-        let mut buf = [0u16; 80];
-        // SAFETY: Read-only window query; the buffer is valid.
+        let mut buf = [0u16; 128];
         let len = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
         String::from_utf16_lossy(&buf[..len])
     }
+    fn pid(hwnd: HWND) -> u32 {
+        let mut value = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut value)); }
+        value
+    }
+    fn monitor_covered(hwnd: HWND, rect: RECT) -> bool {
+        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) };
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        (unsafe { GetMonitorInfoW(monitor, &mut info).as_bool() })
+            && covers_display(rect, info.rcMonitor)
+    }
 
     unsafe extern "system" fn child(hwnd: HWND, arg: LPARAM) -> BOOL {
-        if !is_frame_rust_wallpaper_class(&class(hwnd)) {
+        let search = unsafe { &mut *(arg.0 as *mut Search) };
+        let owner = pid(hwnd);
+        let mut rect = RECT::default();
+        if owner == 0 || owner == search.host_pid || owner == std::process::id()
+            || excluded_desktop_class(&class(hwnd))
+            || !unsafe { IsWindowVisible(hwnd).as_bool() }
+            || unsafe { GetWindowRect(hwnd, &mut rect) }.is_err()
+            || !monitor_covered(hwnd, rect)
+        {
             return true.into();
         }
-        // SAFETY: These are read-only queries and arg points to the bool
-        // owned by frame_rust_showing for the synchronous enumeration.
-        unsafe {
-            let mut rect = RECT::default();
-            if IsWindowVisible(hwnd).as_bool() && GetWindowRect(hwnd, &mut rect).is_ok()
-                && rect.right > rect.left && rect.bottom > rect.top
-            {
-                *(arg.0 as *mut bool) = true;
-                return false.into();
+
+        let mut cloaked = 0u32;
+        if unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of::<u32>() as u32) }.is_ok()
+            && cloaked != 0 { return true.into(); }
+
+        if unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_LAYERED.0 != 0 {
+            let mut alpha = 255u8;
+            let mut flags = Default::default();
+            if unsafe { GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)) }.is_ok()
+                && flags.contains(LWA_ALPHA) && alpha == 0 { return true.into(); }
+        }
+
+        // Exclude desktop icons and our own descendants even when a child
+        // (e.g. a webview) has a different process/class. Prefer the outer
+        // full-display renderer to its nested rendering surfaces.
+        let mut cursor = hwnd;
+        for _ in 0..24 {
+            let Ok(parent) = (unsafe { GetParent(cursor) }) else { return true.into(); };
+            if parent == search.host {
+                search.renderers.push(DesktopRenderer { hwnd: hwnd.0 as isize, pid: owner, bounds: rect });
+                return true.into();
             }
+            if excluded_desktop_class(&class(parent)) || pid(parent) == std::process::id() {
+                return true.into();
+            }
+            if pid(parent) != search.host_pid {
+                let mut parent_rect = RECT::default();
+                if unsafe { GetWindowRect(parent, &mut parent_rect) }.is_ok() && monitor_covered(parent, parent_rect) {
+                    return true.into();
+                }
+            }
+            cursor = parent;
         }
         true.into()
     }
 
     unsafe extern "system" fn desktop(hwnd: HWND, arg: LPARAM) -> BOOL {
-        if matches!(class(hwnd).as_str(), "Progman" | "WorkerW") {
-            // SAFETY: The callback and bool remain valid for this call.
-            unsafe {
-                let _ = EnumChildWindows(Some(hwnd), Some(child), arg);
-                if *(arg.0 as *const bool) {
-                    return false.into();
-                }
-            }
+        let search = unsafe { &mut *(arg.0 as *mut Search) };
+        if desktop_host(&class(hwnd)) && pid(hwnd) == search.host_pid {
+            search.host = hwnd;
+            unsafe { let _ = EnumChildWindows(Some(hwnd), Some(child), arg); }
         }
         true.into()
     }
 
-    let mut found = false;
-    // SAFETY: The callback only reads window metadata and updates found.
-    unsafe { let _ = EnumWindows(Some(desktop), LPARAM(&raw mut found as isize)); }
-    found
+    let _dpi = Dpi(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) });
+    let shell_pid = pid(unsafe { GetShellWindow() });
+    if shell_pid == 0 { return Vec::new(); }
+    let mut search = Search { host: HWND::default(), host_pid: shell_pid, renderers: Vec::new() };
+    unsafe { let _ = EnumWindows(Some(desktop), LPARAM(&raw mut search as isize)); }
+    // Preserve enumeration (Z) order for the Settings window's target.
+    let mut seen = HashSet::new();
+    search.renderers.retain(|r| seen.insert((r.hwnd, r.pid)));
+    search.renderers
 }
 
 /// The desktop's own static layer is an explicit choice. It must not be
@@ -225,14 +303,19 @@ pub fn selected_files(shell_wallpaper: bool) -> Vec<PathBuf> {
     }
 }
 
-/// Prefer an actual Frame Rust wallpaper window over a stale Engine config.
-/// The Engine path is retained only for its existing file watcher.
+/// A running program or its remembered configuration is not enough: only
+/// an actual visible desktop renderer can keep external wallpaper mode alive.
 pub fn external_showing() -> Option<ExternalWallpaper> {
-    if frame_rust_showing() {
-        Some(ExternalWallpaper::FrameRust)
-    } else {
-        engine_showing().map(ExternalWallpaper::WallpaperEngine)
-    }
+    let mut renderers: Vec<_> = desktop_renderers().into_iter().map(|r| (r.hwnd, r.pid)).collect();
+    renderers.sort_unstable();
+    if renderers.is_empty() { return None; }
+    // An optional Engine preview is permitted only when its own renderer is
+    // among the detected windows. Do not scan every process in the system.
+    let engine_folder = renderers.iter().find_map(|(_, pid)| {
+        let path = process_path(*pid).filter(|path| is_engine(path))?;
+        path.parent().map(Path::to_path_buf)
+    });
+    Some(ExternalWallpaper { renderers, engine_folder })
 }
 
 /// Whether a wallpaper is chosen in Wallpaper Engine's config. One without
@@ -399,7 +482,8 @@ fn read_limited(path: &Path) -> Option<Vec<u8>> {
 /// The visible external preview and Windows wallpaper.
 #[must_use]
 pub fn visible() -> Vec<PathBuf> {
-    [if frame_rust_showing() { None } else { engine() }, current()].into_iter().flatten().collect()
+    let preview = external_showing().and_then(|external| external.engine_folder).and_then(|_| engine());
+    [preview, current()].into_iter().flatten().collect()
 }
 
 /// The image scaled to fit `side`×`side`; a video's is the one Explorer
@@ -681,6 +765,24 @@ mod tests {
         assert!(!uses_shell_wallpaper(false, false));
         // The explicit static selection never queries a running provider.
         assert_eq!(external_visible(true, true), None);
+    }
+
+    #[test]
+    fn external_wallpaper_detection_is_provider_independent() {
+        use windows::Win32::Foundation::RECT;
+        let display = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+        assert!(covers_display(display, display));
+        assert!(covers_display(RECT { left: -3840, ..display }, display));
+        assert!(!covers_display(RECT { right: -200, ..display }, display));
+        assert!(!covers_display(RECT::default(), display));
+        assert!(desktop_host("WorkerW"));
+        assert!(desktop_host("Progman"));
+        assert!(!desktop_host("Chrome_WidgetWin_1"));
+        assert!(!excluded_desktop_class("ACompletelyNewWallpaperApp"));
+        assert!(!excluded_desktop_class("FrameRustWallpaperWindow_1"));
+        assert!(!excluded_desktop_class("LivelyWallpaper"));
+        assert!(excluded_desktop_class("NorbannerShellSurface"));
+        assert!(excluded_desktop_class("SHELLDLL_DefView"));
     }
 
     #[test]

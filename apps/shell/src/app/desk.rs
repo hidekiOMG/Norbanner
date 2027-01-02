@@ -161,8 +161,8 @@ impl App {
             desk.check_covered();
             desk.dirty = true;
         }
-        if self.state.wallpaper.is_none() {
-            self.load_backdrop(self.wallpaper_generation);
+        if self.state.wallpaper.is_none() && self.wall_reading.is_none() && !self.state.engine {
+            self.read_wallpaper();
         }
         // Keep the replacement desktop clean even with a transparent backdrop.
         self.sync_native_desktop_icons();

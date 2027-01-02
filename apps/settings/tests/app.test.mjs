@@ -412,5 +412,6 @@ test("external wallpaper samples feed the same lens without a hidden-window capt
   assert.match(lens, /document.hidden \|\| sampling/);
   assert.match(lens, /sampling = true/);
   assert.match(lens, /if \(upload\(data\)\)/);
+  assert.match(lens, /else onUnavailable\?\.\(\)/);
   assert.match(lens, /clearTimeout\(sampleTimer\)/);
 });

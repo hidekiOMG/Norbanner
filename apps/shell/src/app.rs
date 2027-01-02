@@ -313,6 +313,8 @@ enum Work {
     Pinned(norbanner_shell::pins::Pin),
     /// The wallpaper at the screens' size, for the desktop.
     Wallpaper(u64, norbanner_shell::icons::IconImage),
+    /// A complete decode, even when the effective source has no image.
+    WallpaperFinished(u64, bool),
     /// The subject of the wallpaper with that number, if it has one.
     Subject(u32, Option<norbanner_shell::subject::Subject>),
     /// Claude Code's tokens, for the Claude widget.
@@ -2017,6 +2019,9 @@ impl App {
             crate::desktop::hide_windows_icons(false);
         }
         app.sync_screens()?;
+        // Resolve a visible external source before creating the first glass
+        // frame. The existing periodic check also handles providers started later.
+        app.detect_startup_engine();
         if app.startup_phase.is_some() {
             // Prepare native surfaces now; defer hiding or reserving
             // Explorer's UI until the first replacement frame is drawn.
@@ -2210,7 +2215,7 @@ impl App {
                 );
             }
         };
-        if load_backdrop { self.load_backdrop(self.wallpaper_generation); }
+        if load_backdrop && self.wall_reading.is_none() { self.read_wallpaper(); }
         // Watch both Windows Start-menu roots, including program groups.
         // The check on launcher open also covers virtual/packaged apps and
         // missing or inaccessible directories.
@@ -2353,7 +2358,7 @@ impl App {
         let stamp = wallpaper_stamp();
         // Wallpaper Engine's choice too: it rewrites its settings file for
         // many reasons, and only a new wallpaper there counts.
-        let engine = if self.state.engine && !self.state.frame_rust {
+        let engine = if self.external_wallpaper.as_ref().is_some_and(|p| p.engine_folder.is_some()) {
             norbanner_shell::wallpaper::engine()
         } else {
             None
@@ -2362,9 +2367,44 @@ impl App {
         if stamp == self.wallpaper_stamp && engine_same && !force {
             return;
         }
+        // Windows may change the file even while the shell is open. A source
+        // transition is not a crossfade: the old picture no longer matches.
+        if stamp != self.wallpaper_stamp && !self.state.engine
+            && !norbanner_shell::wallpaper::uses_shell_wallpaper(self.config.desktop.enabled, self.config.desktop.wallpaper)
+        {
+            self.invalidate_wallpaper_source();
+        }
         self.engine_wallpaper = engine;
         self.wallpaper_stamp = stamp;
         self.read_wallpaper();
+    }
+
+    /// Retire all cached representations of an obsolete backdrop, including
+    /// the GPU lens texture and a subject detected by an older worker.
+    fn retire_wallpaper_textures(&mut self) {
+        self.drop_old_wallpaper();
+        if let Some((old, _)) = self.state.wallpaper.take() {
+            paint::forget_image(crate::state::image_key(&format!("desk-wallpaper:{old}")));
+        }
+        if let Some((old, _)) = self.state.backdrop.take() {
+            paint::forget_image(crate::state::image_key(&format!("desk-glass:{old}")));
+        }
+        self.state.backdrop_received_at = None;
+        self.forget_subject();
+        self.gpu.forget_wallpaper();
+        self.invalidate_panel_wallpapers();
+        self.mark_all_dirty();
+    }
+
+    /// Invalidate outstanding results *before* the display switches to the
+    /// other source. The normal one-shot reload can then run after Explorer
+    /// has restored its real wallpaper.
+    fn invalidate_wallpaper_source(&mut self) {
+        self.wallpaper_generation = self.wallpaper_generation.wrapping_add(1);
+        self.wall_reading = Some(Instant::now());
+        self.retire_wallpaper_textures();
+        self.wallpaper_source = None;
+        self.recompute_theme();
     }
 
     /// Reads the wallpaper again. The picture and the colours shown stay
@@ -2382,10 +2422,14 @@ impl App {
         let tx = self.work_tx.clone();
         let control = self.control.0 as isize;
         // The desktop shows the wallpaper itself, at the largest screen's
-        // size - and the liquid glass lens needs it sharp even when a
-        // wallpaper program draws its own.
+        // size; still Windows wallpapers also need a sharp lens texture.
         let needed = self.config.desktop.enabled || self.config.effective_material() != norbanner_config::SystemMaterial::Solid;
-        let full_side = needed.then(|| {
+        let external = self.state.engine;
+        let native_windows = !external && !norbanner_shell::wallpaper::uses_shell_wallpaper(
+            self.config.desktop.enabled, self.config.desktop.wallpaper);
+        let primary_window = self.screens.iter().find(|s| s.rect.left == 0 && s.rect.top == 0)
+            .or(self.screens.first()).map(|screen| screen.id());
+        let full_side = (needed && !external).then(|| {
             self.screens
                 .iter()
                 .map(|s| (s.rect.right - s.rect.left).max(s.rect.bottom - s.rect.top))
@@ -2393,9 +2437,7 @@ impl App {
                 .unwrap_or(1920)
                 .max(640) as u32
         });
-        // The screen itself is the source when the desktop does not paint
-        // the wallpaper: a wallpaper program draws its own picture, and a
-        // preview can look nothing like it.
+        // Preserve the existing optional static desktop sampling mode only.
         let from_screen = self.samples_screen();
         let rect = self
             .screens
@@ -2410,17 +2452,33 @@ impl App {
         } else {
             Vec::new()
         };
-        let _ = thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("backdrop".into())
             .spawn(move || {
                 // SAFETY: COM for this worker thread only, balanced at every exit.
                 let _com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
                     .is_ok().then(|| WallpaperCom);
                 use norbanner_shell::wallpaper;
+                // A live renderer is not a still wallpaper. Keep only an
+                // optional small palette source; don't allocate or upload a
+                // full image of Windows or a remembered Mewon's wallpaper.
+                if external {
+                    if let Some(image) = files().iter().find_map(|path| wallpaper::thumbnail(path, 128)) {
+                        let pixels = wallpaper::pixels_of(&image);
+                        if let Some(source) = norbanner_theme::source_from_pixels(&pixels) {
+                            let _ = tx.send(Work::Theme(generation, source));
+                        }
+                    }
+                    let _ = tx.send(Work::WallpaperFinished(generation, true));
+                    wake(control);
+                    return;
+                }
                 let sharp = if from_screen {
                     // A game in front is not what is behind the card: keep
                     // the last picture instead of photographing it.
                     if full_screen_app() {
+                        let _ = tx.send(Work::WallpaperFinished(generation, true));
+                        wake(control);
                         return;
                     }
                     let layers = HiddenLayers::hide(layers);
@@ -2433,15 +2491,23 @@ impl App {
                     let captured = wallpaper::capture(rect, side);
                     drop(layers);
                     captured
+                } else if native_windows && primary_window.is_some() {
+                    // Ask Windows what it actually displays on this monitor,
+                    // not the previously selected Mewon's path, a wallpaper
+                    // program's preview, or a stale TranscodedWallpaper.
+                    norbanner_shell::imagery::wallpaper_behind(primary_window.unwrap(), full_side.unwrap_or(360))
                 } else {
-                    // A file that cannot be read (a scene of Wallpaper
-                    // Engine's, a damaged one) leaves its place to the next.
+                    // A damaged or unavailable image leaves its place to the next.
                     files().iter().find_map(|path| match full_side {
                         Some(side) => wallpaper::full(path, side),
                         None => wallpaper::thumbnail(path, 360),
                     })
                 };
-                let Some(sharp) = sharp else { return; };
+                let Some(sharp) = sharp else {
+                    let _ = tx.send(Work::WallpaperFinished(generation, false));
+                    wake(control);
+                    return;
+                };
                 let mut small = crate::backdrop::shrink(&sharp, 360);
                 let colours = crate::backdrop::shrink(&small, 128);
                 // Prioritize the small glass texture. Colour detection and
@@ -2457,8 +2523,13 @@ impl App {
                 if from_screen || full_side.is_some() {
                     let _ = tx.send(Work::Wallpaper(generation, sharp));
                 }
+                let _ = tx.send(Work::WallpaperFinished(generation, true));
                 wake(control);
             });
+        if worker.is_err() {
+            let _ = self.work_tx.send(Work::WallpaperFinished(generation, false));
+            wake(control);
+        }
     }
 
     fn desired_music_source(&self) -> Option<u32> {
@@ -2510,7 +2581,7 @@ impl App {
             self.liquid = liquid;
         }
         if self.config.effective_material() != norbanner_config::SystemMaterial::Solid
-            && self.state.wallpaper.is_none() && !self.startup_pending() && self.wall_reading.is_none() {
+            && self.state.wallpaper.is_none() && !self.state.engine && !self.startup_pending() && self.wall_reading.is_none() {
             self.read_wallpaper();
         }
         self.mark_all_dirty();
@@ -3290,6 +3361,8 @@ impl App {
             )
         };
         let wallpaper_changed = wallpaper(&config) != wallpaper(&self.config);
+        let previous_own = norbanner_shell::wallpaper::uses_shell_wallpaper(self.config.desktop.enabled, self.config.desktop.wallpaper);
+        let next_own = norbanner_shell::wallpaper::uses_shell_wallpaper(config.desktop.enabled, config.desktop.wallpaper);
         let indicator_moved = config.bar.side != self.config.bar.side
             || config.osd.position != self.config.osd.position
             || crate::screen::indicator_edge(config.bar.side, &config.osd.side)
@@ -3318,13 +3391,17 @@ impl App {
         if wallpaper_changed {
             self.detect_startup_engine();
         }
+        if wallpaper_changed && previous_external == self.external_wallpaper
+            && (!previous_own || !next_own || self.state.wallpaper.is_none())
+        {
+            self.invalidate_wallpaper_source();
+        }
         if desktop_changed {
             self.finish_fence_rename(false);
             self.desk_note = None;
             self.sync_desks();
         }
         if wallpaper_changed && previous_external == self.external_wallpaper {
-            self.invalidate_panel_wallpapers();
             self.read_wallpaper();
         }
         self.config_stamp = std::fs::metadata(&self.config_path)
@@ -5585,23 +5662,18 @@ impl App {
     /// A supported external wallpaper started or stopped. The static image
     /// stays configured, but is not painted above the external application.
     fn external_wallpaper_changed(&mut self, external: Option<norbanner_shell::wallpaper::ExternalWallpaper>) {
-        use norbanner_shell::wallpaper::ExternalWallpaper;
         self.state.engine = external.is_some();
-        self.state.frame_rust = matches!(&external, Some(ExternalWallpaper::FrameRust));
         self.engine_wallpaper = None;
         self.wallpaper_stamp = None;
-        self.engine_watch = match &external {
-            Some(ExternalWallpaper::WallpaperEngine(folder)) =>
-                FileWatch::new(folder, self.control.0 as isize, WM_ENGINE_WALLPAPER),
-            _ => None,
-        };
+        self.engine_watch = external.as_ref().and_then(|provider| provider.engine_folder.as_ref())
+            .and_then(|folder| FileWatch::new(folder, self.control.0 as isize, WM_ENGINE_WALLPAPER));
         self.external_wallpaper = external;
         // Hide the native icons before we reveal an external wallpaper.
         self.sync_native_desktop_icons();
         self.wallpaper_forced = true;
-        // Invalidate the panel snapshot immediately, then check the next
-        // static colour source as before. No video frames are read here.
-        self.invalidate_panel_wallpapers();
+        // Drop both CPU/GPU caches and invalidate older decoders before
+        // a newly stopped renderer can expose a stale image in the widgets.
+        self.invalidate_wallpaper_source();
         unsafe {
             SetTimer(Some(self.control), TIMER_WALLPAPER, 400, None);
         }
@@ -7413,8 +7485,8 @@ impl App {
                 // The screen sample ages: take it again now and then, unless
                 // something full-screen is in front.
                 if self.config.desktop.sample_screen
-                    && !self.state.frame_rust
-                    && !self.config.desktop.wallpaper
+                    && !self.state.engine
+                    && !norbanner_shell::wallpaper::uses_shell_wallpaper(self.config.desktop.enabled, self.config.desktop.wallpaper)
                     && self.captured_at.elapsed() >= CAPTURE_REFRESH
                     && !full_screen_app()
                 {
@@ -7788,7 +7860,7 @@ impl App {
         if !wallpaper_result_is_current(self.wallpaper_generation, generation) {
             return;
         }
-        let next = self.state.backdrop.as_ref().map_or(0, |(n, _)| n + 1);
+        let next = generation as u32;
         if let Some((old, _)) = &self.state.backdrop {
             paint::forget_image(crate::state::image_key(&format!("desk-glass:{old}")));
         }
@@ -7883,7 +7955,7 @@ impl App {
                     if !wallpaper_result_is_current(self.wallpaper_generation, generation) {
                         continue;
                     }
-                    let next = self.state.wallpaper.as_ref().map_or(0, |(n, _)| n + 1);
+                    let next = generation as u32;
                     self.drop_old_wallpaper();
                     // The new one fades in over the old one.
                     let fades = self.config.appearance.anim() > 0.0;
@@ -7895,12 +7967,23 @@ impl App {
                     self.state.wallpaper = Some((next, Arc::new(image)));
                     self.invalidate_panel_wallpapers();
                     self.rest_at = Some(now + REST_AFTER);
-                    // The animated one it replaces can go now.
-                    self.wall_reading = None;
+                    // WallpaperFinished clears the pending state only after
+                    // every part of this generation has been delivered.
                     self.mark_desks_dirty();
                     if self.config.effective_material() != norbanner_config::SystemMaterial::Solid {
                         self.mark_all_dirty();
                     }
+                }
+                Work::WallpaperFinished(generation, available) => {
+                    if !wallpaper_result_is_current(self.wallpaper_generation, generation) { continue; }
+                    if !available {
+                        // A solid-colour Windows desktop, deleted file, or
+                        // failed decode must not leave the previous picture.
+                        self.retire_wallpaper_textures();
+                        self.wallpaper_source = None;
+                        self.recompute_theme();
+                    }
+                    self.wall_reading = None;
                 }
                 Work::Subject(number, image) => {
                     self.subject_wanted = None;
@@ -10113,8 +10196,16 @@ mod tests {
 
     #[test]
     fn rejects_stale_wallpaper_results() {
-        assert!(wallpaper_result_is_current(7, 7));
-        assert!(!wallpaper_result_is_current(7, 6));
+        let own = 7u64;
+        let external = own.wrapping_add(1);
+        let windows = external.wrapping_add(1);
+        assert!(wallpaper_result_is_current(own, own));
+        assert!(!wallpaper_result_is_current(external, own));
+        assert!(!wallpaper_result_is_current(windows, own));
+        assert!(!wallpaper_result_is_current(windows, external));
+        assert!(wallpaper_result_is_current(windows, windows));
+        assert_ne!(windows as u32, own as u32);
+        assert_ne!(windows as u32, external as u32);
     }
 
     #[test]

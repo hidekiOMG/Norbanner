@@ -540,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_rust_external_wallpaper_never_uses_a_still_glass_snapshot() {
+    fn any_external_wallpaper_never_uses_a_still_glass_snapshot() {
         let mut config = norbanner_config::Config::default();
         let mut state = crate::state::SystemState::default();
         for wallpaper in [true, false] {
@@ -548,11 +548,9 @@ mod tests {
                 config.desktop.wallpaper = wallpaper;
                 config.desktop.sample_screen = sample;
                 state.engine = true;
-                state.frame_rust = true;
                 assert!(!crate::ui::still_wallpaper(&config, &state));
                 assert!(!uses_still_glass(&config, &state));
                 state.engine = false;
-                state.frame_rust = false;
                 assert!(crate::ui::still_wallpaper(&config, &state));
             }
         }

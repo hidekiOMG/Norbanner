@@ -115,8 +115,10 @@ pub fn liquid(tint: f32, colour: Color) -> Liquid {
 
 /// Whether the still wallpaper is what shows behind the shell: a moving one
 /// (a GIF, a video, Wallpaper Engine) would not match its own picture.
-pub fn still_wallpaper(config: &Config, state: &SystemState) -> bool {
-    !state.frame_rust && (!state.engine || (config.desktop.sample_screen && !config.desktop.wallpaper))
+pub fn still_wallpaper(_config: &Config, state: &SystemState) -> bool {
+    // The shared provider resolver has already accounted for the explicit
+    // Mewon's preference. Never reuse a static texture during external mode.
+    !state.engine
 }
 
 /// How much of the theme's colour veils a panel or a menu that shows live

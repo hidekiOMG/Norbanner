@@ -326,6 +326,11 @@ impl Gpu {
         })
     }
 
+    /// Release the old shader resource immediately on a source transition.
+    pub fn forget_wallpaper(&self) {
+        let _ = self.wallpaper.borrow_mut().take();
+    }
+
     /// `image` as a picture covering a `w`×`h` target.
     pub fn picture(&self, image: &IconImage, w: u32, h: u32) -> Option<Picture> {
         Some(Picture {

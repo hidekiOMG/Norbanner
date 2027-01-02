@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, RECT},
+        Foundation::{HWND, RECT},
         Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap,
             CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
             GetDC, GetMonitorInfoW, HALFTONE, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -11,11 +11,9 @@ use windows::{
             MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject, SetStretchBltMode, StretchBlt},
         Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
         UI::{HiDpi::{DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-            SetThreadDpiAwarenessContext}, WindowsAndMessaging::{EnumChildWindows, EnumWindows,
-            GetClassNameW, GetParent, GetWindowRect, GetWindowTextW, IsWindowVisible, IsIconic,
+            SetThreadDpiAwarenessContext}, WindowsAndMessaging::{IsWindowVisible, IsIconic,
             GetWindowThreadProcessId, PW_RENDERFULLCONTENT}},
     },
-    core::BOOL,
 };
 
 static CAPTURING: AtomicBool = AtomicBool::new(false);
@@ -35,79 +33,22 @@ impl Drop for DpiGuard {
         if !self.0.0.is_null() { unsafe { SetThreadDpiAwarenessContext(self.0); } }
     }
 }
-fn class(hwnd: HWND) -> String {
-    let mut buf = [0u16; 256];
-    let count = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
-    String::from_utf16_lossy(&buf[..count])
-}
+use norbanner_shell::wallpaper::{covers_display, desktop_renderers};
 
 #[derive(Clone, Copy)]
-struct Target { hwnd: HWND, window: RECT, monitor: RECT, priority: u8 }
-struct Search { monitor: RECT, host: HWND, host_pid: u32, found: Option<Target> }
+struct Target { hwnd: HWND, pid: u32, window: RECT, monitor: RECT }
 
-fn wallpaper_class(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    !lower.contains("norbanner") && !lower.contains("mewon") && !lower.contains("menio")
-        && (norbanner_shell::wallpaper::is_frame_rust_wallpaper_class(name)
-            || lower.contains("wallpaper") || lower.contains("lively"))
-}
-fn covers(window: RECT, monitor: RECT) -> bool {
-    // Require the whole display, not a preview, icon, or small wallpaper tool.
-    window.left <= monitor.left && window.top <= monitor.top
-        && window.right >= monitor.right && window.bottom >= monitor.bottom
-}
-unsafe extern "system" fn child(hwnd: HWND, arg: LPARAM) -> BOOL {
-    // SAFETY: EnumChildWindows is synchronous; the search stays on this stack.
-    let search = unsafe { &mut *(arg.0 as *mut Search) };
-    let name = class(hwnd);
-    let lower = name.to_ascii_lowercase();
-    if lower.contains("norbanner") || lower.contains("mewon") || lower.contains("menio") {
-        return true.into();
-    }
-    if !wallpaper_class(&name) {
-        let mut title = [0u16; 256];
-        let len = unsafe { GetWindowTextW(hwnd, &mut title) }.max(0) as usize;
-        if !wallpaper_class(&String::from_utf16_lossy(&title[..len])) { return true.into(); }
-    }
-    let mut pid = 0;
-    let mut rect = RECT::default();
-    unsafe {
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == 0 || pid == search.host_pid || pid == std::process::id()
-            || !IsWindowVisible(hwnd).as_bool() || GetWindowRect(hwnd, &mut rect).is_err()
-            || !covers(rect, search.monitor) { return true.into(); }
-        // Generic wallpaper renderers must be direct children of the desktop
-        // host. FrameRust's explicit renderer class also supports nesting.
-        let frame_rust = norbanner_shell::wallpaper::is_frame_rust_wallpaper_class(&name);
-        if !frame_rust && GetParent(hwnd).ok() != Some(search.host) { return true.into(); }
-        let priority = if frame_rust { 2 } else { 1 };
-        if search.found.is_none_or(|previous| priority > previous.priority) {
-            search.found = Some(Target { hwnd, window: rect, monitor: search.monitor, priority });
-        }
-    }
-    true.into()
-}
-unsafe extern "system" fn desktop(hwnd: HWND, arg: LPARAM) -> BOOL {
-    if matches!(class(hwnd).as_str(), "Progman" | "WorkerW") {
-        let search = unsafe { &mut *(arg.0 as *mut Search) };
-        search.host = hwnd;
-        unsafe {
-            GetWindowThreadProcessId(hwnd, Some(&mut search.host_pid));
-            let _ = EnumChildWindows(Some(hwnd), Some(child), arg);
-        }
-    }
-    true.into()
-}
 fn target(owner: HWND) -> Option<Target> {
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    unsafe {
-        if !GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
-            return None;
-        }
-        let mut search = Search { monitor: info.rcMonitor, host: HWND::default(), host_pid: 0, found: None };
-        let _ = EnumWindows(Some(desktop), LPARAM(&raw mut search as isize));
-        search.found
+    if !unsafe { GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() } {
+        return None;
     }
+    // Exactly the same verified renderer discovery used by the desktop shell.
+    // The monitor of Settings matters when wallpapers differ across displays.
+    desktop_renderers().into_iter()
+        .find(|renderer| covers_display(renderer.bounds, info.rcMonitor))
+        .map(|renderer| Target { hwnd: HWND(renderer.hwnd as *mut _), pid: renderer.pid,
+            window: renderer.bounds, monitor: info.rcMonitor })
 }
 pub fn exists(owner: isize) -> bool {
     let _dpi = DpiGuard::new();
@@ -122,15 +63,13 @@ pub fn picture(owner: isize) -> Option<Vec<u8>> {
     let owner = HWND(owner as *mut _);
     if unsafe { IsIconic(owner).as_bool() || !IsWindowVisible(owner).as_bool() } { return None; }
     let target = target(owner)?;
-    // Capture specifically the wallpaper window, not the screen. PrintWindow
-    // is isolated on a blocking thread, never on the shell or webview thread.
-    // A GPU-backed wallpaper can decline PrintWindow or return a blank bitmap.
-    // Prefer compositor capture for FrameRust; GDI remains the compatibility
-    // path for other renderers. Both are scoped to the same verified HWND.
-    if target.priority == 2 {
-        graphics_capture(target).or_else(|| capture(target))
-    } else {
-        capture(target).or_else(|| graphics_capture(target))
+    // Both backends capture only the verified renderer, not a desktop or
+    // unrelated screen. GPU capture first, regardless of application name.
+    let bytes = graphics_capture(target).or_else(|| capture(target))?;
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(target.hwnd, Some(&mut pid));
+        (pid == target.pid && IsWindowVisible(target.hwnd).as_bool()).then_some(bytes)
     }
 }
 fn capture(target: Target) -> Option<Vec<u8>> {
@@ -316,14 +255,8 @@ mod tests {
     use super::*;
     #[test]
     fn external_wallpaper_targets_only_desktop_renderers() {
-        for name in ["FrameRustWallpaperWindow_1", "LivelyWallpaper", "Wallpaper Engine"] {
-            assert!(wallpaper_class(name));
-        }
-        for name in ["Norbanner Wallpaper", "Mewon's wallpaper", "Menio Wallpaper", "Chrome_WidgetWin_1", "SysListView32"] {
-            assert!(!wallpaper_class(name));
-        }
         let monitor = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
-        assert!(covers(monitor, monitor));
-        assert!(!covers(RECT { right: -200, ..monitor }, monitor));
+        assert!(covers_display(monitor, monitor));
+        assert!(!covers_display(RECT { right: -200, ..monitor }, monitor));
     }
 }

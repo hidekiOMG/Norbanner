@@ -344,8 +344,6 @@ pub struct SystemState {
     pub update: Option<String>,
     /// A supported external wallpaper is visible through the desktop.
     pub engine: bool,
-    /// Frame Rust supplies its own live desktop; never paint a captured still over it.
-    pub frame_rust: bool,
     /// What was just done, or why it could not be.
     pub notice: Option<crate::modules::notice::Notice>,
     /// How that update is going.
